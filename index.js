@@ -67,6 +67,10 @@ import {
         volume: 1.0,
         parsingMode: 'gal', // 'gal' | 'audiobook' | 'rp'
         enableInline: true,
+        inlineTheme: 'bubble',
+        inlineSingleLineScroll: false,
+        inlineTextColorOverride: false,
+        inlineTextColorDarken: 35,
         autoInference: true,
         autoPlay: false,
         streamingPlay: true,
@@ -453,6 +457,87 @@ import {
         const cardId = getCardId();
         if (!root.voiceMap[cardId]) root.voiceMap[cardId] = {};
         return root.voiceMap[cardId];
+    }
+
+    // 12 个低饱和度莫兰迪/柔彩舒适色（适配手机 OLED 屏且保证白色角色名清晰可读）
+    const CHAR_COMFORT_PALETTE = [
+        '#d98a9f', // 柔樱粉
+        '#6b9ac4', // 雾霾蓝
+        '#6fa88d', // 鼠尾草绿
+        '#d4936a', // 杏桃橘
+        '#9c89b8', // 香芋紫
+        '#5fa3a8', // 海盐青
+        '#c97b84', // 豆沙玫瑰
+        '#8b9d77', // 橄榄青苔
+        '#b88b6d', // 焦糖奶咖
+        '#7b88b8', // 暮色鸢尾
+        '#c79a5b', // 蜂蜜琥珀
+        '#a8799b', // 梅子丁香
+    ];
+
+    function hslToHex(h, s, l) {
+        s /= 100; l /= 100;
+        const k = n => (n + h / 30) % 12;
+        const a = s * Math.min(l, 1 - l);
+        const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+        const toHex = x => Math.round(x * 255).toString(16).padStart(2, '0');
+        return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`;
+    }
+
+    function hexToHsl(hex) {
+        const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+        if (!m) return { h: 340, s: 45, l: 58 };
+        const n = parseInt(m[1], 16);
+        const r = ((n >> 16) & 255) / 255;
+        const g = ((n >> 8) & 255) / 255;
+        const b = (n & 255) / 255;
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        let h = 0, s = 0, l = (max + min) / 2;
+        if (max !== min) {
+            const d = max - min;
+            s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+            if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+            else if (max === g) h = ((b - r) / d + 2) * 60;
+            else h = ((r - g) / d + 4) * 60;
+        }
+        return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
+    }
+
+    // 把手动选的颜色钳制在舒适饱和度与明度区间，避免荧光刺眼或白字看不清
+    function clampComfortableHex(hex) {
+        const { h, s, l } = hexToHsl(hex);
+        const safeS = Math.max(25, Math.min(58, s));
+        const safeL = Math.max(46, Math.min(64, l));
+        return hslToHex(h, safeS, safeL);
+    }
+
+    function getCharColorMap() {
+        const root = getRootSettings();
+        if (!root) return {};
+        if (!root.charColorMap) root.charColorMap = {};
+        const cardId = getCardId();
+        if (!root.charColorMap[cardId]) root.charColorMap[cardId] = {};
+        return root.charColorMap[cardId];
+    }
+
+    function resolveCharColor(charName) {
+        const key = String(charName || '').trim() || '旁白';
+        const colorMap = getCharColorMap();
+        if (colorMap[key]) return colorMap[key];
+
+        const used = new Set(Object.values(colorMap).map(c => String(c).toLowerCase()));
+        const unused = CHAR_COMFORT_PALETTE.filter(c => !used.has(c.toLowerCase()));
+        let picked;
+        if (unused.length > 0) {
+            picked = unused[Math.floor(Math.random() * unused.length)];
+        } else {
+            const count = Object.keys(colorMap).length;
+            const hue = Math.round((count * 137.508 + Math.random() * 25) % 360);
+            picked = hslToHex(hue, 44, 58);
+        }
+        colorMap[key] = picked;
+        saveSettings();
+        return picked;
     }
 
     function ensureWavSuffix(filename) {
@@ -1402,7 +1487,7 @@ import {
      * 2. 听书模式：若未启用自定义正则，则执行内置硬过滤
      * 3. GAL/RP模式：不执行内置硬过滤，仅清理空白
      */
-    async function ensureAudioRecord({ text, character, voice, allowFetch = true, emotion = null }) {
+    async function ensureAudioRecord({ text, character, voice, allowFetch = true, emotion = null, forceRegen = false }) {
         if (!text?.trim()) return null;
         const settings = getSettings();
         const originalText = text;
@@ -1501,12 +1586,14 @@ import {
         const voiceFp = await fetchVoiceTranscript(normVoice);
         const hash = await generateHash(character || 'Unknown', normVoice, text, speed, volume, emotion, voiceFp);
 
-        try {
-            const cached = await AudioStorage.getAudio(hash);
-            if (cached && cached.blob) {
-                return { hash, blob: cached.blob, character, text, voice: normVoice, speed, volume, isCached: true };
-            }
-        } catch (e) { console.warn('[MoonVoice] 读取缓存失败:', e); }
+        if (!forceRegen) {
+            try {
+                const cached = await AudioStorage.getAudio(hash);
+                if (cached && cached.blob) {
+                    return { hash, blob: cached.blob, character, text, voice: normVoice, speed, volume, isCached: true };
+                }
+            } catch (e) { console.warn('[MoonVoice] 读取缓存失败:', e); }
+        }
 
         if (!allowFetch) {
             return null;
@@ -1520,6 +1607,12 @@ import {
         };
         if (emotion && String(emotion).trim()) {
             payload.instruction = String(emotion).trim();
+        }
+        if (forceRegen) {
+            let seed = Math.floor(Math.random() * 2147483647) + 1;
+            if (seed === 42) seed = 43;
+            payload.seed = seed;
+            console.log(`[MoonVoice] 单句重新生成: seed=${seed}, text=${JSON.stringify(text)}`);
         }
 
         try {
@@ -1540,6 +1633,9 @@ import {
         } catch (e) {
             console.error('[MoonVoice] TTS API Error:', e);
             if (e instanceof TypeError || (e.message && (e.message.includes('Failed to fetch') || e.message.includes('NetworkError')))) {
+                if (forceRegen) {
+                    throw new Error('后端离线或无法连接，无法重新生成语音');
+                }
                 console.warn('后端离线，仅使用本地缓存');
                 return null;
             }
@@ -1583,8 +1679,9 @@ import {
         } else {
         }
 
+        const forceRegen = Boolean(ctx.forceRegen);
         const mesId = ctx.mesId || (msg ? getMessageId(msg) : null);
-        if (mesId && audioCache[mesId]) {
+        if (!forceRegen && mesId && audioCache[mesId]) {
             const cleanText = text.trim();
             const recordInCache = audioCache[mesId].find(r => r.text === cleanText);
             if (recordInCache && recordInCache.blobUrl) {
@@ -1595,14 +1692,30 @@ import {
 
         let record;
         try {
-            record = await ensureAudioRecord({ text, character, voice: finalVoice, allowFetch, emotion });
+            record = await ensureAudioRecord({ text, character, voice: finalVoice, allowFetch, emotion, forceRegen });
             if (!record) return;
         } catch (e) {
             if (window.toastr) window.toastr.error('TTS失败: ' + e.message);
             return;
         }
         const url = URL.createObjectURL(record.blob);
-        playAudioFromRecord({ blobUrl: url, msg, encT, encC, character, text, volume: record.volume, shouldRevoke: true, scene });
+        let shouldRevoke = true;
+        if (forceRegen && mesId && Array.isArray(audioCache[mesId])) {
+            const cleanText = text.trim();
+            const recordInCache = audioCache[mesId].find(r => r.hash === record.hash || r.text === cleanText);
+            if (recordInCache) {
+                if (typeof currentPlayback.stop === 'function') {
+                    currentPlayback.stop();
+                }
+                if (recordInCache.blobUrl && recordInCache.blobUrl !== url) {
+                    try { URL.revokeObjectURL(recordInCache.blobUrl); } catch (e) { }
+                }
+                recordInCache.blobUrl = url;
+                recordInCache.hash = record.hash;
+                shouldRevoke = false;
+            }
+        }
+        playAudioFromRecord({ blobUrl: url, msg, encT, encC, character, text, volume: record.volume, shouldRevoke, scene });
     }
 
     async function playAudioFromRecord({ blobUrl, msg, encT, encC, character, text, volume, shouldRevoke = false, scene = null }) {
@@ -1626,13 +1739,17 @@ import {
         currentPlayback = { audio, msg, mesId: msg ? getMessageId(msg) : null, blobUrl, shouldRevoke, index: -1, playlist: null, totalDuration: 0, controller: null, stop: function () { if (this.audio) { try { this.audio.pause(); this.audio.onended = null; this.audio.onerror = null; } catch (e) { } } if (this.shouldRevoke && this.blobUrl) { try { URL.revokeObjectURL(this.blobUrl); } catch (e) { } } this.audio = null; } };
 
         attachBottomProgress(audio);
+        attachDialogueMarquee(audio, msg, encT, encC);
         AmbientPlayer.playScene(scene || null);
         const cleanup = () => {
             if (shouldRevoke) URL.revokeObjectURL(blobUrl);
             if (msg) { setLinePlayingByEncoded(msg, encT, encC, false); }
             AmbientPlayer.stop();
         };
-        audio.onended = cleanup;
+        audio.onended = () => {
+            markLineRegenReady(msg, encT, encC);
+            cleanup();
+        };
         audio.onerror = cleanup;
         try {
             await audio.play();
@@ -1693,12 +1810,14 @@ import {
             let rowsHtml = characters.length === 0 ? '<div class="breezetts2-empty">未检测到角色 [角色|...]|「对话」</div>' : characters.map(entry => {
                 const char = entry.name;
                 const voice = voiceMap[char];
+                const charColor = resolveCharColor(char);
                 // 面板只是"看一眼会分到谁"，所以按标签算但不写缓存（commit:false）——
                 // 查看配置这个动作不该改变实际分配结果。
                 const autoNpc = voice ? '' : resolveNpcVoice(char, entry.tag, { commit: false });
                 const taggedCount = (npcVoicePool || []).filter(v => v && v.tag).length;
                 return `
                 <div class="breezetts2-char-row" data-char="${char}">
+                    <button type="button" class="breezetts2-char-color-btn" data-char="${char}" style="--char-color: ${charColor};" title="修改角色名牌颜色"></button>
                     <div class="breezetts2-char-name" title="${char}">${char}</div>
                     <div class="breezetts2-char-audio">
                         <select class="breezetts2-voice-select text_pole" data-char="${char}">
@@ -1866,11 +1985,97 @@ import {
         };
 
         function bindRowEvents(container) {
+            const charColorMap = getCharColorMap();
+            const closeColorPopover = () => {
+                document.querySelectorAll('.breezetts2-color-popover').forEach(p => p.remove());
+            };
+            container.querySelectorAll('.breezetts2-char-color-btn').forEach(btn => {
+                btn.onclick = (e) => {
+                    e.stopPropagation();
+                    const char = btn.dataset.char;
+                    const existing = document.querySelector('.breezetts2-color-popover');
+                    if (existing && existing.dataset.char === char) {
+                        closeColorPopover();
+                        return;
+                    }
+                    closeColorPopover();
+
+                    const currentColor = resolveCharColor(char);
+                    const pop = document.createElement('div');
+                    pop.className = 'breezetts2-color-popover';
+                    pop.dataset.char = char;
+                    pop.innerHTML = `
+                        <div class="breezetts2-color-grid">
+                            ${CHAR_COMFORT_PALETTE.map(c => `<button type="button" class="breezetts2-color-swatch${c.toLowerCase() === currentColor.toLowerCase() ? ' active' : ''}" data-color="${c}" style="background:${c};" title="${c}"></button>`).join('')}
+                        </div>
+                        <div class="breezetts2-color-actions">
+                            <button type="button" class="menu_button breezetts2-color-random" title="从舒适色板随机选一色">🎲 随机</button>
+                            <label class="menu_button breezetts2-color-custom-wrap" title="自定义微调（自动柔化防刺眼）">
+                                🎨 微调
+                                <input type="color" class="breezetts2-color-custom" value="${currentColor}">
+                            </label>
+                        </div>
+                    `;
+                    document.body.appendChild(pop);
+
+                    const rect = btn.getBoundingClientRect();
+                    const popRect = pop.getBoundingClientRect();
+                    const left = Math.max(8, Math.min(window.innerWidth - popRect.width - 8, rect.left));
+                    const top = (rect.bottom + 6 + popRect.height <= window.innerHeight)
+                        ? rect.bottom + 6
+                        : Math.max(8, rect.top - popRect.height - 6);
+                    pop.style.left = `${left}px`;
+                    pop.style.top = `${top}px`;
+
+                    const applyColor = (nextHex) => {
+                        charColorMap[char] = nextHex;
+                        btn.style.setProperty('--char-color', nextHex);
+                        pop.querySelectorAll('.breezetts2-color-swatch').forEach(s => {
+                            s.classList.toggle('active', s.dataset.color.toLowerCase() === nextHex.toLowerCase());
+                        });
+                        const customInp = pop.querySelector('.breezetts2-color-custom');
+                        if (customInp) customInp.value = nextHex;
+                        saveSettings();
+                        refreshAllMessages();
+                    };
+
+                    pop.onclick = (ev) => ev.stopPropagation();
+                    pop.querySelectorAll('.breezetts2-color-swatch').forEach(sw => {
+                        sw.onclick = () => {
+                            applyColor(sw.dataset.color);
+                            closeColorPopover();
+                        };
+                    });
+                    const randBtn = pop.querySelector('.breezetts2-color-random');
+                    if (randBtn) {
+                        randBtn.onclick = () => {
+                            const cur = (charColorMap[char] || '').toLowerCase();
+                            const pool = CHAR_COMFORT_PALETTE.filter(c => c.toLowerCase() !== cur);
+                            const next = pool[Math.floor(Math.random() * pool.length)] || CHAR_COMFORT_PALETTE[0];
+                            applyColor(next);
+                        };
+                    }
+                    const customInput = pop.querySelector('.breezetts2-color-custom');
+                    if (customInput) {
+                        customInput.onchange = (ev) => {
+                            const safeHex = clampComfortableHex(ev.target.value);
+                            applyColor(safeHex);
+                        };
+                    }
+
+                    const onDocClick = () => {
+                        closeColorPopover();
+                        document.removeEventListener('click', onDocClick);
+                    };
+                    setTimeout(() => document.addEventListener('click', onDocClick), 0);
+                };
+            });
+
             container.querySelectorAll('.breezetts2-del-btn').forEach(btn => {
                 btn.onclick = () => {
                     const char = btn.dataset.char;
                     if (confirm(`确定要移除角色 "${char}" 的配置吗？`)) {
-                        delete voiceMap[char]; saveSettings(); renderListResults();
+                        delete voiceMap[char]; delete charColorMap[char]; saveSettings(); renderListResults(); refreshAllMessages();
                     }
                 };
             });
@@ -2023,7 +2228,7 @@ import {
         }
 
         if (!force && mesText.dataset.breezetts2Injected === 'true') {
-            if (mesText.querySelector('.breezetts2-inline-play')) return;
+            if (mesText.querySelector('.breezetts2-dialogue')) return;
         }
 
         const voiceMap = getVoiceMap();
@@ -2039,8 +2244,9 @@ import {
             // 如果底层不可用，则从 DOM 提取
             try {
                 const clone = mesText.cloneNode(true);
-                clone.querySelectorAll('.breezetts2-inline-play, .breezetts2-dialogue').forEach(el => {
-                    if (el.classList.contains('breezetts2-dialogue')) el.replaceWith(...el.childNodes);
+                clone.querySelectorAll('.breezetts2-voice-icon, .breezetts2-char-badge').forEach(el => el.remove());
+                clone.querySelectorAll('.breezetts2-inline-play, .breezetts2-inline-regen, .breezetts2-dialogue, .breezetts2-dialogue-viewport, .breezetts2-dialogue-inner').forEach(el => {
+                    if (el.classList.contains('breezetts2-dialogue') || el.classList.contains('breezetts2-dialogue-viewport') || el.classList.contains('breezetts2-dialogue-inner')) el.replaceWith(...el.childNodes);
                     else el.remove();
                 });
                 textContent = clone.innerText || '';
@@ -2063,8 +2269,10 @@ import {
         if (vnLines.length === 0) { mesText.dataset.breezetts2Injected = 'true'; return; }
 
         // 防嵌套：若 DOM 中残留旧的注入标签（外部渲染异常等导致），先解除包裹再重新注入
+        mesText.querySelectorAll('.breezetts2-voice-icon, .breezetts2-char-badge, .breezetts2-inline-play, .breezetts2-inline-regen').forEach(el => el.remove());
+        mesText.querySelectorAll('.breezetts2-dialogue-inner').forEach(el => el.replaceWith(...el.childNodes));
+        mesText.querySelectorAll('.breezetts2-dialogue-viewport').forEach(el => el.replaceWith(...el.childNodes));
         mesText.querySelectorAll('.breezetts2-dialogue').forEach(el => el.replaceWith(...el.childNodes));
-        mesText.querySelectorAll('.breezetts2-inline-play').forEach(el => el.remove());
 
         let html = mesText.innerHTML;
         let modified = false;
@@ -2084,40 +2292,115 @@ import {
             html = html.replace(dialogueRegex, (match) => {
                 if (match.includes('breezetts2-dialogue')) return match;
                 modified = true;
-                return `<span class="breezetts2-dialogue" data-t="${enc}" data-v="${vn.voice || ''}" data-c="${charEnc}" data-g="${tagEnc}" data-e="${emotionEnc}" data-s="${(vn.scene || '').replace(/"/g, '&quot;')}" title="点击播放">${match}</span><span class="breezetts2-inline-play" data-t="${enc}" data-v="${vn.voice || ''}" data-c="${charEnc}" data-g="${tagEnc}" data-e="${emotionEnc}" data-s="${(vn.scene || '').replace(/"/g, '&quot;')}" title="播放"><i class="fa-solid fa-play fa-xs"></i></span>`;
+                const sceneAttr = (vn.scene || '').replace(/"/g, '&quot;');
+                const charColor = resolveCharColor(vn.parsed.character);
+                const colorStyle = charColor ? ` style="--breezetts2-inline-accent: ${charColor};"` : '';
+                const cachedList = mesIdForBtn && Array.isArray(audioCache[mesIdForBtn]) ? audioCache[mesIdForBtn] : null;
+                const hasCached = cachedList ? cachedList.some(r => r.text === vn.parsed.dialogue.trim()) : false;
+                const regenClass = hasCached ? 'breezetts2-inline-regen ready' : 'breezetts2-inline-regen';
+                const dataAttrs = `data-t="${enc}" data-v="${vn.voice || ''}" data-c="${charEnc}" data-g="${tagEnc}" data-e="${emotionEnc}" data-s="${sceneAttr}"`;
+                const charBadgeText = (vn.parsed.character || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                const charBadgeHtml = charBadgeText ? `<span class="breezetts2-char-badge" data-t="${enc}" data-c="${charEnc}"${colorStyle} aria-hidden="true">${charBadgeText}</span>` : '';
+                const regenBtnHtml = `<span class="${regenClass}" ${dataAttrs}${colorStyle} title="重新生成该句语音"><i class="fa-solid fa-rotate-right fa-xs"></i></span>`;
+                if (settings.inlineSingleLineScroll === true) {
+                    return `${charBadgeHtml}<span class="breezetts2-dialogue" ${dataAttrs}${colorStyle} title="点击播放"><span class="breezetts2-dialogue-viewport"><span class="breezetts2-dialogue-inner">${match}</span></span>${regenBtnHtml}</span>`;
+                }
+                return `${charBadgeHtml}<span class="breezetts2-dialogue" ${dataAttrs}${colorStyle} title="点击播放"><span class="breezetts2-dialogue-viewport"><span class="breezetts2-dialogue-inner">${match}</span></span></span>${regenBtnHtml}`;
             });
         }
 
         if (modified) {
             mesText.innerHTML = html;
+            if ((settings.inlineTheme || 'bubble') !== 'original') {
+                mesText.querySelectorAll('.breezetts2-char-badge').forEach(badge => {
+                    let cursor = badge;
+                    while (cursor && cursor !== mesText) {
+                        const prev = cursor.previousSibling;
+                        if (prev) {
+                            if (prev.nodeType === Node.TEXT_NODE) {
+                                if (/^[ \t\u3000\r\n]+$/.test(prev.nodeValue)) {
+                                    const prevEl = prev.previousSibling;
+                                    if (!prevEl || prevEl.tagName === 'BR') {
+                                        prev.nodeValue = '';
+                                    }
+                                } else {
+                                    prev.nodeValue = prev.nodeValue.replace(/(^|\n)[ \t\u3000]+$/, '$1');
+                                }
+                            }
+                            break;
+                        }
+                        const parent = cursor.parentElement;
+                        if (!parent || parent === mesText || /^(P|DIV|LI|BLOCKQUOTE)$/i.test(parent.tagName)) {
+                            break;
+                        }
+                        cursor = parent;
+                    }
+                });
+            }
             mesText.querySelectorAll('.breezetts2-dialogue').forEach(span => {
                 if (span.dataset.bound) return;
                 span.dataset.bound = 'true';
                 span.onclick = e => {
                     e.stopPropagation();
+                    const msgEl = span.closest('.mes');
+                    if (span.classList.contains('playing')) {
+                        currentPlayback.sessionId = 0;
+                        if (typeof currentPlayback.stop === 'function') {
+                            currentPlayback.stop();
+                        } else if (currentPlayback.audio) {
+                            try {
+                                currentPlayback.audio.pause();
+                                currentPlayback.audio.onended = null;
+                                currentPlayback.audio.onerror = null;
+                            } catch (err) { }
+                        }
+                        if (currentPlayback.msg) clearPlayingInMessage(currentPlayback.msg);
+                        if (msgEl) clearPlayingInMessage(msgEl);
+                        AmbientPlayer.stop();
+                        attachBottomProgress(null);
+                        if (typeof TTSPlayerWindow?.updatePlayState === 'function') {
+                            TTSPlayerWindow.updatePlayState(false);
+                        }
+                        currentPlayback = createPlaybackState();
+                        return;
+                    }
                     const text = base64ToUtf8(span.dataset.t);
                     const voice = span.dataset.v;
                     const character = base64ToUtf8(span.dataset.c || '');
                     const voiceTag = span.dataset.g ? base64ToUtf8(span.dataset.g) : '';
                     const emotion = span.dataset.e || null;
-                    const msgEl = span.closest('.mes');
                     playSingleLine(text, voice, character, { msg: msgEl, encT: span.dataset.t, encC: span.dataset.c, emotion, scene: span.dataset.s || null, voiceTag });
                 };
             });
-            mesText.querySelectorAll('.breezetts2-inline-play').forEach(btn => {
+            mesText.querySelectorAll('.breezetts2-inline-regen').forEach(btn => {
                 if (btn.dataset.bound) return;
                 btn.dataset.bound = 'true';
-                btn.onclick = e => {
+                btn.onclick = async e => {
                     e.stopPropagation();
+                    if (btn.classList.contains('regenerating')) return;
                     const text = base64ToUtf8(btn.dataset.t);
                     const voice = btn.dataset.v;
                     const character = base64ToUtf8(btn.dataset.c || '');
                     const voiceTag = btn.dataset.g ? base64ToUtf8(btn.dataset.g) : '';
                     const emotion = btn.dataset.e || null;
                     const msgEl = btn.closest('.mes');
-                    playSingleLine(text, voice, character, { msg: msgEl, encT: btn.dataset.t, encC: btn.dataset.c, emotion, scene: btn.dataset.s || null, voiceTag });
+                    btn.classList.add('regenerating');
+                    try {
+                        await playSingleLine(text, voice, character, {
+                            msg: msgEl,
+                            encT: btn.dataset.t,
+                            encC: btn.dataset.c,
+                            emotion,
+                            scene: btn.dataset.s || null,
+                            voiceTag,
+                            forceRegen: true,
+                        });
+                    } finally {
+                        btn.classList.remove('regenerating');
+                    }
                 };
             });
+            updateOverflowMarks(mesText);
         }
         mesText.dataset.breezetts2Injected = 'true';
     }
@@ -2173,7 +2456,8 @@ import {
                 // Fallback: 如果底层不可用，则从 DOM 提取
                 try {
                     const clone = mesText.cloneNode(true);
-                    clone.querySelectorAll('.breezetts2-inline-play, .breezetts2-dialogue').forEach(el => {
+                    clone.querySelectorAll('.breezetts2-voice-icon, .breezetts2-char-badge').forEach(el => el.remove());
+                clone.querySelectorAll('.breezetts2-inline-play, .breezetts2-inline-regen, .breezetts2-dialogue').forEach(el => {
                         if (el.classList.contains('breezetts2-dialogue')) el.replaceWith(...el.childNodes);
                         else el.remove();
                     });
@@ -2382,18 +2666,98 @@ import {
         return result;
     }
 
+    let activeMarqueeRaf = 0;
+
+    function updateOverflowMarks(rootEl) {
+        if (!rootEl) return;
+        requestAnimationFrame(() => {
+            rootEl.querySelectorAll('.breezetts2-dialogue').forEach(span => {
+                const viewport = span.querySelector('.breezetts2-dialogue-viewport') || span;
+                const inner = span.querySelector('.breezetts2-dialogue-inner');
+                if (!inner) return;
+                span.classList.toggle('can-scroll', inner.scrollWidth > viewport.clientWidth + 2);
+            });
+        });
+    }
+
+    function stopDialogueMarquee(msg) {
+        if (activeMarqueeRaf) {
+            cancelAnimationFrame(activeMarqueeRaf);
+            activeMarqueeRaf = 0;
+        }
+        const scope = msg || document;
+        scope.querySelectorAll('.breezetts2-dialogue-inner').forEach(inner => {
+            inner.style.transform = '';
+        });
+    }
+
+    function attachDialogueMarquee(audio, msg, encT, encC) {
+        stopDialogueMarquee(msg);
+        if (!audio || !msg || !encT) return;
+        if (document.body?.dataset?.breezetts2InlineScroll !== 'true') return;
+        const selectorDialogue = `.breezetts2-dialogue[data-t="${encT}"]` + (encC ? `[data-c="${encC}"]` : '');
+        const spans = [...msg.querySelectorAll(selectorDialogue)];
+        if (!spans.length) return;
+
+        const targets = spans.map(span => ({
+            span,
+            viewport: span.querySelector('.breezetts2-dialogue-viewport') || span,
+            inner: span.querySelector('.breezetts2-dialogue-inner'),
+        })).filter(t => t.inner);
+        if (!targets.length) return;
+
+        const tick = () => {
+            if (!audio || audio.ended || audio.error) {
+                stopDialogueMarquee(msg);
+                return;
+            }
+            const dur = audio.duration;
+            if (isFinite(dur) && dur > 0) {
+                const rawP = Math.max(0, Math.min(1, audio.currentTime / dur));
+                // 前 5% 与后 5% 稍作停留，中间 90% 线性滚完溢出部分
+                const p = Math.max(0, Math.min(1, (rawP - 0.05) / 0.90));
+                targets.forEach(({ span, viewport, inner }) => {
+                    const overflow = inner.scrollWidth - viewport.clientWidth;
+                    if (overflow > 2) {
+                        span.classList.add('can-scroll');
+                        inner.style.transform = `translateX(${-overflow * p}px)`;
+                    }
+                });
+            }
+            if (!audio.paused) {
+                activeMarqueeRaf = requestAnimationFrame(tick);
+            } else {
+                activeMarqueeRaf = 0;
+            }
+        };
+
+        audio.addEventListener('play', () => {
+            if (!activeMarqueeRaf) activeMarqueeRaf = requestAnimationFrame(tick);
+        });
+        audio.addEventListener('ended', () => stopDialogueMarquee(msg), { once: true });
+        audio.addEventListener('error', () => stopDialogueMarquee(msg), { once: true });
+        if (!audio.paused) activeMarqueeRaf = requestAnimationFrame(tick);
+    }
+
     function clearPlayingInMessage(msg) {
         if (!msg) return;
-        msg.querySelectorAll('.breezetts2-dialogue.playing, .breezetts2-inline-play.playing').forEach(el => { el.classList.remove('playing'); });
+        stopDialogueMarquee(msg);
+        msg.querySelectorAll('.breezetts2-dialogue.playing, .breezetts2-char-badge.playing').forEach(el => { el.classList.remove('playing'); });
     }
 
     function setLinePlayingByEncoded(msg, encT, encC, isPlaying) {
         if (!msg || !encT) return;
         const selectorDialogue = `.breezetts2-dialogue[data-t="${encT}"]` + (encC ? `[data-c="${encC}"]` : '');
-        const selectorBtn = `.breezetts2-inline-play[data-t="${encT}"]` + (encC ? `[data-c="${encC}"]` : '');
-        msg.querySelectorAll(`${selectorDialogue},${selectorBtn}`).forEach(el => {
+        const selectorBadge = `.breezetts2-char-badge[data-t="${encT}"]` + (encC ? `[data-c="${encC}"]` : '');
+        msg.querySelectorAll(`${selectorDialogue}, ${selectorBadge}`).forEach(el => {
             if (isPlaying) { el.classList.add('playing'); } else { el.classList.remove('playing'); }
         });
+    }
+
+    function markLineRegenReady(msg, encT, encC) {
+        if (!msg || !encT) return;
+        const selector = `.breezetts2-inline-regen[data-t="${encT}"]` + (encC ? `[data-c="${encC}"]` : '');
+        msg.querySelectorAll(selector).forEach(el => el.classList.add('ready'));
     }
 
     // ==================== 底部播放进度发光条 ====================
@@ -2901,10 +3265,12 @@ import {
             }
             TTSPlayerWindow.updateInfo({ name: displayChar, text: item.text, avatarUrl: avatarEl ? avatarEl.src : null });
             attachBottomProgress(currentAudio);
+            attachDialogueMarquee(currentAudio, msg, encT, encC);
             AmbientPlayer.playScene(item.scene || null);
             currentAudio.onended = () => {
                 if (isFinite(currentAudio.duration) && currentAudio.duration > 0) streamCompletedDuration += currentAudio.duration;        
                 setLinePlayingByEncoded(msg, encT, encC, false);
+                markLineRegenReady(msg, encT, encC);
                 
                 const mySessionId = sessionId; // 捕获当前会话ID
                 if (currentPlayback.sessionId === mySessionId) {
@@ -3167,6 +3533,7 @@ import {
                 if (displayChar.toLowerCase() === 'narrator' && avatarEl) { const nameEl = msg.querySelector('.ch_name'); if (nameEl) displayChar = nameEl.textContent.trim(); }
                 TTSPlayerWindow.updateInfo({ name: displayChar, text: item.text, avatarUrl: avatarEl ? avatarEl.src : null });
                 attachBottomProgress(audio, () => [item.startOffset + audio.currentTime, totalDuration]);
+                attachDialogueMarquee(audio, msg, encT, encC);
 
 
                 audio.addEventListener('timeupdate', () => {
@@ -3178,6 +3545,7 @@ import {
 
                 audio.onended = () => {
                     setLinePlayingByEncoded(msg, encT, encC, false);
+                    markLineRegenReady(msg, encT, encC);
                     if (getSettings().ambientLoopByScene) {
                         const isLastInSeg = (index === item.sceneSegEnd);
                         const isLastTrack = (index + 1 >= playlist.length);
@@ -3251,8 +3619,9 @@ import {
         document.querySelectorAll('.mes[is_user="false"]').forEach(msg => {
             const mesText = msg.querySelector('.mes_text');
             if (mesText) {
-                mesText.querySelectorAll('.breezetts2-inline-play, .breezetts2-dialogue').forEach(el => {
-                    if (el.classList.contains('breezetts2-dialogue')) { el.replaceWith(...el.childNodes); } else { el.remove(); }
+                mesText.querySelectorAll('.breezetts2-voice-icon, .breezetts2-char-badge').forEach(el => el.remove());
+                mesText.querySelectorAll('.breezetts2-inline-play, .breezetts2-inline-regen, .breezetts2-dialogue, .breezetts2-dialogue-viewport, .breezetts2-dialogue-inner').forEach(el => {
+                    if (el.classList.contains('breezetts2-dialogue') || el.classList.contains('breezetts2-dialogue-viewport') || el.classList.contains('breezetts2-dialogue-inner')) { el.replaceWith(...el.childNodes); } else { el.remove(); }
                 });
                 delete mesText.dataset.breezetts2Injected;
             }
@@ -3493,6 +3862,10 @@ import {
                                 <input type="number" id="breezetts2-speaker-change-gap" class="text_pole" value="${settings.speakerChangeGap ?? 0.35}" min="0" max="10" step="0.05" style="width: 80px;">
                             </div>
                             <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-enable-inline">启用行内增强渲染</label><input type="checkbox" id="breezetts2-enable-inline"${settings.enableInline !== false ? ' checked' : ''}></div>
+                            <div class="breezetts2-setting-row" id="breezetts2-inline-theme-row" style="${settings.enableInline === false ? 'display: none;' : ''}"><label for="breezetts2-inline-theme">语音外观主题</label><select id="breezetts2-inline-theme" class="text_pole" style="flex:1; max-width:200px;"><option value="bubble"${(settings.inlineTheme || 'bubble') === 'bubble' ? ' selected' : ''}>声纹气泡（推荐）</option><option value="scrapbook"${settings.inlineTheme === 'scrapbook' ? ' selected' : ''}>轻小说手账便签</option><option value="vn"${settings.inlineTheme === 'vn' ? ' selected' : ''}>Galgame 剧本框</option><option value="whisper"${settings.inlineTheme === 'whisper' ? ' selected' : ''}>极简声纹批注</option><option value="tape"${settings.inlineTheme === 'tape' ? ' selected' : ''}>语音磁带波形条</option><option value="original"${settings.inlineTheme === 'original' ? ' selected' : ''}>原版简约</option></select></div>
+                            <div class="breezetts2-setting-row checkbox-row" id="breezetts2-inline-scroll-row" style="${settings.enableInline === false ? 'display: none;' : ''}"><label for="breezetts2-inline-scroll">台词单行滚动 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">开启后每句台词只显示一行，末尾渐隐；点击播放后按语音时长向左滚动，播完回到初始位置。</span></span></label><input type="checkbox" id="breezetts2-inline-scroll"${settings.inlineSingleLineScroll === true ? ' checked' : ''}></div>
+                            <div class="breezetts2-setting-row checkbox-row" id="breezetts2-inline-text-color-row" style="${settings.enableInline === false ? 'display: none;' : ''}"><label for="breezetts2-inline-text-color-override">语音文字颜色覆盖 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">开启后将台词正文原本受酒馆主题控制的文字颜色，改为跟随各角色的专属配色。</span></span></label><input type="checkbox" id="breezetts2-inline-text-color-override"${settings.inlineTextColorOverride === true ? ' checked' : ''}></div>
+                            <div class="breezetts2-setting-row" id="breezetts2-inline-text-darken-row" style="${(settings.enableInline === false || settings.inlineTextColorOverride !== true) ? 'display: none;' : ''}"><label for="breezetts2-inline-text-darken">文字颜色加深: <span id="breezetts2-inline-text-darken-val">${settings.inlineTextColorDarken ?? 35}%</span></label><input type="range" id="breezetts2-inline-text-darken" min="0" max="70" step="5" value="${settings.inlineTextColorDarken ?? 35}"></div>
                             <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-show-floating">显示悬浮播放控制器</label><input type="checkbox" id="breezetts2-show-floating"${settings.showFloatingPlayer !== false ? ' checked' : ''}></div>
                             <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-auto-inference">回复后自动推理</label><input type="checkbox" id="breezetts2-auto-inference"${settings.autoInference === true ? ' checked' : ''}></div>
                             <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-auto-play">推理完毕后自动续播</label><input type="checkbox" id="breezetts2-auto-play"${settings.autoPlay === true ? ' checked' : ''}></div>
@@ -3575,6 +3948,67 @@ import {
 
         const bindCheckbox = (id, field, needRefresh = false) => { const el = panel.querySelector(id); if (el) { el.onchange = (e) => { const s = getSettings(); s[field] = e.target.checked; saveSettings(); if (needRefresh) refreshAllMessages(); }; } };
         bindCheckbox('#breezetts2-enable-inline', 'enableInline', true);
+        const inlineEnableChk = panel.querySelector('#breezetts2-enable-inline');
+        const inlineThemeRow = panel.querySelector('#breezetts2-inline-theme-row');
+        const inlineScrollRow = panel.querySelector('#breezetts2-inline-scroll-row');
+        const inlineTextColorRow = panel.querySelector('#breezetts2-inline-text-color-row');
+        const inlineTextDarkenRow = panel.querySelector('#breezetts2-inline-text-darken-row');
+        const inlineTextColorChk = panel.querySelector('#breezetts2-inline-text-color-override');
+        const inlineTextDarkenInput = panel.querySelector('#breezetts2-inline-text-darken');
+        const inlineTextDarkenVal = panel.querySelector('#breezetts2-inline-text-darken-val');
+        if (inlineEnableChk) {
+            const origOnChange = inlineEnableChk.onchange;
+            inlineEnableChk.onchange = (e) => {
+                if (origOnChange) origOnChange(e);
+                const enabled = e.target.checked;
+                if (inlineThemeRow) inlineThemeRow.style.display = enabled ? '' : 'none';
+                if (inlineScrollRow) inlineScrollRow.style.display = enabled ? '' : 'none';
+                if (inlineTextColorRow) inlineTextColorRow.style.display = enabled ? '' : 'none';
+                if (inlineTextDarkenRow) inlineTextDarkenRow.style.display = (enabled && inlineTextColorChk?.checked) ? '' : 'none';
+            };
+        }
+        if (inlineTextColorChk) {
+            inlineTextColorChk.onchange = (e) => {
+                const s = getSettings();
+                s.inlineTextColorOverride = e.target.checked;
+                saveSettings();
+                if (inlineTextDarkenRow) inlineTextDarkenRow.style.display = e.target.checked ? '' : 'none';
+                applyInlineColorVar();
+            };
+        }
+        if (inlineTextDarkenInput) {
+            inlineTextDarkenInput.oninput = (e) => {
+                const v = Math.max(0, Math.min(70, parseInt(e.target.value, 10) || 0));
+                if (inlineTextDarkenVal) inlineTextDarkenVal.textContent = `${v}%`;
+                document.documentElement.style.setProperty('--breezetts2-text-darken', `${v}%`);
+            };
+            inlineTextDarkenInput.onchange = (e) => {
+                const v = Math.max(0, Math.min(70, parseInt(e.target.value, 10) || 0));
+                const s = getSettings();
+                s.inlineTextColorDarken = v;
+                saveSettings();
+                applyInlineColorVar();
+            };
+        }
+        const inlineScrollChk = panel.querySelector('#breezetts2-inline-scroll');
+        if (inlineScrollChk) {
+            inlineScrollChk.onchange = (e) => {
+                const s = getSettings();
+                s.inlineSingleLineScroll = e.target.checked;
+                saveSettings();
+                applyInlineColorVar();
+                refreshAllMessages();
+            };
+        }
+        const inlineThemeSelect = panel.querySelector('#breezetts2-inline-theme');
+        if (inlineThemeSelect) {
+            inlineThemeSelect.onchange = (e) => {
+                const s = getSettings();
+                s.inlineTheme = e.target.value || 'bubble';
+                saveSettings();
+                applyInlineColorVar();
+            };
+        }
         bindCheckbox('#breezetts2-auto-inference', 'autoInference', false);
         const showFloatingChk = panel.querySelector('#breezetts2-show-floating');
         if (showFloatingChk) {
@@ -4202,7 +4636,7 @@ import {
                 injectMessageButtons(msg);
                 const mesText = msg.querySelector('.mes_text');
                 if (mesText && mesText.dataset.breezetts2Injected === 'true') {
-                    if (!mesText.querySelector('.breezetts2-inline-play')) {
+                    if (!mesText.querySelector('.breezetts2-dialogue')) {
                         delete mesText.dataset.breezetts2Injected;
                     }
                 }
@@ -4248,8 +4682,22 @@ import {
         }
     }
 
+    function applyInlineColorVar() {
+        const s = getSettings();
+        const theme = s.inlineTheme || defaultSettings.inlineTheme || 'bubble';
+        const darken = Math.max(0, Math.min(70, Number(s.inlineTextColorDarken ?? 35)));
+        document.documentElement.style.setProperty('--breezetts2-inline-accent', '#d98a9f');
+        document.documentElement.style.setProperty('--breezetts2-text-darken', `${darken}%`);
+        if (document.body) {
+            document.body.dataset.breezetts2InlineTheme = theme;
+            document.body.dataset.breezetts2InlineScroll = s.inlineSingleLineScroll === true ? 'true' : 'false';
+            document.body.dataset.breezetts2InlineTextColor = s.inlineTextColorOverride === true ? 'true' : 'false';
+        }
+    }
+
     function init() {
         const loadedSettings = getSettings();
+        applyInlineColorVar();
         LocalRepo.init();
         AmbientPlayer.init();
         migrateTagHidingKey();  // 旧键 sceneTagHiding -> chatTagHiding（一次性）
