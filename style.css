@@ -47,6 +47,7 @@ body[data-breezetts2-inline-scroll="true"] .breezetts2-dialogue {
     max-width: 100%;
     white-space: nowrap;
     vertical-align: bottom;
+    line-height: 1.5;
 }
 
 body[data-breezetts2-inline-scroll="true"] .breezetts2-dialogue-viewport {
@@ -428,8 +429,9 @@ body[data-breezetts2-inline-theme="scrapbook"] .breezetts2-char-badge.playing {
    Theme 2: vn (Galgame 剧本框)
    ============================================================ */
 body[data-breezetts2-inline-theme="vn"] .breezetts2-dialogue {
-    padding: 2px 9px 3px;
+    padding: 1px 9px;
     margin: 0 2px;
+    line-height: 1.8;
     border-radius: 7px;
     border: 1px solid color-mix(in srgb, var(--breezetts2-inline-accent, #e6a2b8) 42%, transparent);
     background: color-mix(in srgb, var(--breezetts2-inline-accent, #e6a2b8) 10%, rgba(18, 18, 26, 0.24));
@@ -562,8 +564,9 @@ body[data-breezetts2-inline-theme="whisper"] .breezetts2-char-badge.playing::bef
    Theme 4: tape (语音磁带 / 波形条)
    ============================================================ */
 body[data-breezetts2-inline-theme="tape"] .breezetts2-dialogue {
-    padding: 1px 8px 2px;
+    padding: 1px 8px;
     margin: 0 2px;
+    line-height: 1.8;
     border-radius: 3px;
     border: 1px solid color-mix(in srgb, var(--breezetts2-inline-accent, #e6a2b8) 40%, transparent);
     background-color: color-mix(in srgb, var(--breezetts2-inline-accent, #e6a2b8) 7%, transparent);
