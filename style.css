@@ -125,6 +125,104 @@ body[data-breezetts2-inline-scroll="true"][data-breezetts2-inline-theme="scrapbo
 
 
 /* ============================================================
+   Settings Panel Tabs, Collapse & Quick Connect (设置页分段标签与快捷连接)
+   ============================================================ */
+.breezetts2-preset-compact {
+    margin-bottom: 10px;
+}
+
+.breezetts2-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
+    padding: 4px;
+    margin-bottom: 10px;
+    border-radius: 8px;
+    background: var(--black30a, rgba(0, 0, 0, 0.22));
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.breezetts2-tab-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--SmartThemeBodyColor, #ccc);
+    font-size: 0.84em;
+    font-weight: 500;
+    padding: 6px 4px;
+    border-radius: 6px;
+    cursor: pointer;
+    opacity: 0.72;
+    transition: background-color 0.15s ease, opacity 0.15s ease, color 0.15s ease;
+    white-space: nowrap;
+}
+
+.breezetts2-tab-btn:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.breezetts2-tab-btn.active {
+    opacity: 1;
+    font-weight: 600;
+    color: #fff;
+    background: var(--SmartThemeQuoteColor, rgba(225, 138, 36, 0.55));
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+.breezetts2-tab-pane {
+    display: none;
+}
+
+.breezetts2-tab-pane.active {
+    display: block;
+}
+
+.breezetts2-collapse {
+    margin-top: 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(0, 0, 0, 0.12);
+}
+
+.breezetts2-collapse summary {
+    cursor: pointer;
+    padding: 7px 10px;
+    font-size: 0.86em;
+    font-weight: 500;
+    opacity: 0.85;
+    user-select: none;
+}
+
+.breezetts2-collapse summary:hover {
+    opacity: 1;
+}
+
+.breezetts2-collapse-body {
+    padding: 4px 10px 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.breezetts2-quick-connect {
+    display: flex;
+    gap: 8px;
+    align-items: flex-end;
+    margin-bottom: 6px;
+}
+
+.breezetts2-quick-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.breezetts2-quick-label {
+    font-size: 0.78em;
+    opacity: 0.75;
+}
+
+/* ============================================================
    Message Control Buttons (消息按钮组)
    ============================================================ */
 .breezetts2-msg-btns {
@@ -1267,6 +1365,217 @@ body[data-breezetts2-inline-theme="original"] .breezetts2-inline-regen:hover {
 }
 .breezetts2-char-row:hover {
     background-color: var(--white10a, rgba(255, 255, 255, 0.05));
+}
+
+.breezetts2-popup-header-flex {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.breezetts2-header-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.breezetts2-header-actions .menu_button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    font-size: 0.84em;
+    margin: 0;
+}
+
+.breezetts2-popup-advanced {
+    margin-bottom: 10px;
+}
+
+.breezetts2-char-card {
+    display: flex;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 6px;
+    padding: 10px 12px !important;
+    margin-bottom: 8px;
+    border-radius: 8px !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+    background: var(--black30a, rgba(0, 0, 0, 0.16));
+}
+
+.breezetts2-char-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+}
+
+.breezetts2-char-main .breezetts2-char-name {
+    width: 5.2em !important;
+    min-width: 5.2em !important;
+    max-width: 5.2em !important;
+    flex-shrink: 0 !important;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+}
+
+.breezetts2-char-main .breezetts2-char-name.is-overflow {
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 68%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 0%, #000 68%, transparent 100%);
+}
+
+.breezetts2-char-main .breezetts2-voice-select {
+    flex: 1 1 auto !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-width: 0;
+}
+
+.breezetts2-char-main .breezetts2-del-btn {
+    flex-shrink: 0;
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    margin-left: 0;
+    font-size: 0.85em;
+}
+
+.breezetts2-char-main .breezetts2-del-btn:hover {
+    background: rgba(255, 80, 80, 0.14);
+}
+
+.breezetts2-char-sub {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding-left: 30px;
+    box-sizing: border-box;
+}
+
+.breezetts2-preview-voice {
+    appearance: none;
+    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    margin: 0;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--SmartThemeBodyColor, #ddd);
+    opacity: 0.72;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.05em;
+    cursor: pointer;
+    transition: opacity 0.15s ease, transform 0.15s ease, color 0.15s ease;
+}
+
+.breezetts2-preview-voice:hover:not(:disabled) {
+    opacity: 1;
+    transform: scale(1.08);
+    color: #fff;
+}
+
+.breezetts2-preview-voice:disabled {
+    opacity: 0.28;
+    cursor: default;
+}
+
+.breezetts2-preview-voice.playing {
+    opacity: 1;
+    color: var(--SmartThemeQuoteColor, #e18a24);
+}
+
+.breezetts2-transcript-preview {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.8em;
+    opacity: 0.65;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.4;
+}
+
+.breezetts2-missing-tag {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(210, 153, 34, 0.18);
+    border: 1px solid rgba(210, 153, 34, 0.55);
+    color: #f0b949;
+    font-weight: 600;
+    font-size: 0.92em;
+}
+
+.breezetts2-transcript-toggle {
+    appearance: none;
+    flex-shrink: 0;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    margin: 0;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--SmartThemeBodyColor, #aaa);
+    opacity: 0.65;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.82em;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.breezetts2-transcript-toggle:hover:not(:disabled) {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+}
+
+.breezetts2-transcript-toggle:disabled {
+    opacity: 0.25;
+    cursor: default;
+}
+
+.breezetts2-transcript-toggle.active {
+    opacity: 1;
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #e18a24) 18%, transparent);
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #e18a24) 55%, transparent);
+    color: var(--SmartThemeQuoteColor, #e18a24);
+}
+
+.breezetts2-transcript-toggle.is-missing {
+    opacity: 1;
+    color: #f0b949;
+    background: rgba(210, 153, 34, 0.14);
+}
+
+.breezetts2-transcript-drawer {
+    padding-top: 4px;
+}
+
+.breezetts2-transcript-drawer .breezetts2-voice-text {
+    margin-top: 0;
+}
+
+.breezetts2-transcript-hint {
+    margin-top: 4px;
+    font-size: 0.78em;
+    opacity: 0.65;
 }
 
 .breezetts2-char-name {

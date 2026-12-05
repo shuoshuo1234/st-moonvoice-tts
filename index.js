@@ -1809,29 +1809,40 @@ import {
             if (!container) return;
             let rowsHtml = characters.length === 0 ? '<div class="breezetts2-empty">未检测到角色 [角色|...]|「对话」</div>' : characters.map(entry => {
                 const char = entry.name;
-                const voice = voiceMap[char];
+                const voice = voiceMap[char] || '';
                 const charColor = resolveCharColor(char);
                 // 面板只是"看一眼会分到谁"，所以按标签算但不写缓存（commit:false）——
                 // 查看配置这个动作不该改变实际分配结果。
                 const autoNpc = voice ? '' : resolveNpcVoice(char, entry.tag, { commit: false });
-                const taggedCount = (npcVoicePool || []).filter(v => v && v.tag).length;
+                const previewHint = voice ? '加载逐字稿中...' : (autoNpc ? `自动分配: ${autoNpc}` : '未绑定音色');
                 return `
-                <div class="breezetts2-char-row" data-char="${char}">
-                    <button type="button" class="breezetts2-char-color-btn" data-char="${char}" style="--char-color: ${charColor};" title="修改角色名牌颜色"></button>
-                    <div class="breezetts2-char-name" title="${char}">${char}</div>
-                    <div class="breezetts2-char-audio">
+                <div class="breezetts2-char-row breezetts2-char-card" data-char="${char}">
+                    <div class="breezetts2-char-main">
+                        <button type="button" class="breezetts2-char-color-btn" data-char="${char}" style="--char-color: ${charColor};" title="修改角色名牌颜色"></button>
+                        <div class="breezetts2-char-name" title="${char}">${char}</div>
                         <select class="breezetts2-voice-select text_pole" data-char="${char}">
                             <option value="">-- 加载中... --</option>
                         </select>
-                        <input type="text" class="breezetts2-voice-input text_pole" data-char="${char}" value="${voice || ''}" placeholder="文件名.wav">
-                        <div class="breezetts2-del-btn" data-char="${char}" title="删除配置"><i class="fa-solid fa-trash"></i></div>
+                        <input type="hidden" class="breezetts2-voice-input" data-char="${char}" value="${voice}">
+                        <div class="breezetts2-del-btn" data-char="${char}" title="删除配置"><i class="fa-solid fa-trash-can"></i></div>
                     </div>
-                    <textarea class="breezetts2-voice-text text_pole" data-char="${char}" rows="2"
-                        placeholder="先选择参考音频"></textarea>
-                    ${autoNpc ? `<div class="breezetts2-npc-hint">未绑定 → 按台词里的性别-年龄标签自动分配（当前 ${taggedCount} 个带标签音色）</div>` : ''}
+                    <div class="breezetts2-char-sub">
+                        <button type="button" class="breezetts2-preview-voice" data-char="${char}" title="试听参考音频"${voice ? '' : ' disabled'}><i class="fa-solid fa-circle-play"></i></button>
+                        <div class="breezetts2-transcript-preview" data-char="${char}" title="${previewHint}">${previewHint}</div>
+                        <button type="button" class="breezetts2-transcript-toggle" data-char="${char}" title="编辑逐字稿"><i class="fa-solid fa-pen"></i></button>
+                    </div>
+                    <div class="breezetts2-transcript-drawer" data-char="${char}" style="display:none;">
+                        <textarea class="breezetts2-voice-text text_pole" data-char="${char}" rows="2" placeholder="先选择参考音频"></textarea>
+                        <div class="breezetts2-transcript-hint">修改后点击空白处自动保存到后端</div>
+                    </div>
                 </div>
             `}).join('');
-            container.innerHTML = `<div class="breezetts2-list-header"><span>角色</span><span>参考音频 / 逐字稿</span></div>${rowsHtml}`;
+            container.innerHTML = rowsHtml;
+            requestAnimationFrame(() => {
+                container.querySelectorAll('.breezetts2-char-name').forEach(el => {
+                    el.classList.toggle('is-overflow', el.scrollWidth > el.clientWidth + 1);
+                });
+            });
             bindRowEvents(container);
         };
 
@@ -1840,30 +1851,37 @@ import {
         modal.className = 'breezetts2-modal-overlay';
         modal.innerHTML = `
             <div class="breezetts2-modal-box">
-                <div class="breezetts2-popup-header"><h3>🎙️ 配音配置 - ${cardName}</h3></div>
-                <div class="breezetts2-preset-bar-popup">
-                    <select id="breezetts2-popup-preset-select" class="text_pole"></select>
-                    <input type="text" id="breezetts2-popup-preset-name" class="text_pole" placeholder="预设名称">
-                    <div id="breezetts2-popup-preset-save" class="menu_button" title="保存/新建预设"><i class="fa-solid fa-floppy-disk"></i></div>
-                    <div id="breezetts2-popup-preset-delete" class="menu_button" title="删除预设"><i class="fa-solid fa-trash-can"></i></div>
+                <div class="breezetts2-popup-header breezetts2-popup-header-flex">
+                    <h3>🎙️ 配音配置 · ${cardName}</h3>
+                    <div class="breezetts2-header-actions">
+                        <button type="button" class="menu_button" id="breezetts2-import" title="导入全部配置"><i class="fa-solid fa-file-import"></i> 导入</button>
+                        <button type="button" class="menu_button" id="breezetts2-export" title="导出全部配置"><i class="fa-solid fa-file-export"></i> 导出</button>
+                    </div>
                 </div>
                 <div class="breezetts2-add-container">
                     <input type="text" id="breezetts2-new-char" class="text_pole" placeholder="输入新角色名">
                     <button class="menu_button" id="breezetts2-add-btn"><i class="fa-solid fa-plus"></i> 添加</button>
                 </div>
-                <div class="breezetts2-npc-bar">
-                    <label class="breezetts2-npc-auto">
-                        <input type="checkbox" id="breezetts2-npc-auto"${settings.npcAutoVoice !== false ? ' checked' : ''}>
-                        未绑定角色自动分配音色
-                    </label>
-                    <input type="text" id="breezetts2-npc-pool" class="text_pole"
-                        placeholder="NPC 音色池（留空 = 音色库全部已配逐字稿的音色，逗号分隔文件名）"
-                        value="${(Array.isArray(settings.npcVoicePool) ? settings.npcVoicePool : []).join(',')}">
-                </div>
-                <div class="breezetts2-quick-actions">
-                    <button class="menu_button" id="breezetts2-import"><i class="fa-solid fa-file-import"></i> 导入全部</button>
-                    <button class="menu_button" id="breezetts2-export"><i class="fa-solid fa-file-export"></i> 导出全部</button>
-                </div>
+                <details class="breezetts2-collapse breezetts2-popup-advanced">
+                    <summary>⚙️ 预设与 NPC 自动分配设置</summary>
+                    <div class="breezetts2-collapse-body">
+                        <div class="breezetts2-preset-bar-popup">
+                            <select id="breezetts2-popup-preset-select" class="text_pole"></select>
+                            <input type="text" id="breezetts2-popup-preset-name" class="text_pole" placeholder="预设名称">
+                            <div id="breezetts2-popup-preset-save" class="menu_button" title="保存/新建预设"><i class="fa-solid fa-floppy-disk"></i></div>
+                            <div id="breezetts2-popup-preset-delete" class="menu_button" title="删除预设"><i class="fa-solid fa-trash-can"></i></div>
+                        </div>
+                        <div class="breezetts2-npc-bar">
+                            <label class="breezetts2-npc-auto">
+                                <input type="checkbox" id="breezetts2-npc-auto"${settings.npcAutoVoice !== false ? ' checked' : ''}>
+                                未绑定角色自动分配音色
+                            </label>
+                            <input type="text" id="breezetts2-npc-pool" class="text_pole"
+                                placeholder="NPC 音色池（留空 = 音色库全部已配逐字稿的音色，逗号分隔）"
+                                value="${(Array.isArray(settings.npcVoicePool) ? settings.npcVoicePool : []).join(',')}">
+                        </div>
+                    </div>
+                </details>
                 <div class="breezetts2-char-list" id="breezetts2-char-list-container"></div>
                 <div class="breezetts2-popup-footer">
                     <button class="menu_button" id="breezetts2-cancel">取消</button>
@@ -2092,7 +2110,79 @@ import {
                 };
             });
 
+            container.querySelectorAll('.breezetts2-transcript-toggle').forEach(btn => {
+                btn.onclick = () => {
+                    const char = btn.dataset.char;
+                    const drawer = container.querySelector(`.breezetts2-transcript-drawer[data-char="${char}"]`);
+                    if (!drawer) return;
+                    const isOpen = drawer.style.display !== 'none';
+                    drawer.style.display = isOpen ? 'none' : 'block';
+                    btn.classList.toggle('active', !isOpen);
+                    if (!isOpen) {
+                        const ta = drawer.querySelector('.breezetts2-voice-text');
+                        if (ta) ta.focus();
+                    }
+                };
+            });
+
+            let activePreviewAudio = null;
+            let activePreviewBtn = null;
+            const stopPreviewAudio = () => {
+                if (activePreviewAudio) {
+                    try {
+                        activePreviewAudio.onended = null;
+                        activePreviewAudio.onerror = null;
+                        activePreviewAudio.pause();
+                        activePreviewAudio.removeAttribute('src');
+                        activePreviewAudio.load();
+                    } catch (e) { }
+                    activePreviewAudio = null;
+                }
+                if (activePreviewBtn) {
+                    activePreviewBtn.classList.remove('playing');
+                    const icon = activePreviewBtn.querySelector('i');
+                    if (icon) icon.className = 'fa-solid fa-circle-play';
+                    activePreviewBtn = null;
+                }
+            };
+
             const settings = getSettings();
+            const sidecarBase = (settings.voiceListUrl || 'http://127.0.0.1:7881/voices')
+                .replace(/\/+$/, '').replace(/\/voices$/, '');
+
+            container.querySelectorAll('.breezetts2-preview-voice').forEach(btn => {
+                btn.onclick = async () => {
+                    const char = btn.dataset.char;
+                    const vid = voiceMap[char] || '';
+                    if (!vid) return;
+                    if (activePreviewBtn === btn && activePreviewAudio) {
+                        stopPreviewAudio();
+                        return;
+                    }
+                    stopPreviewAudio();
+                    const encodedVid = vid.split('/').map(encodeURIComponent).join('/');
+                    const audioUrl = `${sidecarBase}/voices/${encodedVid}/audio`;
+                    const audio = new Audio(audioUrl);
+                    activePreviewAudio = audio;
+                    activePreviewBtn = btn;
+                    btn.classList.add('playing');
+                    const icon = btn.querySelector('i');
+                    if (icon) icon.className = 'fa-solid fa-circle-stop';
+                    audio.onended = stopPreviewAudio;
+                    audio.onerror = () => {
+                        if (activePreviewAudio !== audio) return;
+                        stopPreviewAudio();
+                        if (window.toastr) window.toastr.error('参考音频试听失败');
+                    };
+                    try {
+                        await audio.play();
+                    } catch (e) {
+                        stopPreviewAudio();
+                        if (window.toastr) window.toastr.error('试听失败: ' + e.message);
+                    }
+                };
+            });
+
             const voiceListUrl = settings.voiceListUrl || 'http://127.0.0.1:7881/voices' ;
             fetchWithTimeout(voiceListUrl, { mode: 'cors' })
                 .then(r => r.json())
@@ -2104,8 +2194,6 @@ import {
                     voices.forEach(v => {
                         if (v && typeof v === 'object') voiceRef[v.filename || v.name] = v.ref_text || '';
                     });
-                    const sidecarBase = (settings.voiceListUrl || 'http://127.0.0.1:7881/voices')
-                        .replace(/\/+$/, '').replace(/\/voices$/, '');
                     const saveTranscript = async (voiceId, text) => {
                         try {
                             const res = await fetchWithTimeout(sidecarBase + '/voices/' + encodeURIComponent(voiceId), {
@@ -2121,14 +2209,42 @@ import {
                     };
                     const syncText = (char) => {
                         const ta = container.querySelector(`.breezetts2-voice-text[data-char="${char}"]`);
-                        if (!ta) return;
+                        const previewEl = container.querySelector(`.breezetts2-transcript-preview[data-char="${char}"]`);
+                        const previewBtn = container.querySelector(`.breezetts2-preview-voice[data-char="${char}"]`);
+                        const toggleBtn = container.querySelector(`.breezetts2-transcript-toggle[data-char="${char}"]`);
                         const vid = voiceMap[char] || '';
-                        ta.dataset.voice = vid;
-                        ta.value = voiceRef[vid] || '';
-                        ta.placeholder = vid
-                            ? '该音色的逐字稿：Breeze 克隆必需，须与参考音频内容完全一致'
-                            : '先选择参考音频';
-                        ta.classList.toggle('missing', !!vid && !(voiceRef[vid] || '').trim());
+                        const refText = (voiceRef[vid] || '').trim();
+                        const missingTranscript = !!vid && !refText;
+                        if (ta) {
+                            ta.dataset.voice = vid;
+                            ta.value = voiceRef[vid] || '';
+                            ta.placeholder = vid
+                                ? '该音色的逐字稿：Breeze 克隆必需，须与参考音频内容完全一致'
+                                : '请先为该角色选择参考音频';
+                            ta.classList.toggle('missing', missingTranscript);
+                        }
+                        if (previewBtn) {
+                            previewBtn.disabled = !vid;
+                        }
+                        if (toggleBtn) {
+                            toggleBtn.disabled = !vid;
+                            toggleBtn.classList.toggle('is-missing', missingTranscript);
+                        }
+                        if (previewEl) {
+                            if (missingTranscript) {
+                                previewEl.innerHTML = '<span class="breezetts2-missing-tag">⚠️ 缺逐字稿</span>';
+                                previewEl.title = '该音色尚未配置逐字稿，点击右侧编辑按钮补充';
+                            } else if (vid && refText) {
+                                previewEl.textContent = refText;
+                                previewEl.title = refText;
+                            } else if (!vid && settings.npcAutoVoice !== false) {
+                                previewEl.textContent = '未绑定音色（出场时按标签自动分配）';
+                                previewEl.title = previewEl.textContent;
+                            } else {
+                                previewEl.textContent = '未绑定音色';
+                                previewEl.title = '未绑定音色';
+                            }
+                        }
                     };
 
                     container.querySelectorAll('.breezetts2-voice-text').forEach(ta => {
@@ -2143,22 +2259,46 @@ import {
                             }
                             voiceRef[vid] = ta.value;
                             await saveTranscript(vid, ta.value);
-                            ta.classList.toggle('missing', !ta.value.trim());
+                            // 同步所有使用同一音色的角色状态
+                            container.querySelectorAll('.breezetts2-voice-text').forEach(otherTa => {
+                                syncText(otherTa.dataset.char);
+                            });
                         };
                     });
 
                     container.querySelectorAll('.breezetts2-voice-select').forEach(sel => {
                         const char = sel.dataset.char;
                         const currentVoice = voiceMap[char] || '';
-                        sel.innerHTML = '<option value="">-- 请选择参考音频 --</option>' + voices.map(v => {
+                        sel.innerHTML = '<option value="">-- 未绑定（自动分配）--</option>' + voices.map(v => {
                             const name = typeof v === 'string' ? v : (v.filename || v.name || v);
-                            return `<option value="${name}"${name === currentVoice ? ' selected' : ''}>${name}</option>`;
-                        }).join('');
+                            const refOk = typeof v === 'object' ? !!(v.ref_text || '').trim() : true;
+                            return `<option value="${name}"${name === currentVoice ? ' selected' : ''}>${name}${refOk ? '' : ' [缺逐字稿]'}</option>`;
+                        }).join('') + '<option value="__manual__">✏️ 手动输入文件名...</option>';
                         if (currentVoice && !voices.some(v => (typeof v === 'string' ? v : (v.filename || v.name)) === currentVoice)) {
-                            sel.innerHTML += `<option value="${currentVoice}" selected>${currentVoice} (手动)</option>`;
+                            const opt = document.createElement('option');
+                            opt.value = currentVoice;
+                            opt.textContent = `${currentVoice} (手动)`;
+                            opt.selected = true;
+                            sel.insertBefore(opt, sel.lastElementChild);
                         }
                         sel.onchange = () => {
-                            const val = sel.value;
+                            let val = sel.value;
+                            if (val === '__manual__') {
+                                const entered = prompt('输入参考音频文件名（如 voice.wav）：', voiceMap[char] || '');
+                                if (entered && entered.trim()) {
+                                    val = ensureWavSuffix(entered.trim());
+                                    if (![...sel.options].some(o => o.value === val)) {
+                                        const opt = document.createElement('option');
+                                        opt.value = val;
+                                        opt.textContent = `${val} (手动)`;
+                                        sel.insertBefore(opt, sel.lastElementChild);
+                                    }
+                                    sel.value = val;
+                                } else {
+                                    sel.value = voiceMap[char] || '';
+                                    return;
+                                }
+                            }
                             voiceMap[char] = val;
                             const voiceInput = container.querySelector(`.breezetts2-voice-input[data-char="${char}"]`);
                             if (voiceInput) voiceInput.value = val;
@@ -3795,9 +3935,18 @@ import {
         if (!container) return;
         const settings = getSettings();
         const volumeVal = typeof settings.volume === 'number' ? settings.volume : 1.0;
-        let pathDisplay = settings.cacheImportPath || '未设置本地目录';
+        const supportsDirPicker = typeof window.showDirectoryPicker === 'function';
+        let pathDisplay = supportsDirPicker ? (settings.cacheImportPath || '未设置本地目录') : '应用端模式（文件导入 / 单文件备份）';
         const handle = LocalRepo.getHandle();
-        if (handle && handle.name) { pathDisplay = handle.name; }
+        if (supportsDirPicker && handle && handle.name) { pathDisplay = handle.name; }
+
+        let parsedHost = '127.0.0.1';
+        let parsedPort = '7881';
+        try {
+            const u = new URL(settings.apiUrl || 'http://127.0.0.1:7881/tts');
+            parsedHost = u.hostname || '127.0.0.1';
+            parsedPort = u.port || (u.protocol === 'https:' ? '443' : '80');
+        } catch (e) { }
 
         const html = `
             <div id="breezetts2-settings" class="extension_settings">
@@ -3807,107 +3956,156 @@ import {
                         <i class="inline-drawer-icon fa-solid fa-circle-chevron-down"></i>
                     </div>
                     <div class="inline-drawer-content" style="display:none;">
-                        <!-- 预设管理 -->
-                        <div class="breezetts2-setting-module">
-                            <div class="breezetts2-module-header">⚙️ 预设管理</div>
-                            <div class="breezetts2-preset-bar">
-                                <select id="breezetts2-preset-select" class="text_pole"></select>
-                                <input type="text" id="breezetts2-preset-name" class="text_pole" placeholder="预设名称">
-                                <div id="breezetts2-preset-save" class="menu_button" title="保存/新建预设"><i class="fa-solid fa-floppy-disk"></i></div>
-                                <div id="breezetts2-preset-delete" class="menu_button" title="删除预设"><i class="fa-solid fa-trash-can"></i></div>
+                        <!-- 顶部精简预设条 -->
+                        <div class="breezetts2-preset-bar breezetts2-preset-compact">
+                            <select id="breezetts2-preset-select" class="text_pole" title="切换配置预设"></select>
+                            <input type="text" id="breezetts2-preset-name" class="text_pole" placeholder="预设名">
+                            <div id="breezetts2-preset-save" class="menu_button" title="保存/新建预设"><i class="fa-solid fa-floppy-disk"></i></div>
+                            <div id="breezetts2-preset-delete" class="menu_button" title="删除预设"><i class="fa-solid fa-trash-can"></i></div>
+                        </div>
+
+                        <!-- 4 分段标签导航 -->
+                        <div class="breezetts2-tabs" id="breezetts2-settings-tabs" role="tablist">
+                            <button type="button" class="breezetts2-tab-btn active" data-tab="play">🎙️ 播放</button>
+                            <button type="button" class="breezetts2-tab-btn" data-tab="appearance">✨ 外观</button>
+                            <button type="button" class="breezetts2-tab-btn" data-tab="ambient">🎵 音效</button>
+                            <button type="button" class="breezetts2-tab-btn" data-tab="advanced">⚙️ 连接</button>
+                        </div>
+
+                        <!-- Tab 1: 播放与声音 -->
+                        <div class="breezetts2-tab-pane active" data-tab-pane="play">
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header">基础语音</div>
+                                <div class="breezetts2-setting-row">
+                                    <label>解析模式</label>
+                                    <select id="breezetts2-parsing-mode" class="text_pole">
+                                        <option value="gal"${settings.parsingMode === 'gal' ? ' selected' : ''}>GAL 模式（仅朗读台词）</option>
+                                        <option value="audiobook"${settings.parsingMode === 'audiobook' ? ' selected' : ''}>听书模式（全文朗读）</option>
+                                        <option value="rp"${settings.parsingMode === 'rp' ? ' selected' : ''}>RP 模式（仅朗读引号内）</option>
+                                    </select>
+                                </div>
+                                <div class="breezetts2-setting-row"><label>默认朗读音色</label><input type="text" id="breezetts2-voice" class="text_pole" value="${settings.defaultVoice}" placeholder="留空使用音色库首个"></div>
+                                <div class="breezetts2-setting-row"><label>全局音量: <span id="breezetts2-volume-val">${volumeVal.toFixed(2)}</span></label><input type="range" id="breezetts2-volume" min="0" max="1" step="0.05" value="${volumeVal}"></div>
+                                <div class="breezetts2-setting-row"><label>默认语速: <span id="breezetts2-speed-val">${settings.speed}</span></label><input type="range" id="breezetts2-speed" min="0.5" max="2" step="0.1" value="${settings.speed}"></div>
+                            </div>
+
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header">自动播放与悬浮窗</div>
+                                <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-auto-inference">回复后自动生成语音</label><input type="checkbox" id="breezetts2-auto-inference"${settings.autoInference === true ? ' checked' : ''}></div>
+                                <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-auto-play">全部生成后自动播放</label><input type="checkbox" id="breezetts2-auto-play"${settings.autoPlay === true ? ' checked' : ''}></div>
+                                <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-streaming-play">边生成边播（推荐）</label><input type="checkbox" id="breezetts2-streaming-play"${settings.streamingPlay === true ? ' checked' : ''}></div>
+                                <div class="breezetts2-setting-row" id="breezetts2-streaming-skip-row" style="${settings.streamingPlay !== true ? 'display: none;' : ''}"><label for="breezetts2-streaming-skip-count">缓冲句数</label><div style="display: flex; align-items: center; gap: 8px;"><input type="number" id="breezetts2-streaming-skip-count" class="text_pole" min="1" max="50" value="${settings.streamingSkipCount || 1}" style="width: 72px;"><span style="font-size: 0.85em; opacity: 0.7;">句后开播</span></div></div>
+                                <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-show-floating">显示悬浮播放控制器</label><input type="checkbox" id="breezetts2-show-floating"${settings.showFloatingPlayer !== false ? ' checked' : ''}></div>
+
+                                <details class="breezetts2-collapse">
+                                    <summary>节奏微调（句间停顿）</summary>
+                                    <div class="breezetts2-collapse-body">
+                                        <div class="breezetts2-setting-row">
+                                            <label>相邻句间隔 <span style="font-size:0.85em; opacity:0.7;">(秒)</span></label>
+                                            <input type="number" id="breezetts2-segment-gap" class="text_pole" value="${settings.segmentGap ?? 0.25}" min="0" max="10" step="0.05" style="width: 80px;">
+                                        </div>
+                                        <div class="breezetts2-setting-row">
+                                            <label>换角色额外间隔 <span style="font-size:0.85em; opacity:0.7;">(秒)</span></label>
+                                            <input type="number" id="breezetts2-speaker-change-gap" class="text_pole" value="${settings.speakerChangeGap ?? 0.35}" min="0" max="10" step="0.05" style="width: 80px;">
+                                        </div>
+                                    </div>
+                                </details>
                             </div>
                         </div>
-                        <!-- 模块1：服务配置 -->
-                        <div class="breezetts2-setting-module">
-                            <div class="breezetts2-module-header">🔌 服务配置</div>
-                            <div class="breezetts2-setting-row"><label>TTS 服务地址</label><input type="text" id="breezetts2-url" class="text_pole" value="${settings.apiUrl}"></div>
-                            <div class="breezetts2-setting-row"><label>音色克隆地址</label><input type="text" id="breezetts2-clone-url" class="text_pole" value="${settings.cloningUrl}"></div>
-                            <div class="breezetts2-setting-row"><label>音频列表地址</label><input type="text" id="breezetts2-voice-list-url" class="text_pole" value="${settings.voiceListUrl || 'http://127.0.0.1:7881/voices'}"></div>
-                            <div class="breezetts2-setting-row"><label>推理模型名称</label><input type="text" id="breezetts2-model" class="text_pole" value="${settings.model}"></div>
-                        </div>
-                        <!-- 模块：提示词管理 -->
-                        <div class="breezetts2-setting-module">
-                            <div class="breezetts2-module-header">📝 提示词管理</div>
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-prompt-enable">启用提示词注入</label><input type="checkbox" id="breezetts2-prompt-enable"${settings.promptInjection?.enabled ? ' checked' : ''}></div>
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-prompt-follow">正文跟随插件更新</label><input type="checkbox" id="breezetts2-prompt-follow"${settings.promptInjection?.followUpdates !== false ? ' checked' : ''}></div>
-                            <div class="breezetts2-setting-row" ><span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">提示词分两块：<strong>正文</strong>（格式规范、情感描述要求、示例）跟随插件更新，每次加载都刷成最新版；<strong>可用音效清单</strong>永远归你，插件不会动它。想在正文里写自己的东西，就把上面这个开关关掉。</span></span></div>
-                            <div class="breezetts2-setting-row"><label>注入深度</label><input type="number" id="breezetts2-prompt-depth" class="text_pole" value="${settings.promptInjection?.depth ?? 4}" min="0"></div>
-                            <div class="breezetts2-setting-row" ><span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">数字是"从末尾往前数第几条"：4 = 插在倒数第 4 条之前。<b>对话很短（比如刚开的新对话）时不会再被挤到最前面</b>，会紧贴末尾；想让它始终贴着生成点就填 1（0 = 插到最后）。</span></span></div>
-                            <div class="breezetts2-setting-row"><label>角色</label><select id="breezetts2-prompt-role" class="text_pole"><option value="system"${settings.promptInjection?.role === 'system' ? ' selected' : ''}>System</option><option value="user"${settings.promptInjection?.role === 'user' ? ' selected' : ''}>User</option><option value="assistant"${settings.promptInjection?.role === 'assistant' ? ' selected' : ''}>Assistant</option></select></div>
-                            <!-- 喂给模型的历史里去掉标签：逻辑在 chat-filter.js 的 planPromptTagStrip -->
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-strip-history-tags">注入时去掉历史里的标签</label><input type="checkbox" id="breezetts2-strip-history-tags" ${settings.stripHistoryTags?.enabled !== false ? 'checked' : ''}></div>
-                            <div class="breezetts2-setting-row" ><span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">发给模型的历史里，把行首的 <code>[角色|性别][情感][场景]</code> 去掉（<b>聊天记录与显示都不变</b>），免得情感描述照着上一轮抄、越写越固定。格式由提示词约束。</span></span></div>
-                            <div class="breezetts2-setting-row" id="breezetts2-strip-keep-row" style="${settings.stripHistoryTags?.enabled !== false ? '' : 'display: none;'}"><label>保留示范条数</label><input type="number" id="breezetts2-strip-keep" class="text_pole" min="0" max="5" value="${settings.stripHistoryTags?.keep ?? 1}" style="width: 80px;"><span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">留最近几条带标签的消息当格式示范。<br>填 <b>0</b> 时历史里没有任何格式实例 —— 若你的模型依赖上下文里的实例，可能会不写标签，GAL 模式就没台词可读了。建议至少留 1。</span></span></div>
-                            <div class="breezetts2-setting-row" style="flex-direction:column; align-items:flex-start;"><label style="margin-bottom:5px;">提示词正文<span id="breezetts2-prompt-body-note" style="font-weight:normal; opacity:0.7;"></span></label><textarea id="breezetts2-prompt-body" class="text_pole" rows="6" placeholder="提示词正文...">${settings.promptInjection?.body || ''}</textarea></div>
-                            <div class="breezetts2-setting-row" style="flex-direction:column; align-items:flex-start;"><label style="margin-bottom:5px;">可用音效清单（你的，插件不会改它）</label><textarea id="breezetts2-prompt-scenelist" class="text_pole" rows="5" placeholder="#### 正常场景列表：&#10;雨声、森林&#10;#### NSFW场景列表：">${settings.promptInjection?.sceneList || ''}</textarea></div>
-                            <div class="breezetts2-setting-row" style="font-size:0.9em;" id="breezetts2-prompt-names-hint"></div>
-                        </div>
-                        <!-- 模块2：播放与自动化 -->
-                        <div class="breezetts2-setting-module">
-                            <div class="breezetts2-module-header">▶️ 播放与自动化</div>
-                            <div class="breezetts2-setting-row">
-                                <label>解析模式</label>
-                                <select id="breezetts2-parsing-mode" class="text_pole">
-                                    <option value="gal"${settings.parsingMode === 'gal' ? ' selected' : ''}>GAL 模式（仅朗读台词）</option>
-                                    <option value="audiobook"${settings.parsingMode === 'audiobook' ? ' selected' : ''}>听书模式（全文朗读）</option>
-                                    <option value="rp"${settings.parsingMode === 'rp' ? ' selected' : ''}>RP 模式（仅朗读引号内）</option>
-                                </select>
+
+                        <!-- Tab 2: 正文外观 -->
+                        <div class="breezetts2-tab-pane" data-tab-pane="appearance">
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header">台词点击与视觉样式</div>
+                                <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-enable-inline">启用行内增强渲染</label><input type="checkbox" id="breezetts2-enable-inline"${settings.enableInline !== false ? ' checked' : ''}></div>
+                                <div class="breezetts2-setting-row" id="breezetts2-inline-theme-row" style="${settings.enableInline === false ? 'display: none;' : ''}"><label for="breezetts2-inline-theme">语音外观主题</label><select id="breezetts2-inline-theme" class="text_pole" style="flex:1; max-width:200px;"><option value="bubble"${(settings.inlineTheme || 'bubble') === 'bubble' ? ' selected' : ''}>声纹气泡（推荐）</option><option value="scrapbook"${settings.inlineTheme === 'scrapbook' ? ' selected' : ''}>轻小说手账便签</option><option value="vn"${settings.inlineTheme === 'vn' ? ' selected' : ''}>Galgame 剧本框</option><option value="whisper"${settings.inlineTheme === 'whisper' ? ' selected' : ''}>极简声纹批注</option><option value="tape"${settings.inlineTheme === 'tape' ? ' selected' : ''}>语音磁带波形条</option><option value="original"${settings.inlineTheme === 'original' ? ' selected' : ''}>原版简约</option></select></div>
+                                <div class="breezetts2-setting-row checkbox-row" id="breezetts2-inline-scroll-row" style="${settings.enableInline === false ? 'display: none;' : ''}"><label for="breezetts2-inline-scroll">台词单行滚动 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">开启后每句台词只显示一行，末尾渐隐；点击播放后按语音时长向左滚动，播完回到初始位置。</span></span></label><input type="checkbox" id="breezetts2-inline-scroll"${settings.inlineSingleLineScroll === true ? ' checked' : ''}></div>
+                                <div class="breezetts2-setting-row checkbox-row" id="breezetts2-inline-text-color-row" style="${settings.enableInline === false ? 'display: none;' : ''}"><label for="breezetts2-inline-text-color-override">语音文字颜色覆盖 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">开启后将台词正文原本受酒馆主题控制的文字颜色，改为跟随各角色的专属配色。</span></span></label><input type="checkbox" id="breezetts2-inline-text-color-override"${settings.inlineTextColorOverride === true ? ' checked' : ''}></div>
+                                <div class="breezetts2-setting-row" id="breezetts2-inline-text-darken-row" style="${(settings.enableInline === false || settings.inlineTextColorOverride !== true) ? 'display: none;' : ''}"><label for="breezetts2-inline-text-darken">文字颜色加深: <span id="breezetts2-inline-text-darken-val">${settings.inlineTextColorDarken ?? 35}%</span></label><input type="range" id="breezetts2-inline-text-darken" min="0" max="70" step="5" value="${settings.inlineTextColorDarken ?? 35}"></div>
                             </div>
-                            <div class="breezetts2-setting-row">
-                                <label>音频间隔 <span style="font-size:0.85em; opacity:0.7;">(秒，相邻两句之间)</span></label>
-                                <input type="number" id="breezetts2-segment-gap" class="text_pole" value="${settings.segmentGap ?? 0.25}" min="0" max="10" step="0.05" style="width: 80px;">
+
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header">💬 标签显示清理</div>
+                                <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-hide-tags">隐藏聊天里的方括号标签 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">把<b>行首</b>那串 <code>[角色|性别][情感][场景]</code> 从气泡里藏掉，只留台词。<br><b>只改显示</b>：聊天记录与发给模型的提示词都不变，配音也不受影响。</span></span></label><input type="checkbox" id="breezetts2-hide-tags" ${settings.chatTagHiding?.enabled ? 'checked' : ''}></div>
+                                <details class="breezetts2-collapse" id="breezetts2-hide-tags-row" style="${settings.chatTagHiding?.enabled ? '' : 'display: none;'}">
+                                    <summary>高级过滤规则与方案</summary>
+                                    <div class="breezetts2-collapse-body">
+                                        <div class="breezetts2-setting-row"><label style="flex: 0 0 auto; margin-right: 8px;">过滤方案</label><select id="breezetts2-hide-tags-scheme" style="flex: 1;">${schemeOptions(settings.chatTagHiding)}</select></div>
+                                        <div class="breezetts2-setting-row" id="breezetts2-hide-tags-pattern-row"><label style="flex: 0 0 auto; margin-right: 8px;">方案内容</label><input type="text" id="breezetts2-hide-tags-pattern" class="text_pole" value="${formatSchemeInput(pickTagHidingConfig(settings))}" placeholder="/模式/标志" style="flex: 1;"></div>
+                                        <div class="breezetts2-setting-row" id="breezetts2-hide-tags-save-row"><input type="text" id="breezetts2-hide-tags-scheme-name" class="text_pole" placeholder="方案名（存进上面的下拉）" style="flex: 1; min-width: 0;"><button id="breezetts2-hide-tags-save" class="menu_button" style="flex: 0 0 auto; margin-left: 6px;">存为方案</button><button id="breezetts2-hide-tags-delete" class="menu_button" style="flex: 0 0 auto; margin-left: 4px;">删除</button></div>
+                                        <div class="breezetts2-setting-row" id="breezetts2-hide-tags-status" style="font-size:0.85em;"></div>
+                                    </div>
+                                </details>
                             </div>
-                            <div class="breezetts2-setting-row">
-                                <label>换角色额外间隔 <span style="font-size:0.85em; opacity:0.7;">(秒，换人时再加)</span></label>
-                                <input type="number" id="breezetts2-speaker-change-gap" class="text_pole" value="${settings.speakerChangeGap ?? 0.35}" min="0" max="10" step="0.05" style="width: 80px;">
+                        </div>
+
+                        <!-- Tab 3: 场景音效 -->
+                        <div class="breezetts2-tab-pane" data-tab-pane="ambient">
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header" style="display:flex; justify-content:space-between; align-items:center;">
+                                    <span>四轨场景音效</span>
+                                    <button type="button" class="menu_button" id="breezetts2-stop-all-ambient" style="padding:3px 10px; font-size:0.82em; margin:0;" title="立即停止全部循环音">🔇 停止全部循环音</button>
+                                </div>
+                                <div class="breezetts2-setting-row"><label>环境音音量</label><input type="range" id="breezetts2-ambient-volume" class="breezetts2-slider" min="0" max="1" step="0.05" value="${settings.ambientSoundVolume ?? 0.4}"><span id="breezetts2-ambient-volume-val">${((settings.ambientSoundVolume ?? 0.4) * 100).toFixed(0)}%</span></div>
+                                <div class="breezetts2-setting-row"><label>环境音效01 音量</label><input type="range" id="breezetts2-ambient1-volume" class="breezetts2-slider" min="0" max="1" step="0.05" value="${settings.ambient1SoundVolume ?? 0.3}"><span id="breezetts2-ambient1-volume-val">${((settings.ambient1SoundVolume ?? 0.3) * 100).toFixed(0)}%</span></div>
+                                <div class="breezetts2-setting-row"><label>事件音音量</label><input type="range" id="breezetts2-event-volume" class="breezetts2-slider" min="0" max="1" step="0.05" value="${settings.eventSoundVolume ?? 0.6}"><span id="breezetts2-event-volume-val">${((settings.eventSoundVolume ?? 0.6) * 100).toFixed(0)}%</span></div>
+                                <div class="breezetts2-setting-row"><label>淡入淡出</label><select id="breezetts2-ambient-fade" class="text_pole"><option value="0"${(settings.ambientFadeDuration ?? 0) == 0 ? ' selected' : ''}>关闭</option><option value="100"${(settings.ambientFadeDuration ?? 0) == 100 ? ' selected' : ''}>0.1 秒</option><option value="200"${(settings.ambientFadeDuration ?? 0) == 200 ? ' selected' : ''}>0.2 秒</option><option value="300"${(settings.ambientFadeDuration ?? 0) == 300 ? ' selected' : ''}>0.3 秒</option><option value="400"${(settings.ambientFadeDuration ?? 0) == 400 ? ' selected' : ''}>0.4 秒</option><option value="500"${(settings.ambientFadeDuration ?? 0) == 500 ? ' selected' : ''}>0.5 秒</option><option value="1000"${(settings.ambientFadeDuration ?? 0) == 1000 ? ' selected' : ''}>1 秒</option><option value="1500"${(settings.ambientFadeDuration ?? 0) == 1500 ? ' selected' : ''}>1.5 秒</option><option value="2000"${(settings.ambientFadeDuration ?? 0) == 2000 ? ' selected' : ''}>2 秒</option><option value="3000"${(settings.ambientFadeDuration ?? 0) == 3000 ? ' selected' : ''}>3 秒</option></select></div>
+                                <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-ambient-loop-scene">同场景下循环播放场景音</label><input type="checkbox" id="breezetts2-ambient-loop-scene" ${settings.ambientLoopByScene ? 'checked' : ''}></div>
                             </div>
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-enable-inline">启用行内增强渲染</label><input type="checkbox" id="breezetts2-enable-inline"${settings.enableInline !== false ? ' checked' : ''}></div>
-                            <div class="breezetts2-setting-row" id="breezetts2-inline-theme-row" style="${settings.enableInline === false ? 'display: none;' : ''}"><label for="breezetts2-inline-theme">语音外观主题</label><select id="breezetts2-inline-theme" class="text_pole" style="flex:1; max-width:200px;"><option value="bubble"${(settings.inlineTheme || 'bubble') === 'bubble' ? ' selected' : ''}>声纹气泡（推荐）</option><option value="scrapbook"${settings.inlineTheme === 'scrapbook' ? ' selected' : ''}>轻小说手账便签</option><option value="vn"${settings.inlineTheme === 'vn' ? ' selected' : ''}>Galgame 剧本框</option><option value="whisper"${settings.inlineTheme === 'whisper' ? ' selected' : ''}>极简声纹批注</option><option value="tape"${settings.inlineTheme === 'tape' ? ' selected' : ''}>语音磁带波形条</option><option value="original"${settings.inlineTheme === 'original' ? ' selected' : ''}>原版简约</option></select></div>
-                            <div class="breezetts2-setting-row checkbox-row" id="breezetts2-inline-scroll-row" style="${settings.enableInline === false ? 'display: none;' : ''}"><label for="breezetts2-inline-scroll">台词单行滚动 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">开启后每句台词只显示一行，末尾渐隐；点击播放后按语音时长向左滚动，播完回到初始位置。</span></span></label><input type="checkbox" id="breezetts2-inline-scroll"${settings.inlineSingleLineScroll === true ? ' checked' : ''}></div>
-                            <div class="breezetts2-setting-row checkbox-row" id="breezetts2-inline-text-color-row" style="${settings.enableInline === false ? 'display: none;' : ''}"><label for="breezetts2-inline-text-color-override">语音文字颜色覆盖 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">开启后将台词正文原本受酒馆主题控制的文字颜色，改为跟随各角色的专属配色。</span></span></label><input type="checkbox" id="breezetts2-inline-text-color-override"${settings.inlineTextColorOverride === true ? ' checked' : ''}></div>
-                            <div class="breezetts2-setting-row" id="breezetts2-inline-text-darken-row" style="${(settings.enableInline === false || settings.inlineTextColorOverride !== true) ? 'display: none;' : ''}"><label for="breezetts2-inline-text-darken">文字颜色加深: <span id="breezetts2-inline-text-darken-val">${settings.inlineTextColorDarken ?? 35}%</span></label><input type="range" id="breezetts2-inline-text-darken" min="0" max="70" step="5" value="${settings.inlineTextColorDarken ?? 35}"></div>
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-show-floating">显示悬浮播放控制器</label><input type="checkbox" id="breezetts2-show-floating"${settings.showFloatingPlayer !== false ? ' checked' : ''}></div>
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-auto-inference">回复后自动推理</label><input type="checkbox" id="breezetts2-auto-inference"${settings.autoInference === true ? ' checked' : ''}></div>
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-auto-play">推理完毕后自动续播</label><input type="checkbox" id="breezetts2-auto-play"${settings.autoPlay === true ? ' checked' : ''}></div>
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-streaming-play">推理完N句后自动续播</label><input type="checkbox" id="breezetts2-streaming-play"${settings.streamingPlay === true ? ' checked' : ''}></div>
-                            <div class="breezetts2-setting-row" id="breezetts2-streaming-skip-row" style="${settings.streamingPlay !== true ? 'display: none;' : ''}"><label for="breezetts2-streaming-skip-count">推理句数</label><div style="display: flex; align-items: center; gap: 8px;"><input type="number" id="breezetts2-streaming-skip-count" class="text_pole" min="1" max="50" value="${settings.streamingSkipCount || 1}" style="width: 80px;"><span style="font-size: 0.85em; opacity: 0.7;">句（1=即时播放，2=推理2句后播放...）</span></div></div>
-                            <!-- 自定义正则过滤：开启后会**替代**听书模式的内置硬过滤（见 index.js:1223），
-                                 名字不能叫「启用正则过滤」——那会让人以为不开就没有过滤。 -->
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-regex-enable">自定义正则过滤</label><input type="checkbox" id="breezetts2-regex-enable"${settings.regexFilter?.enabled ? ' checked' : ''}></div>
-                            <div class="breezetts2-setting-row"><span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">插件本身带过滤（听书模式下会硬过滤 markdown 等装饰内容）。开启这一项就<strong>改用你自己的正则</strong>，内置过滤会被跳过。</span></span></div>
-                            <div class="breezetts2-setting-row" id="breezetts2-regex-row" style="${settings.regexFilter?.enabled ? '' : 'display: none;'}"><label style="flex: 0 0 auto; margin-right: 8px;">正则表达式</label><input type="text" id="breezetts2-regex-pattern" class="text_pole" value="${settings.regexFilter?.pattern || ''}" placeholder="粘贴正则表达式" style="flex: 1;"><button class="menu_button" id="breezetts2-regex-test" title="测试正则">🧪</button></div>
-                            <div class="breezetts2-setting-row" id="breezetts2-regex-preview-row" style="${settings.regexFilter?.enabled ? 'font-size: 0.85em; opacity: 0.8;' : 'display: none;'}"><span>过滤预览: </span><span id="breezetts2-regex-preview">无</span></div>
-                            <div class="breezetts2-setting-row"><label>默认朗读音色</label><input type="text" id="breezetts2-voice" class="text_pole" value="${settings.defaultVoice}"></div>
-                            <div class="breezetts2-setting-row"><label>默认速度: <span id="breezetts2-speed-val">${settings.speed}</span></label><input type="range" id="breezetts2-speed" min="0.5" max="2" step="0.1" value="${settings.speed}"></div>
-                            <div class="breezetts2-setting-row"><label>全局音量: <span id="breezetts2-volume-val">${volumeVal.toFixed(2)}</span></label><input type="range" id="breezetts2-volume" min="0" max="1" step="0.05" value="${volumeVal}"></div>
                         </div>
-                        <!-- 聊天显示：托管一条酒馆正则（仅格式显示），逻辑见 chat-filter.js。
-                             作用范围是**整个方括号标签格式**（角色/情感/场景），不只是场景那一段；
-                             面板上只留一句话，详细说明在 README。默认开启。 -->
-                        <div class="breezetts2-setting-module">
-                            <div class="breezetts2-module-header">💬 聊天显示</div>
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-hide-tags">隐藏聊天里的方括号标签 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">把<b>行首</b>那串 <code>[角色|性别][情感][场景]</code> 从气泡里藏掉，只留台词。<br><b>只改显示</b>：聊天记录与发给模型的提示词都不变，配音也不受影响。<br><b>行内的方括号一概不碰</b> —— 所以不会影响别的预设/插件（例如把 <code>&lt;options&gt;</code> 渲染成按钮那种）。</span></span></label><input type="checkbox" id="breezetts2-hide-tags" ${settings.chatTagHiding?.enabled ? 'checked' : ''}></div>
-                            <div class="breezetts2-setting-row" id="breezetts2-hide-tags-row" style="${settings.chatTagHiding?.enabled ? '' : 'display: none;'}"><label style="flex: 0 0 auto; margin-right: 8px;">过滤方案 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body"><b>内置方案</b>随插件更新；<b>我的方案</b>是你自己存的，永远不会被更新覆盖。<br>下拉里还有一项「当前（自定义）」：你直接改下面的方案内容时会选中它 —— 那表示"改了但还没存"。<br>想留着自己用就起个名字点「存为方案」。<br><b>这条规则由插件托管</b>：在酒馆的正则面板里能看见它，但要改请在<b>这里</b>改 —— 直接改酒馆里那一条，下次加载会被同步回来。</span></span></label><select id="breezetts2-hide-tags-scheme" style="flex: 1;">${schemeOptions(settings.chatTagHiding)}</select></div>
-                            <div class="breezetts2-setting-row" id="breezetts2-hide-tags-pattern-row" style="${settings.chatTagHiding?.enabled ? '' : 'display: none;'}"><label style="flex: 0 0 auto; margin-right: 8px;">方案内容 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">写成 <code>/模式/标志</code> 的完整形式即可，例如 <code>/abc/gm</code>；只写模式则用默认标志。<br>默认方案 <code>${DEFAULT_PATTERN}</code> 只匹配<b>行首</b>、且第一个标签含 <code>|</code> 的那串标签 —— 行内方括号、markdown 链接、别的插件生成的 HTML/CSS/JS 都不碰（这是踩过坑之后刻意收窄的）。</span></span></label><input type="text" id="breezetts2-hide-tags-pattern" class="text_pole" value="${formatSchemeInput(pickTagHidingConfig(settings))}" placeholder="/模式/标志" style="flex: 1;"></div>
-                            <div class="breezetts2-setting-row" id="breezetts2-hide-tags-save-row" style="${settings.chatTagHiding?.enabled ? '' : 'display: none;'}"><input type="text" id="breezetts2-hide-tags-scheme-name" class="text_pole" placeholder="方案名（存进上面的下拉）" style="flex: 1; min-width: 0;"><button id="breezetts2-hide-tags-save" class="menu_button" style="flex: 0 0 auto; margin-left: 6px;">存为方案</button><button id="breezetts2-hide-tags-delete" class="menu_button" style="flex: 0 0 auto; margin-left: 4px;">删除</button></div>
-                            <div class="breezetts2-setting-row" id="breezetts2-hide-tags-status" style="font-size:0.85em;"></div>
-                        </div>
-                        <!-- 场景音效：本模块只管音量 / 淡入淡出这类播放参数。
-                             音效放在哪个文件夹、四个文件夹的区别，写在 README 与 data\pjy\_说明.txt 里。 -->
-                        <div class="breezetts2-setting-module">
-                            <div class="breezetts2-module-header">🎵 场景音效</div>
-                            <div class="breezetts2-setting-row"><label>环境音音量</label><input type="range" id="breezetts2-ambient-volume" class="breezetts2-slider" min="0" max="1" step="0.05" value="${settings.ambientSoundVolume ?? 0.4}"><span id="breezetts2-ambient-volume-val">${((settings.ambientSoundVolume ?? 0.4) * 100).toFixed(0)}%</span></div>
-                            <div class="breezetts2-setting-row"><label>环境音效01 音量</label><input type="range" id="breezetts2-ambient1-volume" class="breezetts2-slider" min="0" max="1" step="0.05" value="${settings.ambient1SoundVolume ?? 0.3}"><span id="breezetts2-ambient1-volume-val">${((settings.ambient1SoundVolume ?? 0.3) * 100).toFixed(0)}%</span></div>
-                            <div class="breezetts2-setting-row"><label>事件音音量</label><input type="range" id="breezetts2-event-volume" class="breezetts2-slider" min="0" max="1" step="0.05" value="${settings.eventSoundVolume ?? 0.6}"><span id="breezetts2-event-volume-val">${((settings.eventSoundVolume ?? 0.6) * 100).toFixed(0)}%</span></div>
-                            <div class="breezetts2-setting-row"><label>淡入淡出</label><select id="breezetts2-ambient-fade" class="text_pole"><option value="0"${(settings.ambientFadeDuration ?? 0) == 0 ? ' selected' : ''}>关闭</option><option value="100"${(settings.ambientFadeDuration ?? 0) == 100 ? ' selected' : ''}>0.1 秒</option><option value="200"${(settings.ambientFadeDuration ?? 0) == 200 ? ' selected' : ''}>0.2 秒</option><option value="300"${(settings.ambientFadeDuration ?? 0) == 300 ? ' selected' : ''}>0.3 秒</option><option value="400"${(settings.ambientFadeDuration ?? 0) == 400 ? ' selected' : ''}>0.4 秒</option><option value="500"${(settings.ambientFadeDuration ?? 0) == 500 ? ' selected' : ''}>0.5 秒</option><option value="1000"${(settings.ambientFadeDuration ?? 0) == 1000 ? ' selected' : ''}>1 秒</option><option value="1500"${(settings.ambientFadeDuration ?? 0) == 1500 ? ' selected' : ''}>1.5 秒</option><option value="2000"${(settings.ambientFadeDuration ?? 0) == 2000 ? ' selected' : ''}>2 秒</option><option value="3000"${(settings.ambientFadeDuration ?? 0) == 3000 ? ' selected' : ''}>3 秒</option></select></div>
-                            <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-ambient-loop-scene">同场景下循环播放场景音</label><input type="checkbox" id="breezetts2-ambient-loop-scene" ${settings.ambientLoopByScene ? 'checked' : ''}></div>
-                            <div class="breezetts2-setting-row"><span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">音效放哪、怎么命名、四个文件夹的区别，见 README 的「场景音效的目录约定」或 <code>data\pjy\_说明.txt</code>。</span></span></div>
-                        </div>
-                        <!-- 模块3：缓存管理 -->
-                        <div class="breezetts2-setting-module">
-                            <div class="breezetts2-module-header">🎙️ 参考音频&缓存管理</div>
-                            <div class="breezetts2-path-container"><input type="text" id="breezetts2-local-path" class="breezetts2-path-display" value="${pathDisplay}" readonly title="${pathDisplay}"><button class="menu_button" id="breezetts2-choose-folder" title="选择本地文件夹">📂 选择</button><button class="menu_button breezetts2-auth-btn" id="breezetts2-auth-btn" title="需授权读写权限" style="display:none;">🔄 授权</button></div>
-                            <div class="breezetts2-audio-pool"><div>已缓存音频: <span id="breezetts2-cache-count">0</span> 条</div><div class="breezetts2-audio-pool-actions"><button class="menu_button" id="breezetts2-scan-import" title="扫描本地目录">📥 扫描导入</button><button class="menu_button" id="breezetts2-export-cache" title="导出备份">📂 导出备份</button><button class="menu_button" id="breezetts2-clear-cache" title="清空缓存">🗑️ 清空全部</button></div></div>
+
+                        <!-- Tab 4: 连接与高级 -->
+                        <div class="breezetts2-tab-pane" data-tab-pane="advanced">
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header">🔌 后端快捷连接</div>
+                                <div class="breezetts2-quick-connect">
+                                    <div class="breezetts2-quick-field" style="flex:1.6;">
+                                        <span class="breezetts2-quick-label">IP / 主机</span>
+                                        <input type="text" id="breezetts2-quick-host" class="text_pole" value="${parsedHost}" placeholder="127.0.0.1 或局域网IP">
+                                    </div>
+                                    <div class="breezetts2-quick-field" style="flex:0.8;">
+                                        <span class="breezetts2-quick-label">端口</span>
+                                        <input type="number" id="breezetts2-quick-port" class="text_pole" value="${parsedPort}" placeholder="7881" min="1" max="65535">
+                                    </div>
+                                    <button type="button" class="menu_button" id="breezetts2-quick-apply" style="align-self:flex-end; height:32px; margin:0;" title="同步更新下方全部三个接口的 IP 与端口">应用</button>
+                                </div>
+                                <details class="breezetts2-collapse">
+                                    <summary>详细接口地址与模型（自动同步）</summary>
+                                    <div class="breezetts2-collapse-body">
+                                        <div class="breezetts2-setting-row"><label>TTS 服务地址</label><input type="text" id="breezetts2-url" class="text_pole" value="${settings.apiUrl}"></div>
+                                        <div class="breezetts2-setting-row"><label>音色克隆地址</label><input type="text" id="breezetts2-clone-url" class="text_pole" value="${settings.cloningUrl}"></div>
+                                        <div class="breezetts2-setting-row"><label>音频列表地址</label><input type="text" id="breezetts2-voice-list-url" class="text_pole" value="${settings.voiceListUrl || 'http://127.0.0.1:7881/voices'}"></div>
+                                        <div class="breezetts2-setting-row"><label>推理模型名称</label><input type="text" id="breezetts2-model" class="text_pole" value="${settings.model}"></div>
+                                    </div>
+                                </details>
+                            </div>
+
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header">📝 提示词注入</div>
+                                <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-prompt-enable">启用提示词注入</label><input type="checkbox" id="breezetts2-prompt-enable"${settings.promptInjection?.enabled ? ' checked' : ''}></div>
+                                <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-prompt-follow">正文跟随插件更新</label><input type="checkbox" id="breezetts2-prompt-follow"${settings.promptInjection?.followUpdates !== false ? ' checked' : ''}></div>
+                                <details class="breezetts2-collapse">
+                                    <summary>展开提示词详情与音效清单</summary>
+                                    <div class="breezetts2-collapse-body">
+                                        <div class="breezetts2-setting-row"><label>注入深度</label><input type="number" id="breezetts2-prompt-depth" class="text_pole" value="${settings.promptInjection?.depth ?? 4}" min="0"></div>
+                                        <div class="breezetts2-setting-row"><label>角色</label><select id="breezetts2-prompt-role" class="text_pole"><option value="system"${settings.promptInjection?.role === 'system' ? ' selected' : ''}>System</option><option value="user"${settings.promptInjection?.role === 'user' ? ' selected' : ''}>User</option><option value="assistant"${settings.promptInjection?.role === 'assistant' ? ' selected' : ''}>Assistant</option></select></div>
+                                        <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-strip-history-tags">注入时去掉历史里的标签</label><input type="checkbox" id="breezetts2-strip-history-tags" ${settings.stripHistoryTags?.enabled !== false ? 'checked' : ''}></div>
+                                        <div class="breezetts2-setting-row" id="breezetts2-strip-keep-row" style="${settings.stripHistoryTags?.enabled !== false ? '' : 'display: none;'}"><label>保留示范条数</label><input type="number" id="breezetts2-strip-keep" class="text_pole" min="0" max="5" value="${settings.stripHistoryTags?.keep ?? 1}" style="width: 80px;"></div>
+                                        <div class="breezetts2-setting-row" style="flex-direction:column; align-items:flex-start;"><label style="margin-bottom:5px;">提示词正文<span id="breezetts2-prompt-body-note" style="font-weight:normal; opacity:0.7;"></span></label><textarea id="breezetts2-prompt-body" class="text_pole" rows="5" placeholder="提示词正文...">${settings.promptInjection?.body || ''}</textarea></div>
+                                        <div class="breezetts2-setting-row" style="flex-direction:column; align-items:flex-start;"><label style="margin-bottom:5px;">可用音效清单（你的，插件不会改它）</label><textarea id="breezetts2-prompt-scenelist" class="text_pole" rows="4" placeholder="#### 正常场景列表：&#10;雨声、森林&#10;#### NSFW场景列表：">${settings.promptInjection?.sceneList || ''}</textarea></div>
+                                        <div class="breezetts2-setting-row" style="font-size:0.9em;" id="breezetts2-prompt-names-hint"></div>
+                                    </div>
+                                </details>
+                            </div>
+
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header">🎙️ 缓存与文本过滤</div>
+                                <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-regex-enable">自定义正则过滤 <span class="breezetts2-info" tabindex="0">i<span class="breezetts2-info-body">开启后会替代听书模式的内置过滤。</span></span></label><input type="checkbox" id="breezetts2-regex-enable"${settings.regexFilter?.enabled ? ' checked' : ''}></div>
+                                <div class="breezetts2-setting-row" id="breezetts2-regex-row" style="${settings.regexFilter?.enabled ? '' : 'display: none;'}"><label style="flex: 0 0 auto; margin-right: 8px;">正则</label><input type="text" id="breezetts2-regex-pattern" class="text_pole" value="${settings.regexFilter?.pattern || ''}" placeholder="粘贴正则表达式" style="flex: 1;"><button class="menu_button" id="breezetts2-regex-test" title="测试正则">🧪</button></div>
+                                <div class="breezetts2-setting-row" id="breezetts2-regex-preview-row" style="${settings.regexFilter?.enabled ? 'font-size: 0.85em; opacity: 0.8;' : 'display: none;'}"><span>预览: </span><span id="breezetts2-regex-preview">无</span></div>
+                                <div class="breezetts2-path-container"><input type="text" id="breezetts2-local-path" class="breezetts2-path-display" value="${pathDisplay}" readonly title="${pathDisplay}"><button class="menu_button" id="breezetts2-choose-folder" title="选择本地文件夹" style="${supportsDirPicker ? '' : 'display:none;'}">📂 选择</button><button class="menu_button breezetts2-auth-btn" id="breezetts2-auth-btn" title="需授权读写权限" style="display:none;">🔄 授权</button></div>
+                                <div class="breezetts2-audio-pool"><div>已缓存音频: <span id="breezetts2-cache-count">0</span> 条</div><div class="breezetts2-audio-pool-actions"><button class="menu_button" id="breezetts2-scan-import" title="${supportsDirPicker ? '扫描本地目录' : '选择音频或备份文件导入'}">📥 ${supportsDirPicker ? '扫描导入' : '文件导入'}</button><button class="menu_button" id="breezetts2-export-cache" title="${supportsDirPicker ? '导出到文件夹' : '打包为单文件备份下载'}">📦 导出备份</button><button class="menu_button" id="breezetts2-clear-cache" title="清空缓存">🗑️ 清空</button></div></div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -3917,6 +4115,65 @@ import {
         div.innerHTML = html;
         container.appendChild(div.firstElementChild);
         const panel = document.getElementById('breezetts2-settings');
+
+        // 4 分段标签页切换
+        panel.querySelectorAll('.breezetts2-tab-btn').forEach(tabBtn => {
+            tabBtn.onclick = () => {
+                const target = tabBtn.dataset.tab;
+                panel.querySelectorAll('.breezetts2-tab-btn').forEach(b => b.classList.toggle('active', b === tabBtn));
+                panel.querySelectorAll('.breezetts2-tab-pane').forEach(p => p.classList.toggle('active', p.dataset.tabPane === target));
+            };
+        });
+
+        // 快捷 IP / 端口同步
+        const quickHostEl = panel.querySelector('#breezetts2-quick-host');
+        const quickPortEl = panel.querySelector('#breezetts2-quick-port');
+        const quickApplyBtn = panel.querySelector('#breezetts2-quick-apply');
+        const applyQuickHostPort = () => {
+            const rawHost = (quickHostEl?.value || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '') || '127.0.0.1';
+            const rawPort = (quickPortEl?.value || '').trim();
+            const portNum = parseInt(rawPort, 10);
+            if (!portNum || portNum < 1 || portNum > 65535) {
+                if (window.toastr) window.toastr.warning('请输入有效的端口号（1 ~ 65535）');
+                return;
+            }
+            const s = getSettings();
+            const rewriteUrl = (oldUrl, fallbackPath) => {
+                try {
+                    const u = new URL(oldUrl || `http://${rawHost}:${portNum}${fallbackPath}`);
+                    u.hostname = rawHost;
+                    u.port = String(portNum);
+                    return u.toString();
+                } catch (e) {
+                    return `http://${rawHost}:${portNum}${fallbackPath}`;
+                }
+            };
+            s.apiUrl = rewriteUrl(s.apiUrl, '/tts');
+            s.cloningUrl = rewriteUrl(s.cloningUrl, '/api/v1/breezetts2_cloning');
+            s.voiceListUrl = rewriteUrl(s.voiceListUrl, '/voices');
+            const urlInp = panel.querySelector('#breezetts2-url');
+            const cloneInp = panel.querySelector('#breezetts2-clone-url');
+            const listInp = panel.querySelector('#breezetts2-voice-list-url');
+            if (urlInp) urlInp.value = s.apiUrl;
+            if (cloneInp) cloneInp.value = s.cloningUrl;
+            if (listInp) listInp.value = s.voiceListUrl;
+            if (quickHostEl) quickHostEl.value = rawHost;
+            saveSettings();
+            if (window.toastr) window.toastr.success(`已同步全部接口至 ${rawHost}:${portNum}`);
+        };
+        if (quickApplyBtn) quickApplyBtn.onclick = applyQuickHostPort;
+        [quickHostEl, quickPortEl].forEach(el => {
+            if (el) el.onkeydown = (e) => { if (e.key === 'Enter') applyQuickHostPort(); };
+        });
+
+        // 一键停止全部循环音
+        const stopAllAmbBtn = panel.querySelector('#breezetts2-stop-all-ambient');
+        if (stopAllAmbBtn) {
+            stopAllAmbBtn.onclick = () => {
+                AmbientPlayer.stop();
+                if (window.toastr) window.toastr.info('已停止全部场景循环音');
+            };
+        }
 
         const bindInput = (id, field) => { const el = panel.querySelector(id); if (el) { el.oninput = el.onchange = (e) => { const s = getSettings(); s[field] = e.target.value; saveSettings(); }; } };
         bindInput('#breezetts2-url', 'apiUrl'); bindInput('#breezetts2-clone-url', 'cloningUrl'); bindInput('#breezetts2-voice-list-url', 'voiceListUrl'); bindInput('#breezetts2-model', 'model');
@@ -4033,7 +4290,7 @@ import {
             if (!s.regexFilter?.enabled || !s.regexFilter?.pattern) { previewEl.textContent = '无'; return; }
             try {
                 const testText = '测试文本 *星号* `代码` [括号] #标题';
-                const regex = new RegExp(s.regexFilter.pattern, 'g');
+                const regex = new RegExp(s.regexFilter.pattern, 'gm');
                 const filtered = testText.replace(regex, '');
                 previewEl.textContent = `"${testText}" -> "${filtered}"`;
             } catch (e) { previewEl.textContent = '正则语法错误: ' + e.message; }
@@ -4059,7 +4316,7 @@ import {
                 if (!s.regexFilter?.pattern) { if (window.toastr) window.toastr.warning('请先输入正则表达式'); return; }
                 try {
                     const testText = '测试文本 *星号* `代码` [括号] #标题';
-                    const regex = new RegExp(s.regexFilter.pattern, 'g');
+                    const regex = new RegExp(s.regexFilter.pattern, 'gm');
                     const filtered = testText.replace(regex, '');
                     if (window.toastr) window.toastr.success(`测试结果: "${testText}" -> "${filtered}"`);
                 } catch (e) { if (window.toastr) window.toastr.error('正则语法错误: ' + e.message); }
@@ -4330,6 +4587,15 @@ import {
         const pathInputEl = panel.querySelector('#breezetts2-local-path');
         const authBtn = panel.querySelector('#breezetts2-auth-btn');
         const updatePathUI = async () => {
+            if (typeof window.showDirectoryPicker !== 'function') {
+                if (pathInputEl) {
+                    pathInputEl.value = '应用端模式（文件导入 / 单文件备份）';
+                    pathInputEl.title = pathInputEl.value;
+                }
+                if (chooseBtn) chooseBtn.style.display = 'none';
+                if (authBtn) authBtn.style.display = 'none';
+                return;
+            }
             const h = LocalRepo.getHandle(); const s = getSettings();
             let displayPath = '未设置本地目录';
             if (h && h.name) { displayPath = h.name; } else if (s.cacheImportPath) { displayPath = s.cacheImportPath; }
@@ -4361,6 +4627,11 @@ import {
         const scanImportBtn = panel.querySelector('#breezetts2-scan-import');
         if (scanImportBtn) {
             scanImportBtn.onclick = async () => {
+                if (typeof window.showDirectoryPicker !== 'function') {
+                    await importFromFilesOrBackup();
+                    await updateAudioPoolStats();
+                    return;
+                }
                 const h = LocalRepo.getHandle();
                 if (!h) { if (window.toastr) window.toastr.warning('请先点击【📂 选择】设置本地音频目录'); return; }
                 const hasPerm = await LocalRepo.requestPermission();
@@ -4372,6 +4643,10 @@ import {
         const exportBtn = panel.querySelector('#breezetts2-export-cache');
         if (exportBtn) {
             exportBtn.onclick = async () => {
+                if (typeof window.showDirectoryPicker !== 'function') {
+                    await exportAudioCacheAsBackupFile();
+                    return;
+                }
                 const h = LocalRepo.getHandle();
                 if (!h) { if (window.toastr) window.toastr.warning('请先点击【📂 选择】设置本地音频目录'); return; }
                 const hasPerm = await LocalRepo.requestPermission();
@@ -4500,6 +4775,124 @@ import {
         }
     }
 
+    function blobToBase64(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+                const res = String(reader.result || '');
+                const idx = res.indexOf(',');
+                resolve(idx >= 0 ? res.slice(idx + 1) : res);
+            };
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    function base64ToBlob(b64, mimeType) {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Blob([bytes], { type: mimeType || 'audio/wav' });
+    }
+
+    async function importFromFilesOrBackup() {
+        return new Promise((resolve) => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.multiple = true;
+            input.accept = '.wav,.mp3,.ogg,.json';
+            input.onchange = async () => {
+                const files = [...(input.files || [])];
+                if (!files.length) { resolve(); return; }
+                let imported = 0; let skipped = 0;
+                for (const file of files) {
+                    try {
+                        if (file.name.toLowerCase().endsWith('.json')) {
+                            const data = JSON.parse(await file.text());
+                            const list = Array.isArray(data?.records) ? data.records : [];
+                            for (const rec of list) {
+                                if (!rec?.hash || !rec?.base64) continue;
+                                const existing = await AudioStorage.getAudio(rec.hash);
+                                if (existing && existing.blob) { skipped++; continue; }
+                                const blob = base64ToBlob(rec.base64, rec.mimeType || 'audio/wav');
+                                await AudioStorage.saveAudio({
+                                    hash: rec.hash,
+                                    blob,
+                                    character: rec.character || 'Imported',
+                                    text: rec.text || '',
+                                    voice: rec.voice || '',
+                                    speed: rec.speed ?? 1,
+                                    volume: rec.volume ?? 1,
+                                    timestamp: rec.timestamp || Date.now(),
+                                });
+                                imported++;
+                            }
+                        } else if (/\.(wav|mp3|ogg)$/i.test(file.name)) {
+                            const blob = file.slice(0, file.size, file.type || 'audio/wav');
+                            const match = file.name.match(IMPORT_FILENAME_REGEX);
+                            let character, text, hash;
+                            if (match) {
+                                character = (match[1] || '').trim() || 'Imported';
+                                text = (match[2] || '').trim() || file.name;
+                                hash = (match[3] || '').toLowerCase();
+                            } else {
+                                character = 'Imported';
+                                text = file.name.replace(/\.(wav|mp3|ogg)$/i, '');
+                                hash = await generateHash(character, 'imported', text, 1, 1);
+                            }
+                            const existing = await AudioStorage.getAudio(hash);
+                            if (existing && existing.blob) { skipped++; }
+                            else {
+                                await AudioStorage.saveAudio({ hash, blob, character, text, voice: '', speed: 1, volume: 1, timestamp: Date.now() });
+                                imported++;
+                            }
+                        }
+                    } catch (e) { console.warn('[MoonVoice] 导入文件失败:', file.name, e); }
+                }
+                if (window.toastr) window.toastr.success(`导入完成：新增 ${imported} 条，跳过已存在 ${skipped} 条`);
+                resolve();
+            };
+            input.click();
+        });
+    }
+
+    async function exportAudioCacheAsBackupFile() {
+        if (!AudioStorage || !AudioStorage.getAllAudios) return;
+        try {
+            const records = await AudioStorage.getAllAudios();
+            if (!records.length) { if (window.toastr) window.toastr.info('暂无可导出的缓存音频'); return; }
+            const packed = [];
+            for (const rec of records) {
+                if (!rec?.blob) continue;
+                const base64 = await blobToBase64(rec.blob);
+                packed.push({
+                    hash: rec.hash,
+                    character: rec.character || '',
+                    text: rec.text || '',
+                    voice: rec.voice || '',
+                    speed: rec.speed ?? 1,
+                    volume: rec.volume ?? 1,
+                    timestamp: rec.timestamp || Date.now(),
+                    mimeType: rec.blob.type || 'audio/wav',
+                    base64,
+                });
+            }
+            const json = JSON.stringify({ version: 1, exportedAt: Date.now(), records: packed });
+            const blob = new Blob([json], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            a.href = url;
+            a.download = `MoonVoice_缓存备份_${dateStr}.json`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 5000);
+            if (window.toastr) window.toastr.success(`已导出 ${packed.length} 条音频备份`);
+        } catch (e) {
+            console.error('[MoonVoice] 打包导出缓存失败:', e);
+            if (window.toastr) window.toastr.error('导出失败: ' + e.message);
+        }
+    }
+
     async function exportAudioCacheToFolder(providedHandle) {
         if (!AudioStorage || !AudioStorage.getAllAudios) return;
         if (!window.showDirectoryPicker) { if (window.toastr) window.toastr.error('当前浏览器不支持 File System Access API'); return; }
@@ -4537,39 +4930,163 @@ import {
                 return;
             }
 
+            const autoTriggerTimers = new Map();
+            const lastAutoTriggeredSig = new Map();
+
+            const resolveAssistantMsg = (mesId) => {
+                if (mesId !== undefined && mesId !== null && mesId !== '') {
+                    const el = document.querySelector(`.mes[mesid="${mesId}"]`);
+                    if (el && el.getAttribute('is_user') === 'false') return el;
+                    if (el) return null; // 用户消息不触发
+                }
+                const all = document.querySelectorAll('.mes[is_user="false"]');
+                return all.length ? all[all.length - 1] : null;
+            };
+
+            const getMessageSignature = (msg) => {
+                if (!msg) return '';
+                const mesId = getMessageId(msg);
+                const ctx = getContext();
+                const chatItem = mesId !== null && mesId !== undefined ? ctx?.chat?.[parseInt(mesId, 10)] : null;
+                const swipeId = chatItem?.swipe_id ?? msg.getAttribute('swipeid') ?? '';
+                const rawText = (chatItem?.mes ?? msg.querySelector('.mes_text')?.innerText ?? '').trim();
+                return `${mesId}::${swipeId}::${rawText.length}::${rawText.slice(0, 64)}::${rawText.slice(-64)}`;
+            };
+
+            const resetMessageState = (mesId) => {
+                const msg = resolveAssistantMsg(mesId);
+                const targetId = msg ? getMessageId(msg) : (mesId !== undefined && mesId !== null ? String(mesId) : null);
+                if (targetId) {
+                    if (currentPlayback.mesId && String(currentPlayback.mesId) === String(targetId)) {
+                        currentPlayback.sessionId = 0;
+                        if (typeof currentPlayback.stop === 'function') {
+                            currentPlayback.stop();
+                        } else if (currentPlayback.audio) {
+                            try { currentPlayback.audio.pause(); } catch (e) { }
+                        }
+                        AmbientPlayer.stop();
+                        attachBottomProgress(null);
+                        currentPlayback = createPlaybackState();
+                    }
+                    if (audioCache[targetId]) {
+                        audioCache[targetId].forEach(item => {
+                            if (item?.blobUrl) {
+                                try { URL.revokeObjectURL(item.blobUrl); } catch (e) { }
+                            }
+                        });
+                        delete audioCache[targetId];
+                    }
+                    inferenceLocks.delete(targetId);
+                    lastAutoTriggeredSig.delete(targetId);
+                }
+                if (msg) {
+                    const mesText = msg.querySelector('.mes_text');
+                    if (mesText) delete mesText.dataset.breezetts2Injected;
+                    clearPlayingInMessage(msg);
+                    injectMessageButtons(msg);
+                    injectInlineButtons(msg, true);
+                }
+            };
+
+            const isGeneratingNow = () => {
+                try {
+                    const stopBtn = document.getElementById('mes_stop');
+                    if (stopBtn && stopBtn.offsetParent !== null && getComputedStyle(stopBtn).display !== 'none') {
+                        return true;
+                    }
+                    const ctx = getContext();
+                    if (ctx && (ctx.isStreaming || ctx.generating)) return true;
+                } catch (e) { }
+                return false;
+            };
+
+            const scheduleAutoTTS = (mesId, options = {}) => {
+                const { forceRefresh = false, allowWhileGenerating = false, delay = 350 } = options;
+                const key = (mesId !== undefined && mesId !== null && mesId !== '') ? String(mesId) : '__last__';
+                if (autoTriggerTimers.has(key)) {
+                    clearTimeout(autoTriggerTimers.get(key));
+                }
+                const timer = setTimeout(async () => {
+                    autoTriggerTimers.delete(key);
+                    if (!allowWhileGenerating && isGeneratingNow()) {
+                        return;
+                    }
+                    polling();
+                    const msg = resolveAssistantMsg(mesId);
+                    if (!msg) return;
+                    const actualId = getMessageId(msg);
+                    if (!actualId) return;
+
+                    if (forceRefresh) {
+                        const mesText = msg.querySelector('.mes_text');
+                        if (mesText) delete mesText.dataset.breezetts2Injected;
+                        injectMessageButtons(msg);
+                        injectInlineButtons(msg, true);
+                    }
+
+                    const sig = getMessageSignature(msg);
+                    if (!sig || lastAutoTriggeredSig.get(actualId) === sig) {
+                        return;
+                    }
+                    // 忽略占位文本（如生成中的 "..."）
+                    const ctx = getContext();
+                    const chatItem = ctx?.chat?.[parseInt(actualId, 10)];
+                    const rawText = (chatItem?.mes ?? '').trim();
+                    if (!rawText || rawText === '...') return;
+
+                    lastAutoTriggeredSig.set(actualId, sig);
+                    const settings = getSettings();
+                    if (settings.autoInference) {
+                        await inferMessageAudios(msg, null, true);
+                        if (settings.autoPlay && !settings.streamingPlay) {
+                            await autoPlayMessage(msg);
+                        }
+                    }
+                }, delay);
+                autoTriggerTimers.set(key, timer);
+            };
+
             if (event_types.MESSAGE_EDITED) {
                 eventSource.on(event_types.MESSAGE_EDITED, (mesId) => {
-                    setTimeout(() => {
-                        const msg = document.querySelector(`.mes[mesid="${mesId}"]`);
-                        if (msg) {
-                            const mesText = msg.querySelector('.mes_text');
-                            if (mesText) delete mesText.dataset.breezetts2Injected;
-                            injectMessageButtons(msg);
-                            injectInlineButtons(msg, true);
-                        }
-                    }, 100);
+                    resetMessageState(mesId);
+                });
+            }
+            if (event_types.MESSAGE_SWIPED) {
+                eventSource.on(event_types.MESSAGE_SWIPED, (mesId) => {
+                    resetMessageState(mesId);
+                    scheduleAutoTTS(mesId, { forceRefresh: true, delay: 250 });
+                });
+            }
+            if (event_types.MESSAGE_UPDATED) {
+                eventSource.on(event_types.MESSAGE_UPDATED, (mesId) => {
+                    resetMessageState(mesId);
+                    scheduleAutoTTS(mesId, { forceRefresh: true, delay: 350 });
                 });
             }
             if (event_types.CHARACTER_MESSAGE_RENDERED) {
-                eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, () => {
+                eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, (mesId) => {
                     setTimeout(() => polling(), 100);
+                    scheduleAutoTTS(mesId, { forceRefresh: true, delay: 350 });
                 });
             }
             if (event_types.MESSAGE_RECEIVED) {
-                eventSource.on(event_types.MESSAGE_RECEIVED, async (mesId) => {
-                    setTimeout(async () => {
-                        polling();
-                        const settings = getSettings();
-                        if (settings.autoInference) {
-                            let msg = null;
-                            if (mesId) { msg = document.querySelector(`.mes[mesid="${mesId}"]`); }
-                            if (!msg) { const all = document.querySelectorAll('.mes[is_user="false"]'); if (all.length) msg = all[all.length - 1]; }
-                            if (msg) {
-                                await inferMessageAudios(msg, null, true);
-                                if (settings.autoPlay) { await autoPlayMessage(msg); }
-                            }
+                eventSource.on(event_types.MESSAGE_RECEIVED, (mesId) => {
+                    scheduleAutoTTS(mesId, { forceRefresh: true, delay: 450 });
+                });
+            }
+            if (event_types.GENERATION_ENDED) {
+                eventSource.on(event_types.GENERATION_ENDED, () => {
+                    const all = document.querySelectorAll('.mes[is_user="false"]');
+                    const lastMsg = all.length ? all[all.length - 1] : null;
+                    const lastId = lastMsg ? getMessageId(lastMsg) : null;
+                    if (lastId) {
+                        const prevSig = lastAutoTriggeredSig.get(lastId);
+                        const curSig = getMessageSignature(lastMsg);
+                        if (prevSig && curSig && prevSig !== curSig) {
+                            resetMessageState(lastId);
                         }
-                    }, 500);
+                    }
+                    scheduleAutoTTS(lastId, { forceRefresh: true, allowWhileGenerating: true, delay: 300 });
                 });
             }
 
@@ -4611,6 +5128,9 @@ import {
             // 切换聊天时清理播放状态：停掉旧聊天的音频/环境音、释放内存中的 blobUrl，并收起悬浮播放器和底部进度条
             if (event_types.CHAT_CHANGED) {
                 eventSource.on(event_types.CHAT_CHANGED, () => {
+                    autoTriggerTimers.forEach(t => clearTimeout(t));
+                    autoTriggerTimers.clear();
+                    lastAutoTriggeredSig.clear();
                     clearMemoryAudioCache();
                     AmbientPlayer.stop();
                     TTSPlayerWindow.hide();
