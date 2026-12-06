@@ -340,6 +340,7 @@ export const TextVfx = (function () {
     let rules = [...DEFAULT_TEXT_RULES];
     const activePopups = [];
     const lastFiredAt = new Map();
+    const scrollCooldownUntil = new Map();
     const audioTimers = new WeakMap();
     let beatSource = null;
     let activeBeatRules = [];
@@ -588,7 +589,7 @@ export const TextVfx = (function () {
         return (styleId === 'scatter_symbols' || styleId === 'ink_brush') ? 3 : 1;
     }
 
-    function triggerFromScroll(quotedSegments = []) {
+    function triggerFromScroll(quotedSegments = [], { cooldownAfterEndMs = 4000 } = {}) {
         if (!enabled || !Array.isArray(quotedSegments) || !quotedSegments.length) return;
         const now = Date.now();
         for (const seg of quotedSegments) {
@@ -599,15 +600,19 @@ export const TextVfx = (function () {
                 if (!kws.length) continue;
                 const hit = findKeywordMatch(seg, '', '', kws, r.scope || 'both');
                 if (!hit) continue;
-                const prev = lastFiredAt.get(r.id) || 0;
-                if (now - prev < 1500) continue;
+                const blockedUntil = scrollCooldownUntil.get(r.id) || 0;
+                if (now < blockedUntil) continue;
+                const cnt = Math.max(1, Math.min(5, parseInt(r.scrollCount ?? getDefaultScrollCount(r.styleId), 10) || 1));
+                const intervalMs = 320;
+                const animEndMs = now + (cnt - 1) * intervalMs + 1400;
+                scrollCooldownUntil.set(r.id, animEndMs + cooldownAfterEndMs);
                 lastFiredAt.set(r.id, now);
-                const cnt = r.scrollCount ?? getDefaultScrollCount(r.styleId);
                 spawnBurst({
                     text: ruleDisplay(r) || hit.matched,
                     styleId: r.styleId || 'comic_bold',
                     color: r.color || '#1c1e26',
-                    count: cnt
+                    count: cnt,
+                    intervalMs
                 });
                 return;
             }

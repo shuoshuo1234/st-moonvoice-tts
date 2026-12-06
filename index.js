@@ -7220,11 +7220,15 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         if (!vfxScrollObserver) {
             // 从屏幕底部往上超出 60% 部分（即进入屏幕上方 40% 区域）时触发
             vfxScrollObserver = new IntersectionObserver((entries) => {
-                if (!isNormalReadingScroll()) return;
                 const cur = getSettings();
+                const canTrigger = isNormalReadingScroll();
                 for (const entry of entries) {
-                    if (!entry.isIntersecting) continue;
                     const el = entry.target;
+                    if (!entry.isIntersecting) {
+                        vfxScrollSeen.delete(el);
+                        continue;
+                    }
+                    if (!canTrigger) continue;
                     if (vfxScrollSeen.has(el)) continue;
                     vfxScrollSeen.add(el);
 
@@ -7232,7 +7236,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                     if (!prose) continue;
 
                     if (cur.sceneVfxScrollWake === true && cur.sceneVfxEnabled !== false) {
-                        const matched = SceneVfx.playContext({ text: prose, isNarrator: true, stopOnNoMatch: false, strictScrollMatch: true });
+                        const matched = SceneVfx.playContext({ text: prose, isNarrator: true, stopOnNoMatch: false, strictScrollMatch: true, scrollCooldownMs: 4000 });
                         if (matched) {
                             clearScrollVfxTimer();
                             scrollVfxTimer = setTimeout(() => {

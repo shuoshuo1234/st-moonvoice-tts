@@ -1392,6 +1392,7 @@ export const SceneVfx = (function () {
 
     let activeSlot = null;
     const fadingSlots = new Set();
+    const scrollEffectEndedAt = new Map();
 
     // ==================== 分轨 Web Audio 实时分析器 ====================
     let audioCtx = null;
@@ -1617,6 +1618,9 @@ export const SceneVfx = (function () {
         if (slot.el && slot.el.parentNode) {
             slot.el.parentNode.removeChild(slot.el);
         }
+        if (slot?.def?.id) {
+            scrollEffectEndedAt.set(slot.def.id, Date.now());
+        }
         emitEvent(slot.sceneName, slot.def.id, 'idle');
     }
 
@@ -1838,7 +1842,7 @@ export const SceneVfx = (function () {
         }
     }
 
-    function playContext({ scene = null, emotion = null, text = null, isNarrator = false, stopOnNoMatch = true, strictScrollMatch = false } = {}) {
+    function playContext({ scene = null, emotion = null, text = null, isNarrator = false, stopOnNoMatch = true, strictScrollMatch = false, scrollCooldownMs = 0 } = {}) {
         if (!enabled) {
             stopImmediate();
             return false;
@@ -1899,8 +1903,15 @@ export const SceneVfx = (function () {
             updateArousal(-0.12);
         }
 
-        for (const imp of impulses) {
+        const nowMs = Date.now();
+        const filteredImpulses = scrollCooldownMs > 0
+            ? impulses.filter(imp => (nowMs - (scrollEffectEndedAt.get(imp.id) || 0)) >= scrollCooldownMs)
+            : impulses;
+        for (const imp of filteredImpulses) {
             triggerImpulse(imp, matchedSource, tier);
+            if (scrollCooldownMs > 0) {
+                scrollEffectEndedAt.set(imp.id, nowMs + 900);
+            }
         }
 
         if (pinnedId) {
@@ -1911,11 +1922,18 @@ export const SceneVfx = (function () {
             }
         }
 
+        if (ambient && scrollCooldownMs > 0) {
+            const isSameActive = activeSlot && activeSlot.def.id === ambient.id && activeSlot.state === 'active';
+            if (!isSameActive && (nowMs - (scrollEffectEndedAt.get(ambient.id) || 0)) < scrollCooldownMs) {
+                ambient = null;
+            }
+        }
+
         if (!ambient) {
-            if (stopOnNoMatch && (impulses.some(d => d.triggerStopOnActivate) || !impulses.length)) {
+            if (stopOnNoMatch && (filteredImpulses.some(d => d.triggerStopOnActivate) || !filteredImpulses.length)) {
                 scheduleStop();
             }
-            return impulses.length > 0;
+            return filteredImpulses.length > 0;
         }
         activateAmbient(ambient, matchedSource, tier);
         return true;
