@@ -4140,13 +4140,28 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
 
     // ==================== 更新检查 ====================
     const UPDATE_CHECKER = (() => {
-        // 本 fork 不跟上游比对版本：上游仓库是 IndexTTS 插件，
-        // 若保留该地址会提示"有新版本"并把本插件更新成 IndexTTS。故禁用。
-        const REMOTE_MANIFEST_URL = null;
+        const REMOTE_MANIFEST_URL = 'https://raw.githubusercontent.com/shuoshuo1234/st-moonvoice-tts/dev/manifest.json';
         const CHECK_INTERVAL_HOURS = 24;
         let hasUpdate = false;
         let remoteVersion = null;
         let currentVersion = null;
+
+        function parseVersionParts(ver) {
+            return (String(ver || '').match(/\d+/g) || []).map(Number);
+        }
+
+        function isRemoteNewer(localVer, remVer) {
+            const currentParts = parseVersionParts(localVer);
+            const remoteParts = parseVersionParts(remVer);
+            const maxLen = Math.max(currentParts.length, remoteParts.length);
+            for (let i = 0; i < maxLen; i++) {
+                const c = currentParts[i] || 0;
+                const r = remoteParts[i] || 0;
+                if (r > c) return true;
+                if (r < c) return false;
+            }
+            return false;
+        }
 
         async function getCurrentVersion() {
             if (currentVersion) return currentVersion;
@@ -4165,17 +4180,21 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         }
 
         async function checkUpdate(retryCount = 1) {
-            if (!REMOTE_MANIFEST_URL) return;  // 更新检查已禁用（见上）
+            if (!REMOTE_MANIFEST_URL) return;
             try {
                 const lastCheck = localStorage.getItem('breezetts2_last_update_check');
                 const now = Date.now();
                 if (lastCheck && (now - parseInt(lastCheck)) < CHECK_INTERVAL_HOURS * 3600 * 1000) {
                     const cachedResult = localStorage.getItem('breezetts2_update_available');
                     if (cachedResult === 'true') {
-                        hasUpdate = true;
                         remoteVersion = localStorage.getItem('breezetts2_remote_version');
-                        await getCurrentVersion(); 
-                        updateUI();
+                        const localVer = await getCurrentVersion();
+                        if (remoteVersion && isRemoteNewer(localVer, remoteVersion)) {
+                            hasUpdate = true;
+                            updateUI();
+                        } else {
+                            localStorage.setItem('breezetts2_update_available', 'false');
+                        }
                     }
                     return;
                 }
@@ -4193,19 +4212,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 localStorage.setItem('breezetts2_last_update_check', String(now));
                 localStorage.setItem('breezetts2_remote_version', remoteVersion);
 
-                const currentParts = localVer.split('.').map(Number);
-                const remoteParts = remoteVersion.split('.').map(Number);
-                
-                let isNewer = false;
-                const maxLen = Math.max(currentParts.length, remoteParts.length);
-                for (let i = 0; i < maxLen; i++) {
-                    const c = currentParts[i] || 0;
-                    const r = remoteParts[i] || 0;
-                    if (r > c) { isNewer = true; break; }
-                    if (r < c) { break; }
-                }
-                
-                hasUpdate = isNewer;
+                hasUpdate = isRemoteNewer(localVer, remoteVersion);
                 localStorage.setItem('breezetts2_update_available', String(hasUpdate));
                 
                 if (currentVersion) {
