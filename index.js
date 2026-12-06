@@ -4258,7 +4258,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         async function getCurrentVersion() {
             if (currentVersion) return currentVersion;
             try {
-                const response = await fetchWithTimeout(`${extensionFolderPath}manifest.json`, { cache: 'no-cache' });
+                const response = await fetchWithTimeout(`${extensionFolderPath}manifest.json?t=${Date.now()}`, { cache: 'no-store' });
                 if (response.ok) {
                     const data = await response.json();
                     currentVersion = data.version || '1.0.0';
@@ -4325,8 +4325,13 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         }
 
         function updateUI() {
-            if (!hasUpdate) return;
             const drawerToggle = document.querySelector('#breezetts2-settings .inline-drawer-toggle');
+            if (!hasUpdate) {
+                if (drawerToggle) {
+                    drawerToggle.querySelectorAll('.breezetts2-update-badge').forEach(el => el.remove());
+                }
+                return;
+            }
             if (drawerToggle && !drawerToggle.querySelector('.breezetts2-update-badge')) {
                 const badge = document.createElement('span');
                 badge.className = 'breezetts2-update-badge';
@@ -4334,15 +4339,15 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 badge.title = `有新版本 ${remoteVersion} 可用，请前往github下载更新`;
                 badge.style.cssText = `
                     display: inline-block;
-                    margin-left: 8px;
+                    margin-left: 6px;
                     color: #ff4444;
-                    font-size: 14px;
-                    font-weight: normal;
+                    font-size: 12px;
+                    font-weight: 600;
                     vertical-align: middle;
                 `;
                 const titleB = drawerToggle.querySelector('b');
                 if (titleB) {
-                    titleB.insertAdjacentElement('afterend', badge);
+                    titleB.appendChild(badge);
                 } else {
                     drawerToggle.appendChild(badge);
                 }
