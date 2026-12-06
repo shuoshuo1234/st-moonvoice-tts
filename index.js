@@ -1859,7 +1859,45 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
      * 2. 听书模式：若未启用自定义正则，则执行内置硬过滤
      * 3. GAL/RP模式：不执行内置硬过滤，仅清理空白
      */
-    async function ensureAudioRecord({ text, character, voice, allowFetch = true, emotion = null, forceRegen = false }) {
+    const ttsGenQueue = (() => {
+        const highQueue = []; // 点单句 / 重新生成（高优先级插队）
+        const lowQueue = [];  // 楼层批量 / 自动推理（低优先级后台任务）
+        let running = false;
+
+        async function drain() {
+            if (running) return;
+            running = true;
+            try {
+                while (highQueue.length || lowQueue.length) {
+                    const job = highQueue.length ? highQueue.shift() : lowQueue.shift();
+                    try {
+                        const res = await job.fn();
+                        job.resolve(res);
+                    } catch (err) {
+                        job.reject(err);
+                    }
+                }
+            } finally {
+                running = false;
+            }
+        }
+
+        function enqueue(fn, priority = 'low') {
+            return new Promise((resolve, reject) => {
+                const job = { fn, resolve, reject };
+                if (priority === 'high') {
+                    highQueue.push(job);
+                } else {
+                    lowQueue.push(job);
+                }
+                drain();
+            });
+        }
+
+        return { enqueue };
+    })();
+
+    async function ensureAudioRecord({ text, character, voice, allowFetch = true, emotion = null, forceRegen = false, priority = 'low' }) {
         if (!text?.trim()) return null;
         const settings = getSettings();
         const originalText = text;
@@ -1987,32 +2025,34 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             console.log(`[MoonVoice] 单句重新生成: seed=${seed}, text=${JSON.stringify(text)}`);
         }
 
-        try {
-            const res = await fetchWithTimeout(settings.apiUrl, {
-                method: 'POST',
-                mode: 'cors',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
-            });
-            if (!res.ok) {
-                const errText = await res.text().catch(() => '');
-                throw new Error(`HTTP ${res.status}${errText || ''}`);
-            }
-            const blob = await res.blob();
-            const record = { hash, blob, character, text, voice: normVoice, speed, volume, timestamp: Date.now(), isCached: false };
-            AudioStorage.saveAudio(record).catch(e => { console.warn('[MoonVoice] 保存缓存失败:', e); });
-            return record;
-        } catch (e) {
-            console.error('[MoonVoice] TTS API Error:', e);
-            if (e instanceof TypeError || (e.message && (e.message.includes('Failed to fetch') || e.message.includes('NetworkError')))) {
-                if (forceRegen) {
-                    throw new Error('后端离线或无法连接，无法重新生成语音');
+        return await ttsGenQueue.enqueue(async () => {
+            try {
+                const res = await fetchWithTimeout(settings.apiUrl, {
+                    method: 'POST',
+                    mode: 'cors',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                if (!res.ok) {
+                    const errText = await res.text().catch(() => '');
+                    throw new Error(`HTTP ${res.status}${errText || ''}`);
                 }
-                console.warn('后端离线，仅使用本地缓存');
-                return null;
+                const blob = await res.blob();
+                const record = { hash, blob, character, text, voice: normVoice, speed, volume, timestamp: Date.now(), isCached: false };
+                AudioStorage.saveAudio(record).catch(e => { console.warn('[MoonVoice] 保存缓存失败:', e); });
+                return record;
+            } catch (e) {
+                console.error('[MoonVoice] TTS API Error:', e);
+                if (e instanceof TypeError || (e.message && (e.message.includes('Failed to fetch') || e.message.includes('NetworkError')))) {
+                    if (forceRegen) {
+                        throw new Error('后端离线或无法连接，无法重新生成语音');
+                    }
+                    console.warn('后端离线，仅使用本地缓存');
+                    return null;
+                }
+                throw e;
             }
-            throw e;
-        }
+        }, priority);
     }
 
     async function playSingleLine(text, voiceFile, character, context) {
@@ -2063,12 +2103,16 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         }
 
         let record;
+        setLineGenerating(msg, encT, encC, true);
         try {
-            record = await ensureAudioRecord({ text, character, voice: finalVoice, allowFetch, emotion, forceRegen });
+            record = await ensureAudioRecord({ text, character, voice: finalVoice, allowFetch, emotion, forceRegen, priority: 'high' });
             if (!record) return;
+            markLineRegenReady(msg, encT, encC);
         } catch (e) {
             if (window.toastr) window.toastr.error('TTS失败: ' + e.message);
             return;
+        } finally {
+            setLineGenerating(msg, encT, encC, false);
         }
         const url = URL.createObjectURL(record.blob);
         let shouldRevoke = true;
@@ -3287,6 +3331,15 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         msg.querySelectorAll(selector).forEach(el => el.classList.add('ready'));
     }
 
+    function setLineGenerating(msg, encT, encC, isGenerating) {
+        if (!msg || !encT) return;
+        const selector = `.breezetts2-inline-regen[data-t="${encT}"]` + (encC ? `[data-c="${encC}"]` : '');
+        msg.querySelectorAll(selector).forEach(el => {
+            if (isGenerating) el.classList.add('regenerating');
+            else el.classList.remove('regenerating');
+        });
+    }
+
     // ==================== 底部播放进度发光条 ====================
     // 播放音频时，在页面底部显示一条从左到右推进的发光进度线。
     // 单句模式（流式播放）：透明度跟随进度变化——前段淡入、60%起渐隐，句尾时已接近全透明，下一句归零重新开始时视觉上无跳变，
@@ -3835,14 +3888,18 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
 
         const inferLoop = async () => {
             while (currentInferIndex < lines.length) {
-                if (isPlaying && currentPlayback.sessionId !== sessionId) {
+                if (!inferenceLocks.has(mesId) || (msg && !msg.isConnected)) {
                     return;
                 }
                 const line = lines[currentInferIndex];
                 if (!line.voice) { currentInferIndex++; continue; }
+                const lineEncT = utf8ToBase64(line.text);
+                const lineEncC = utf8ToBase64(line.character || '');
+                setLineGenerating(msg, lineEncT, lineEncC, true);
                 try {
-                    const record = await ensureAudioRecord({ text: line.text, character: line.character, voice: line.voice, emotion: line.emotion });
+                    const record = await ensureAudioRecord({ text: line.text, character: line.character, voice: line.voice, emotion: line.emotion, priority: 'low' });
                     if (!record) { currentInferIndex++; continue; }
+                    markLineRegenReady(msg, lineEncT, lineEncC);
                     const blobUrl = URL.createObjectURL(record.blob);
                     const newItem = { text: line.text, character: line.character, scene: line.scene || null, voice: line.voice, hash: record.hash, blobUrl };
                     list.push(newItem);
@@ -3867,7 +3924,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                         TTSPlayerWindow.show(msg, currentPlayback.controller);
                         playNextAudio();
                     }
-                } catch (e) { console.error('[MoonVoice] 流式推理失败:', e); }
+                } catch (e) { console.error('[MoonVoice] 流式推理失败:', e); } finally { setLineGenerating(msg, lineEncT, lineEncC, false); }
                 currentInferIndex++;
                 if (currentInferIndex >= lines.length && !isPlaying && list.length > 0) {
                     inferDone = true; isPlaying = true; currentPlayIndex = 0; currentPlayback.sessionId = sessionId;
@@ -3939,13 +3996,19 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             }
 
             for (const line of lines) {
+                const lineEncT = utf8ToBase64(line.text);
+                const lineEncC = utf8ToBase64(line.character || '');
+                setLineGenerating(msg, lineEncT, lineEncC, true);
                 try {
                     if (!line.voice) continue;
-                    const record = await ensureAudioRecord({ text: line.text, character: line.character, voice: line.voice, emotion: line.emotion });
+                    const record = await ensureAudioRecord({ text: line.text, character: line.character, voice: line.voice, emotion: line.emotion, priority: 'low' });
                     if (!record) continue;
+                    markLineRegenReady(msg, lineEncT, lineEncC);
                     const blobUrl = URL.createObjectURL(record.blob);
                     list.push({ text: line.text, character: line.character, scene: line.scene || null, voice: line.voice, hash: record.hash, blobUrl });
-                } catch (e) { console.error('[MoonVoice] 单句推理失败:', e); }
+                } catch (e) { console.error('[MoonVoice] 单句推理失败:', e); } finally {
+                    setLineGenerating(msg, lineEncT, lineEncC, false);
+                }
             }
             audioCache[mesId] = list;
             return list;
