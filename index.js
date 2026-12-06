@@ -8,6 +8,7 @@
 // 本文件由酒馆以 type="module" 加载，所以可以直接 import。
 import { TRACK_RULES, createMixState, planScene, isEventName,
          catalogFromTracks, catalogFromLegacy, emptyCatalog } from './scene-mixer.js';
+import { mvIcon } from './icons.js';
 import {
          DEFAULT_PATTERN,
          DEFAULT_FLAGS,
@@ -2831,9 +2832,9 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         const group = document.createElement('div');
         group.className = 'breezetts2-msg-btns mes_button_row';
         group.innerHTML = `
-            <div class="mes_button breezetts2-play" title="播放整楼层"><i class="fa-solid fa-volume-high"></i></div>
-            <div class="mes_button breezetts2-infer" title="先推理后播放"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
-            <div class="mes_button breezetts2-cfg" title="配置"><i class="fa-solid fa-cog"></i></div>
+            <div class="mes_button breezetts2-play" title="播放整楼层">${mvIcon('speaker')}</div>
+            <div class="mes_button breezetts2-infer" title="先推理后播放">${mvIcon('sparkle')}</div>
+            <div class="mes_button breezetts2-cfg" title="配置">${mvIcon('gear')}</div>
         `;
         const playBtn = group.querySelector('.breezetts2-play');
         const inferBtn = group.querySelector('.breezetts2-infer');
@@ -2940,7 +2941,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 const charBadgeHtml = charBadgeText ? `<span class="breezetts2-char-badge" data-t="${enc}" data-c="${charEnc}"${colorStyle} aria-hidden="true">${badgeInnerHtml}</span>` : '';
                 const textStartKaomoji = kaomojiPos === 'text-start' ? kaomojiHtml : '';
                 const textEndKaomoji = kaomojiPos === 'text-end' ? kaomojiHtml : '';
-                const regenBtnHtml = `<span class="${regenClass}" ${dataAttrs}${colorStyle} title="重新生成该句语音"><i class="fa-solid fa-rotate-right fa-xs"></i></span>`;
+                const regenBtnHtml = `<span class="${regenClass}" ${dataAttrs}${colorStyle} title="重新生成该句语音">${mvIcon('refresh')}</span>`;
                 if (settings.inlineSingleLineScroll === true) {
                     return `${charBadgeHtml}<span class="breezetts2-dialogue" ${dataAttrs}${colorStyle} title="点击播放">${textStartKaomoji}<span class="breezetts2-dialogue-viewport"><span class="breezetts2-dialogue-inner">${match}</span></span>${textEndKaomoji}${regenBtnHtml}</span>`;
                 }
@@ -4438,8 +4439,8 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                         <div class="breezetts2-preset-bar breezetts2-preset-compact">
                             <select id="breezetts2-preset-select" class="text_pole" title="切换配置预设"></select>
                             <input type="text" id="breezetts2-preset-name" class="text_pole" placeholder="预设名">
-                            <div id="breezetts2-preset-save" class="menu_button" title="保存/新建预设"><i class="fa-solid fa-floppy-disk"></i></div>
-                            <div id="breezetts2-preset-delete" class="menu_button" title="删除预设"><i class="fa-solid fa-trash-can"></i></div>
+                            <div id="breezetts2-preset-save" class="menu_button" title="保存/新建预设">${mvIcon('save')}</div>
+                            <div id="breezetts2-preset-delete" class="menu_button" title="删除预设">${mvIcon('trash')}</div>
                         </div>
 
                         <!-- 6 分段标签导航 -->
@@ -4455,7 +4456,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                         <!-- Tab 1: 播放与声音 -->
                         <div class="breezetts2-tab-pane active" data-tab-pane="play">
                             <div class="breezetts2-setting-module">
-                                <div class="breezetts2-module-header">🔊 基础语音</div>
+                                <div class="breezetts2-module-header">${mvIcon('speaker')} 基础语音</div>
                                 <div class="breezetts2-vfx-field-grid">
                                     <div class="breezetts2-setting-row">
                                         <label>解析模式</label>
@@ -4483,7 +4484,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                             </div>
 
                             <div class="breezetts2-setting-module">
-                                <div class="breezetts2-module-header">⚡ 自动播放与悬浮窗</div>
+                                <div class="breezetts2-module-header">${mvIcon('bolt')} 自动播放与悬浮窗</div>
                                 <div class="breezetts2-vfx-switch-grid">
                                     <div class="breezetts2-vfx-switch-cell">
                                         <label for="breezetts2-auto-inference">自动生成 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">AI 回复一出来就自动在后台把语音提前生成好。</span></span></label>
@@ -4532,7 +4533,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                         <div class="breezetts2-tab-pane" data-tab-pane="appearance">
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header breezetts2-vfx-header-bar">
-                                    <span class="breezetts2-vfx-header-title">🎨 台词点击与样式 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">把聊天里的台词变成可点击播放的高亮样式，并支持角色名牌与专属配色。</span></span></span>
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('palette')} 台词点击与样式 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">把聊天里的台词变成可点击播放的高亮样式，并支持角色名牌与专属配色。</span></span></span>
                                     <div class="breezetts2-vfx-header-actions">
                                         <input type="checkbox" id="breezetts2-enable-inline"${settings.enableInline !== false ? ' checked' : ''} title="启用/关闭行内增强渲染">
                                     </div>
@@ -4560,7 +4561,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
 
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header breezetts2-vfx-header-bar">
-                                    <span class="breezetts2-vfx-header-title">💬 隐藏方括号标签 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">把<b>行首</b>那串 <code>[角色|性别][情感][场景]</code> 从气泡里藏掉，只留台词。<br><b>只改显示</b>：聊天记录与发给模型的提示词都不变，配音也不受影响。</span></span></span>
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('tag')} 隐藏方括号标签 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">把<b>行首</b>那串 <code>[角色|性别][情感][场景]</code> 从气泡里藏掉，只留台词。<br><b>只改显示</b>：聊天记录与发给模型的提示词都不变，配音也不受影响。</span></span></span>
                                     <div class="breezetts2-vfx-header-actions">
                                         <input type="checkbox" id="breezetts2-hide-tags" ${settings.chatTagHiding?.enabled ? 'checked' : ''} title="启用/关闭隐藏方括号标签">
                                     </div>
@@ -4581,7 +4582,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                         <div class="breezetts2-tab-pane" data-tab-pane="kaomoji">
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header breezetts2-vfx-header-bar">
-                                    <span class="breezetts2-vfx-header-title">🎭 情感颜文字 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">根据每句台词的情感自动配上小颜文字（如开心、害羞、委屈），青年/中年/老年自动配音默认不开启。</span></span></span>
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('emoji')} 情感颜文字 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">根据每句台词的情感自动配上小颜文字（如开心、害羞、委屈），青年/中年/老年自动配音默认不开启。</span></span></span>
                                     <div class="breezetts2-vfx-header-actions">
                                         <input type="checkbox" id="breezetts2-kaomoji-enable"${settings.inlineKaomojiEnabled !== false ? ' checked' : ''} title="启用/关闭情感颜文字">
                                     </div>
@@ -4619,7 +4620,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
 
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header breezetts2-vfx-header-bar">
-                                    <span>📦 颜文字保存库</span>
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('box')} 颜文字保存库</span>
                                     <button type="button" class="menu_button breezetts2-vfx-mini-btn" id="breezetts2-kaomoji-reset" title="恢复内置 100+ 颜文字">恢复默认</button>
                                 </div>
                                 <div class="breezetts2-setting-row checkbox-row" style="gap:8px;">
@@ -4640,8 +4641,8 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                         <div class="breezetts2-tab-pane" data-tab-pane="ambient">
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header breezetts2-vfx-header-bar">
-                                    <span class="breezetts2-vfx-header-title">🌧️ 四轨场景音效 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">对应本地 pjy 文件夹里的环境音效、环境音效01、事件音效与事件音效01，播放台词时按场景词自动混音。</span></span></span>
-                                    <button type="button" class="menu_button breezetts2-vfx-mini-btn" id="breezetts2-stop-all-ambient" title="立即停止全部循环音">🔇 停止全部</button>
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('cloudRain')} 四轨场景音效 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">对应本地 pjy 文件夹里的环境音效、环境音效01、事件音效与事件音效01，播放台词时按场景词自动混音。</span></span></span>
+                                    <button type="button" class="menu_button breezetts2-vfx-mini-btn" id="breezetts2-stop-all-ambient" title="立即停止全部循环音">${mvIcon('mute')} 停止全部</button>
                                 </div>
                                 <div class="breezetts2-inline-slider-row">
                                     <label>环境音</label>
@@ -4675,7 +4676,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                         <div class="breezetts2-tab-pane" data-tab-pane="vfx">
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header breezetts2-vfx-header-bar">
-                                    <span class="breezetts2-vfx-header-title">✨ 场景视觉特效 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">播语音或看文时，在画面四周显示下雨、起雾、打雷、光影等氛围特效，会自动避开屏幕中间的文字阅读区。</span></span></span>
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('sparkle')} 场景视觉特效 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">播语音或看文时，在画面四周显示下雨、起雾、打雷、光影等氛围特效，会自动避开屏幕中间的文字阅读区。</span></span></span>
                                     <div class="breezetts2-vfx-header-actions">
                                         <input type="checkbox" id="breezetts2-vfx-enabled" ${settings.sceneVfxEnabled !== false ? 'checked' : ''} title="启用/关闭场景视觉特效">
                                     </div>
@@ -4732,8 +4733,8 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                                                 </div>
                                             </div>
                                             <div class="breezetts2-vfx-toolbar">
-                                                <button type="button" class="menu_button breezetts2-vfx-mini-btn" id="breezetts2-vfx-import-pack-btn">📥 导入视效包</button>
-                                                <button type="button" class="menu_button breezetts2-vfx-mini-btn" id="breezetts2-vfx-export-pack-btn">📤 导出视效包</button>
+                                                <button type="button" class="menu_button breezetts2-vfx-mini-btn" id="breezetts2-vfx-import-pack-btn">${mvIcon('download')} 导入视效包</button>
+                                                <button type="button" class="menu_button breezetts2-vfx-mini-btn" id="breezetts2-vfx-export-pack-btn">${mvIcon('upload')} 导出视效包</button>
                                                 <label id="breezetts2-vfx-export-intimate-wrap" style="display:${SceneVfx.hasIntimateEffects() ? 'inline-flex' : 'none'}; align-items:center; gap:4px; font-size:0.82em; cursor:pointer;">
                                                     <input type="checkbox" id="breezetts2-vfx-export-intimate"> 包含亲密关系包
                                                 </label>
@@ -4744,7 +4745,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                                                 <div class="breezetts2-collapse-body">
                                                     <div class="breezetts2-setting-row" style="justify-content:space-between; gap:8px;">
                                                         <span style="font-size:0.82em; opacity:0.82;">把提示词发给 AI，描述画面后粘贴代码：</span>
-                                                        <button type="button" class="menu_button" id="breezetts2-vfx-copy-prompt" style="margin:0; flex-shrink:0;">📋 复制提示词</button>
+                                                        <button type="button" class="menu_button" id="breezetts2-vfx-copy-prompt" style="margin:0; flex-shrink:0;">${mvIcon('copy')} 复制提示词</button>
                                                     </div>
                                                     <div class="breezetts2-setting-row"><label>效果名称</label><input type="text" id="breezetts2-vfx-import-label" class="text_pole" placeholder="可选，不填则用代码里的名称"></div>
                                                     <div class="breezetts2-setting-row"><label>放入分类</label><select id="breezetts2-vfx-import-category" class="text_pole" style="flex:1;"></select></div>
@@ -4759,7 +4760,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                                                 </div>
                                             </details>
                                             <details class="breezetts2-vfx-clean-collapse" id="breezetts2-vfx-trash-details" style="margin-top:6px;">
-                                                <summary id="breezetts2-vfx-trash-summary">🗑️ 回收站 (0)</summary>
+                                                <summary id="breezetts2-vfx-trash-summary">${mvIcon('trash')} 回收站 (0)</summary>
                                                 <div class="breezetts2-collapse-body">
                                                     <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.82em; opacity:0.8;">
                                                         <span>已删除的自定义特效和分类可在此还原</span>
@@ -4775,7 +4776,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                             </div>
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header breezetts2-vfx-header-bar">
-                                    <span class="breezetts2-vfx-header-title">💬 悬浮拟声文字 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">在台词出现拟声词或情绪词时，在屏幕边缘弹出漫画气泡、毛笔字或散落符号（可在词条里设置弹出次数或跟声音踩点）。</span></span></span>
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('chatText')} 悬浮拟声文字 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">在台词出现拟声词或情绪词时，在屏幕边缘弹出漫画气泡、毛笔字或散落符号（可在词条里设置弹出次数或跟声音踩点）。</span></span></span>
                                     <div class="breezetts2-vfx-header-actions">
                                         <button type="button" class="menu_button breezetts2-vfx-mini-btn" id="breezetts2-tvfx-add-rule-btn">+ 添加词条</button>
                                         <input type="checkbox" id="breezetts2-tvfx-enabled" ${settings.textVfxEnabled === true ? 'checked' : ''} title="启用/关闭悬浮拟声文字">
@@ -4797,7 +4798,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                                         <div class="breezetts2-collapse-body">
                                             <div class="breezetts2-setting-row" style="justify-content:space-between; gap:8px;">
                                                 <span style="font-size:0.82em; opacity:0.82;">支持水墨、像素、霓虹等新风格：</span>
-                                                <button type="button" class="menu_button" id="breezetts2-tvfx-copy-prompt" style="margin:0; flex-shrink:0;">📋 复制提示词</button>
+                                                <button type="button" class="menu_button" id="breezetts2-tvfx-copy-prompt" style="margin:0; flex-shrink:0;">${mvIcon('copy')} 复制提示词</button>
                                             </div>
                                             <div class="breezetts2-setting-row"><label>风格名称</label><input type="text" id="breezetts2-tvfx-style-label" class="text_pole" placeholder="可选，不填则用代码里的名称"></div>
                                             <div class="breezetts2-setting-row" style="flex-direction:column; align-items:flex-start;">
@@ -4816,7 +4817,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                         <!-- Tab 6: 连接与高级 -->
                         <div class="breezetts2-tab-pane" data-tab-pane="advanced">
                             <div class="breezetts2-setting-module">
-                                <div class="breezetts2-module-header">🔌 后端快捷连接</div>
+                                <div class="breezetts2-module-header">${mvIcon('plug')} 后端快捷连接</div>
                                 <div class="breezetts2-quick-connect" style="margin-bottom:0;">
                                     <div class="breezetts2-quick-field" style="flex:1.6;">
                                         <span class="breezetts2-quick-label">IP / 主机</span>
@@ -4841,7 +4842,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
 
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header breezetts2-vfx-header-bar">
-                                    <span class="breezetts2-vfx-header-title">📝 提示词注入 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">自动教 AI 按 [角色|性别-年龄段][情感][场景]“台词” 格式写剧本，配音和音效才能准确识别。</span></span></span>
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('doc')} 提示词注入 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">自动教 AI 按 [角色|性别-年龄段][情感][场景]“台词” 格式写剧本，配音和音效才能准确识别。</span></span></span>
                                     <div class="breezetts2-vfx-header-actions">
                                         <input type="checkbox" id="breezetts2-prompt-enable"${settings.promptInjection?.enabled ? ' checked' : ''} title="启用/关闭提示词注入">
                                     </div>
@@ -4867,15 +4868,15 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                             </div>
 
                             <div class="breezetts2-setting-module">
-                                <div class="breezetts2-module-header">🎙️ 缓存与文本过滤</div>
+                                <div class="breezetts2-module-header">${mvIcon('mic')} 缓存与文本过滤</div>
                                 <div class="breezetts2-vfx-switch-cell" style="margin-bottom:8px;">
                                     <label for="breezetts2-regex-enable">自定义正则过滤 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">开启后会替代听书模式的内置过滤，按你写的正则删掉不想被朗读的符号或标签。</span></span></label>
                                     <input type="checkbox" id="breezetts2-regex-enable"${settings.regexFilter?.enabled ? ' checked' : ''}>
                                 </div>
-                                <div class="breezetts2-setting-row" id="breezetts2-regex-row" style="${settings.regexFilter?.enabled ? 'display:flex; align-items:center;' : 'display: none;'}"><label style="flex: 0 0 auto; margin:0 8px 0 0;">正则</label><input type="text" id="breezetts2-regex-pattern" class="text_pole" value="${settings.regexFilter?.pattern || ''}" placeholder="粘贴正则表达式" style="flex: 1; margin:0;"><button class="menu_button" id="breezetts2-regex-test" title="测试正则" style="margin:0 0 0 6px;">🧪</button></div>
+                                <div class="breezetts2-setting-row" id="breezetts2-regex-row" style="${settings.regexFilter?.enabled ? 'display:flex; align-items:center;' : 'display: none;'}"><label style="flex: 0 0 auto; margin:0 8px 0 0;">正则</label><input type="text" id="breezetts2-regex-pattern" class="text_pole" value="${settings.regexFilter?.pattern || ''}" placeholder="粘贴正则表达式" style="flex: 1; margin:0;"><button class="menu_button" id="breezetts2-regex-test" title="测试正则" style="margin:0 0 0 6px;">${mvIcon('flask')}</button></div>
                                 <div class="breezetts2-setting-row" id="breezetts2-regex-preview-row" style="${settings.regexFilter?.enabled ? 'font-size: 0.85em; opacity: 0.8;' : 'display: none;'}"><span>预览: </span><span id="breezetts2-regex-preview">无</span></div>
-                                <div class="breezetts2-path-container"><input type="text" id="breezetts2-local-path" class="breezetts2-path-display" value="${pathDisplay}" readonly title="${pathDisplay}"><button class="menu_button" id="breezetts2-choose-folder" title="选择本地文件夹" style="${supportsDirPicker ? '' : 'display:none;'}">📂 选择</button><button class="menu_button breezetts2-auth-btn" id="breezetts2-auth-btn" title="需授权读写权限" style="display:none;">🔄 授权</button></div>
-                                <div class="breezetts2-audio-pool"><div>已缓存音频: <span id="breezetts2-cache-count">0</span> 条</div><div class="breezetts2-audio-pool-actions"><button class="menu_button" id="breezetts2-scan-import" title="${supportsDirPicker ? '扫描本地目录' : '选择音频或备份文件导入'}">📥 ${supportsDirPicker ? '扫描导入' : '文件导入'}</button><button class="menu_button" id="breezetts2-export-cache" title="${supportsDirPicker ? '导出到文件夹' : '打包为单文件备份下载'}">📦 导出备份</button><button class="menu_button" id="breezetts2-clear-cache" title="清空缓存">🗑️ 清空</button></div></div>
+                                <div class="breezetts2-path-container"><input type="text" id="breezetts2-local-path" class="breezetts2-path-display" value="${pathDisplay}" readonly title="${pathDisplay}"><button class="menu_button" id="breezetts2-choose-folder" title="选择本地文件夹" style="${supportsDirPicker ? '' : 'display:none;'}">${mvIcon('folder')} 选择</button><button class="menu_button breezetts2-auth-btn" id="breezetts2-auth-btn" title="需授权读写权限" style="display:none;">${mvIcon('refresh')} 授权</button></div>
+                                <div class="breezetts2-audio-pool"><div>已缓存音频: <span id="breezetts2-cache-count">0</span> 条</div><div class="breezetts2-audio-pool-actions"><button class="menu_button" id="breezetts2-scan-import" title="${supportsDirPicker ? '扫描本地目录' : '选择音频或备份文件导入'}">${mvIcon('download')} ${supportsDirPicker ? '扫描导入' : '文件导入'}</button><button class="menu_button" id="breezetts2-export-cache" title="${supportsDirPicker ? '导出到文件夹' : '打包为单文件备份下载'}">${mvIcon('box')} 导出备份</button><button class="menu_button" id="breezetts2-clear-cache" title="清空缓存">${mvIcon('trash')} 清空</button></div></div>
                             </div>
                         </div>
                     </div>
@@ -6378,7 +6379,31 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 updateHideTagsStatus(syncChatTagHiding());
             });
         }
-        // 「i / !」小标：点击展开/收起（互斥只开一个；点空白或其他区域自动关闭）
+        // 「i / !」小标：点击展开/收起（互斥只开一个；自动防溢出屏幕边缘；点空白自动关闭）
+        const positionInfoPopover = (tip) => {
+            const body = tip?.querySelector?.('.breezetts2-info-body');
+            if (!body) return;
+            body.style.left = '';
+            body.style.right = '';
+            body.style.top = '';
+            body.style.bottom = '';
+            body.style.transform = '';
+            const rect = body.getBoundingClientRect();
+            const vw = window.innerWidth || document.documentElement.clientWidth || 375;
+            const vh = window.innerHeight || document.documentElement.clientHeight || 667;
+            let dx = 0;
+            if (rect.right > vw - 10) dx -= (rect.right - (vw - 10));
+            if (rect.left + dx < 10) dx += (10 - (rect.left + dx));
+            if (dx !== 0) body.style.transform = `translateX(${Math.round(dx)}px)`;
+            if (rect.bottom > vh - 10) {
+                body.style.top = 'auto';
+                body.style.bottom = 'calc(100% + 6px)';
+            }
+        };
+        panel.addEventListener('pointerenter', (e) => {
+            const tip = e.target && e.target.closest ? e.target.closest('.breezetts2-info') : null;
+            if (tip && panel.contains(tip)) positionInfoPopover(tip);
+        }, true);
         panel.addEventListener('click', (e) => {
             const tip = e.target && e.target.closest ? e.target.closest('.breezetts2-info') : null;
             if (!tip || !panel.contains(tip)) return;
@@ -6390,11 +6415,13 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             });
             if (clickedBody) {
                 tip.classList.add('is-open');
+                positionInfoPopover(tip);
                 return;
             }
             const willOpen = !tip.classList.contains('is-open');
             tip.classList.toggle('is-open', willOpen);
-            if (!willOpen && typeof tip.blur === 'function') tip.blur();
+            if (willOpen) positionInfoPopover(tip);
+            else if (typeof tip.blur === 'function') tip.blur();
         });
         if (!window.__breezetts2InfoDocBound) {
             window.__breezetts2InfoDocBound = true;
@@ -7208,7 +7235,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                     pinBtn.type = 'button';
                     pinBtn.className = `breezetts2-vfx-debug-pin${item.isPinned ? ' is-pinned' : ''}`;
                     pinBtn.title = item.isPinned ? '取消常驻' : '常驻锁定此特效';
-                    pinBtn.textContent = '📌';
+                    pinBtn.innerHTML = mvIcon('pin');
                     pinBtn.onclick = () => {
                         SceneVfx.pinEffect(item.id);
                         refreshVfxDebugPopover();
@@ -7241,10 +7268,10 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         pop.id = 'breezetts2-vfx-debug-pop';
         pop.innerHTML = `
             <div class="breezetts2-vfx-debug-head">
-                <span>✨ 视效调试</span>
+                <span>${mvIcon('sparkle')} 视效调试</span>
                 <div class="breezetts2-vfx-debug-head-actions">
-                    <button type="button" class="breezetts2-vfx-debug-pin" id="breezetts2-vfx-debug-stop" title="立即停止当前特效" style="opacity:1;">⏹</button>
-                    <button type="button" class="breezetts2-vfx-debug-pin" id="breezetts2-vfx-debug-close" title="收起调试窗" style="opacity:1;">✕</button>
+                    <button type="button" class="breezetts2-vfx-debug-pin" id="breezetts2-vfx-debug-stop" title="立即停止当前特效" style="opacity:1;">${mvIcon('stop')}</button>
+                    <button type="button" class="breezetts2-vfx-debug-pin" id="breezetts2-vfx-debug-close" title="收起调试窗" style="opacity:1;">${mvIcon('close')}</button>
                 </div>
             </div>
             <div class="breezetts2-vfx-debug-list"></div>
@@ -7254,7 +7281,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         btn.id = 'breezetts2-vfx-debug-btn';
         btn.type = 'button';
         btn.title = '点开测试画面特效（支持拖拽位置）';
-        btn.textContent = '✨ 视效';
+        btn.innerHTML = `${mvIcon('sparkle')} 视效`;
 
         let dragging = false;
         let moved = false;
