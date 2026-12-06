@@ -6937,6 +6937,25 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         refreshVfxDebugPopover();
     }
 
+    function triggerDebugPreviewDim(pop, durationMs = 2200) {
+        if (!pop) return;
+        pop.classList.add('is-previewing');
+        if (pop._previewDimTimer) clearTimeout(pop._previewDimTimer);
+        pop._previewDimTimer = setTimeout(() => {
+            pop._previewDimTimer = null;
+            pop.classList.remove('is-previewing');
+        }, durationMs);
+    }
+
+    function clearDebugPreviewDim(pop) {
+        if (!pop) return;
+        if (pop._previewDimTimer) {
+            clearTimeout(pop._previewDimTimer);
+            pop._previewDimTimer = null;
+        }
+        pop.classList.remove('is-previewing');
+    }
+
     function refreshVfxDebugPopover() {
         const pop = document.getElementById('breezetts2-vfx-debug-pop');
         if (!pop) return;
@@ -6948,7 +6967,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         listBody.innerHTML = '';
         if (!items.length && !textRules.length) {
             const empty = document.createElement('div');
-            empty.style.cssText = 'font-size:12px; opacity:0.65; padding:4px 2px;';
+            empty.style.cssText = 'font-size:11px; opacity:0.65; padding:4px 2px;';
             empty.textContent = '暂无已启用的视觉特效';
             listBody.appendChild(empty);
             return;
@@ -6956,8 +6975,10 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         if (textRules.length) {
             const tvHead = document.createElement('div');
             tvHead.className = 'breezetts2-vfx-debug-cat';
-            tvHead.textContent = '💬 悬浮拟声文字（点选试看）';
+            tvHead.textContent = '💬 悬浮拟声文字';
             listBody.appendChild(tvHead);
+            const tvGrid = document.createElement('div');
+            tvGrid.className = 'breezetts2-vfx-debug-grid';
             for (const r of textRules) {
                 const row = document.createElement('div');
                 row.className = 'breezetts2-vfx-debug-item';
@@ -6965,11 +6986,17 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 playBtn.type = 'button';
                 playBtn.className = 'breezetts2-vfx-debug-play';
                 const disp = (r.displayText && r.displayText.trim()) ? r.displayText.trim() : (r.keywords || '文字');
-                playBtn.textContent = `▶ ${disp} (${(r.keywords || '').split(/[、,]/)[0] || ''})`;
-                playBtn.onclick = () => TextVfx.previewRule(r);
+                const firstKw = (r.keywords || '').split(/[、,]/)[0] || '';
+                playBtn.title = `${disp}${firstKw ? ` (${firstKw})` : ''}`;
+                playBtn.textContent = disp;
+                playBtn.onclick = () => {
+                    TextVfx.previewRule(r);
+                    triggerDebugPreviewDim(pop, 2000);
+                };
                 row.appendChild(playBtn);
-                listBody.appendChild(row);
+                tvGrid.appendChild(row);
             }
+            listBody.appendChild(tvGrid);
         }
         const cats = SceneVfx.listCategories();
         for (const cat of cats) {
@@ -6980,6 +7007,8 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             catHead.textContent = cat.label;
             listBody.appendChild(catHead);
 
+            const catGrid = document.createElement('div');
+            catGrid.className = 'breezetts2-vfx-debug-grid';
             for (const item of catItems) {
                 const row = document.createElement('div');
                 row.className = 'breezetts2-vfx-debug-item';
@@ -6987,10 +7016,11 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 const playBtn = document.createElement('button');
                 playBtn.type = 'button';
                 playBtn.className = 'breezetts2-vfx-debug-play';
-                playBtn.title = '点击试播 2 秒后正常淡出';
-                playBtn.textContent = `▶ ${item.label}`;
+                playBtn.title = `试播：${item.label}`;
+                playBtn.textContent = item.label;
                 playBtn.onclick = () => {
                     SceneVfx.previewEffect(item.id, 2000);
+                    triggerDebugPreviewDim(pop, 2200);
                 };
                 row.appendChild(playBtn);
 
@@ -7003,11 +7033,13 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                     pinBtn.onclick = () => {
                         SceneVfx.pinEffect(item.id);
                         refreshVfxDebugPopover();
+                        triggerDebugPreviewDim(pop, 2200);
                     };
                     row.appendChild(pinBtn);
                 }
-                listBody.appendChild(row);
+                catGrid.appendChild(row);
             }
+            listBody.appendChild(catGrid);
         }
     }
 
@@ -7030,8 +7062,11 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         pop.id = 'breezetts2-vfx-debug-pop';
         pop.innerHTML = `
             <div class="breezetts2-vfx-debug-head">
-                <span>✨ 视觉特效调试（点选试播2秒）</span>
-                <button type="button" class="breezetts2-vfx-debug-pin" id="breezetts2-vfx-debug-stop" title="立即停止当前特效">⏹</button>
+                <span>✨ 视效调试</span>
+                <div class="breezetts2-vfx-debug-head-actions">
+                    <button type="button" class="breezetts2-vfx-debug-pin" id="breezetts2-vfx-debug-stop" title="立即停止当前特效" style="opacity:1;">⏹</button>
+                    <button type="button" class="breezetts2-vfx-debug-pin" id="breezetts2-vfx-debug-close" title="收起调试窗" style="opacity:1;">✕</button>
+                </div>
             </div>
             <div class="breezetts2-vfx-debug-list"></div>
         `;
@@ -7040,7 +7075,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         btn.id = 'breezetts2-vfx-debug-btn';
         btn.type = 'button';
         btn.title = '点开测试画面特效（支持拖拽位置）';
-        btn.textContent = '✨ 特效调试';
+        btn.textContent = '✨ 视效';
 
         let dragging = false;
         let moved = false;
@@ -7082,8 +7117,16 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         const stopBtn = pop.querySelector('#breezetts2-vfx-debug-stop');
         if (stopBtn) {
             stopBtn.onclick = () => {
+                clearDebugPreviewDim(pop);
                 SceneVfx.stopImmediate();
                 refreshVfxDebugPopover();
+            };
+        }
+        const closeBtn = pop.querySelector('#breezetts2-vfx-debug-close');
+        if (closeBtn) {
+            closeBtn.onclick = () => {
+                clearDebugPreviewDim(pop);
+                pop.classList.remove('is-open');
             };
         }
         refreshVfxDebugPopover();
