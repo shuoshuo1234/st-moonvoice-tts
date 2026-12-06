@@ -343,13 +343,14 @@ export const TextVfx = (function () {
     const audioTimers = new WeakMap();
     let beatSource = null;
     let activeBeatRules = [];
+    let currentBeatAudio = null;
     let lastAudioBeatPopupAt = 0;
 
     const handleIncomingBeat = ({ source }) => {
         if (!enabled || !activeBeatRules.length) return;
-        const hasAmbient = beatSource?.hasLiveAmbientAudio?.() === true;
-        // 优先跟随音效轨（如抽插声）；若当前没播音效轨，则跟随人声峰值
-        if (hasAmbient && source !== 'ambient') return;
+        const recentAmbient = beatSource?.hasRecentAmbientBeat?.(1200) === true;
+        // 若环境音轨近期有真实鼓点/节奏，则优先跟随环境音轨；否则允许人声峰值兜底
+        if (recentAmbient && source !== 'ambient') return;
         const now = Date.now();
         if (now - lastAudioBeatPopupAt < 220) return;
         lastAudioBeatPopupAt = now;
@@ -469,7 +470,7 @@ export const TextVfx = (function () {
         activePopups.push(entry);
     }
 
-    function spawnBurst({ text, styleId, color, count = 1, intervalMs = 175 }) {
+    function spawnBurst({ text, styleId, color, count = 1, intervalMs = 420 }) {
         const total = Math.max(1, Math.min(5, parseInt(count, 10) || 1));
         for (let i = 0; i < total; i++) {
             if (i === 0) {
@@ -488,20 +489,25 @@ export const TextVfx = (function () {
             for (const t of list) clearTimeout(t);
             audioTimers.delete(audioEl);
         }
-        activeBeatRules = [];
+        if (!audioEl || currentBeatAudio === audioEl) {
+            activeBeatRules = [];
+            currentBeatAudio = null;
+        }
     }
 
-    function scheduleForPlayback(audioEl, { text = '', emotion = '', scene = '' } = {}) {
+    function scheduleForPlayback(audioEl, { text = '', emotion = '', scene = '', ambientScene = '' } = {}) {
         activeBeatRules = [];
+        currentBeatAudio = audioEl || null;
         if (!enabled) return;
         const now = Date.now();
         const matches = [];
         const beatMatches = [];
+        const combinedScene = [scene, ambientScene].filter(Boolean).join(' ');
         for (const r of rules) {
             if (!r || r.enabled === false) continue;
             const kws = parseKeywords(r.keywords);
             if (!kws.length) continue;
-            const hit = findKeywordMatch(text, emotion, scene, kws, r.scope || 'both');
+            const hit = findKeywordMatch(text, emotion, combinedScene, kws, r.scope || 'both');
             if (!hit) continue;
             const dispText = ruleDisplay(r) || hit.matched;
             if (r.audioBeatSync) {
@@ -537,7 +543,8 @@ export const TextVfx = (function () {
                         text: dispText,
                         styleId: rule.styleId || 'comic_bold',
                         color: rule.color || '#1c1e26',
-                        count: cnt
+                        count: cnt,
+                        intervalMs: 450
                     });
                 }, delayMs);
                 timers.push(t);

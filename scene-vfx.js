@@ -1440,6 +1440,10 @@ export const SceneVfx = (function () {
         return false;
     }
 
+    function hasRecentAmbientBeat(withinMs = 1200) {
+        return lastBeatTime > 0 && (performance.now() - lastBeatTime) <= withinMs;
+    }
+
     function ensureAudioLoop() {
         if (audioLoopId) return;
         const step = () => {
@@ -1470,9 +1474,9 @@ export const SceneVfx = (function () {
                 activeCount++;
                 const rms = readRms(tr.analyser, tr.buf);
                 tr.avg = tr.avg * 0.92 + rms * 0.08;
-                if (rms > Math.max(0.055, tr.avg * 1.48) && (now - lastBeatTime > 190)) {
+                if (rms > Math.max(0.014, tr.avg * 1.35) && (now - lastBeatTime > 190)) {
                     lastBeatTime = now;
-                    beatFiredStrength = Math.min(1, rms * 4.5);
+                    beatFiredStrength = Math.min(1, rms * 5.0);
                 }
             }
 
@@ -1490,9 +1494,9 @@ export const SceneVfx = (function () {
 
             if (maxVoice > 0) {
                 avgVoiceRms = avgVoiceRms * 0.92 + maxVoice * 0.08;
-                if (maxVoice > Math.max(0.065, avgVoiceRms * 1.45) && (now - lastVoicePeakTime > 240)) {
+                if (maxVoice > Math.max(0.018, avgVoiceRms * 1.35) && (now - lastVoicePeakTime > 240)) {
                     lastVoicePeakTime = now;
-                    const vStr = Math.min(1, maxVoice * 4.2);
+                    const vStr = Math.min(1, maxVoice * 4.5);
                     for (const fn of beatListeners) {
                         try { fn({ source: 'voice', strength: vStr }); } catch (_) {}
                     }
@@ -2107,6 +2111,7 @@ export const SceneVfx = (function () {
         getPinnedId,
         hasIntimateEffects,
         hasLiveAmbientAudio,
+        hasRecentAmbientBeat,
         onAudioBeat,
         offAudioBeat,
         attachAudio,

@@ -74,7 +74,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         inlineTextColorOverride: false,
         inlineTextColorDarken: 35,
         inlineKaomojiEnabled: true,
-        inlineKaomojiPosition: 'badge-after',
+        inlineKaomojiPosition: 'text-end',
         inlineKaomojiAnimOnPlay: true,
         inlineKaomojiAnimIdle: false,
         inlineKaomojiAmplitude: '1',
@@ -1100,7 +1100,9 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         // 是否会打断某条循环轨，由规则表决定（目前只有 事件音效01 -> 环境音效01）。
         function _playEvent(trackId, url) {
             const vol = _trackVolume(trackId);
-            const audio = new Audio(url);
+            const audio = new Audio();
+            if (/^https?:/i.test(url)) audio.crossOrigin = 'anonymous';
+            audio.src = url;
             audio.loop = false;
             audio.volume = vol;
             activeEvents.add(audio);
@@ -1110,7 +1112,20 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             };
             audio.onended = cleanup;
             audio.onerror = cleanup;
-            audio.play().catch(e => {
+            audio.play().then(() => {
+                SceneVfx.attachAudio(audio, 'ambient');
+            }).catch(e => {
+                if (audio.crossOrigin && !audio._corsRetried) {
+                    audio._corsRetried = true;
+                    audio.removeAttribute('crossorigin');
+                    audio.src = url;
+                    audio.play().catch(err => {
+                        cleanup();
+                        if (err && err.name === 'NotAllowedError') { return; }
+                        console.warn('[MoonVoice][Ambient] 事件音播放失败:', err);
+                    });
+                    return;
+                }
                 cleanup();
                 // 自动播放被拦截不算错误：等用户点过页面后自然会响
                 if (e && e.name === 'NotAllowedError') { return; }
@@ -1182,6 +1197,12 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             // 清掉的话"电话铃"这种比台词长的音效会被下一句拦腰切断。
             // 事件音是 fire-and-forget，靠自身的 ended/error 收尾。
         }
+        function getActiveNames() {
+            return Object.values(playing)
+                .filter(s => s && s.audio && !s.audio.paused && s.name)
+                .map(s => s.name)
+                .join(' ');
+        }
         /** 随台词一起暂停。只作用于循环轨；事件音是短音，让它自然响完。 */
         function pause() {
             for (const r of TRACK_RULES) {
@@ -1224,7 +1245,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         }
         function getVolume(trackId = 'ambient') { return _trackVolume(trackId); }
 
-        return { init, preloadScenes, setDirHandle, getDirHandle, requestPermission, playScene, stop, stopImmediate, setVolume, getVolume, isEventScene, pause, resume };
+        return { init, preloadScenes, setDirHandle, getDirHandle, requestPermission, playScene, stop, stopImmediate, setVolume, getVolume, isEventScene, getActiveNames, pause, resume };
     })();
 
     function fetchWithTimeout(url, options = {}, timeout = 90000) {
@@ -1505,6 +1526,13 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 if (!voiceMap[key]) {
                     voiceMap[key] = picked;
                     sourceMap[key] = 'auto';
+                    const ageStage = parseVoiceTag(effectiveTag)?.age;
+                    if (ageStage === '青年' || ageStage === '中年' || ageStage === '老年') {
+                        const kMap = getCharKaomojiMap();
+                        if (kMap[key] === undefined) {
+                            kMap[key] = false;
+                        }
+                    }
                     saveSettings();
                 }
             }
@@ -2091,8 +2119,8 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         attachBottomProgress(audio);
         attachDialogueMarquee(audio, msg, encT, encC);
         SceneVfx.attachAudio(audio, 'voice');
-        TextVfx.scheduleForPlayback(audio, { text, emotion, scene });
         AmbientPlayer.playScene(scene || null, { emotion, text, isNarrator: isNarratorSpeaker(character) });
+        TextVfx.scheduleForPlayback(audio, { text, emotion, scene, ambientScene: AmbientPlayer.getActiveNames() });
         const cleanup = () => {
             if (shouldRevoke) URL.revokeObjectURL(blobUrl);
             if (msg) { setLinePlayingByEncoded(msg, encT, encC, false); }
@@ -2851,7 +2879,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 const regenClass = hasCached ? 'breezetts2-inline-regen ready' : 'breezetts2-inline-regen';
                 const dataAttrs = `data-t="${enc}" data-v="${vn.voice || ''}" data-c="${charEnc}" data-g="${tagEnc}" data-e="${emotionEnc}" data-s="${sceneAttr}"`;
                 const charBadgeText = (vn.parsed.character || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                const kaomojiPos = settings.inlineKaomojiPosition || 'badge-after';
+                const kaomojiPos = settings.inlineKaomojiPosition || 'text-end';
                 const kaomojiSlots = (settings.inlineKaomojiEnabled !== false && isCharKaomojiEnabled(vn.parsed.character))
                     ? extractKaomojiSlots(vn.parsed.emotion, vn.parsed.dialogue)
                     : [];
@@ -3767,8 +3795,8 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             attachBottomProgress(currentAudio);
             attachDialogueMarquee(currentAudio, msg, encT, encC);
             SceneVfx.attachAudio(currentAudio, 'voice');
-            TextVfx.scheduleForPlayback(currentAudio, { text: item.text, emotion: item.emotion, scene: item.scene });
             AmbientPlayer.playScene(item.scene || null, { emotion: item.emotion, text: item.text, isNarrator: isNarratorSpeaker(item.character) });
+            TextVfx.scheduleForPlayback(currentAudio, { text: item.text, emotion: item.emotion, scene: item.scene, ambientScene: AmbientPlayer.getActiveNames() });
             currentAudio.onended = () => {
                 if (isFinite(currentAudio.duration) && currentAudio.duration > 0) streamCompletedDuration += currentAudio.duration;        
                 setLinePlayingByEncoded(msg, encT, encC, false);
@@ -4041,7 +4069,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 attachBottomProgress(audio, () => [item.startOffset + audio.currentTime, totalDuration]);
                 attachDialogueMarquee(audio, msg, encT, encC);
                 SceneVfx.attachAudio(audio, 'voice');
-                TextVfx.scheduleForPlayback(audio, { text: item.text, emotion: item.emotion, scene: item.scene });
+                TextVfx.scheduleForPlayback(audio, { text: item.text, emotion: item.emotion, scene: item.scene, ambientScene: AmbientPlayer.getActiveNames() });
 
 
                 audio.addEventListener('timeupdate', () => {
@@ -4425,9 +4453,9 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                                     <label for="breezetts2-kaomoji-pos">显示位置</label>
                                     <select id="breezetts2-kaomoji-pos" class="text_pole" style="flex:1; max-width:200px;">
                                         <option value="badge-before"${settings.inlineKaomojiPosition === 'badge-before' ? ' selected' : ''}>名牌内 · 角色名前</option>
-                                        <option value="badge-after"${(settings.inlineKaomojiPosition || 'badge-after') === 'badge-after' ? ' selected' : ''}>名牌内 · 角色名后</option>
+                                        <option value="badge-after"${settings.inlineKaomojiPosition === 'badge-after' ? ' selected' : ''}>名牌内 · 角色名后</option>
                                         <option value="text-start"${settings.inlineKaomojiPosition === 'text-start' ? ' selected' : ''}>台词框 · 句首</option>
-                                        <option value="text-end"${settings.inlineKaomojiPosition === 'text-end' ? ' selected' : ''}>台词框 · 句尾</option>
+                                        <option value="text-end"${(settings.inlineKaomojiPosition || 'text-end') === 'text-end' ? ' selected' : ''}>台词框 · 句尾</option>
                                     </select>
                                 </div>
                                 <div class="breezetts2-setting-row checkbox-row" id="breezetts2-kaomoji-play-row" style="${settings.inlineKaomojiEnabled === false ? 'display: none;' : ''}"><label for="breezetts2-kaomoji-anim-play">播放语音时开启动态</label><input type="checkbox" id="breezetts2-kaomoji-anim-play"${settings.inlineKaomojiAnimOnPlay !== false ? ' checked' : ''}></div>
@@ -4713,7 +4741,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         if (kaoPosSel) {
             kaoPosSel.onchange = (e) => {
                 const s = getSettings();
-                s.inlineKaomojiPosition = e.target.value || 'badge-after';
+                s.inlineKaomojiPosition = e.target.value || 'text-end';
                 saveSettings();
                 applyInlineColorVar();
                 refreshAllMessages();
@@ -6821,7 +6849,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             document.body.dataset.breezetts2InlineTextColor = s.inlineTextColorOverride === true ? 'true' : 'false';
             document.body.dataset.breezetts2KaomojiPlay = s.inlineKaomojiAnimOnPlay !== false ? 'true' : 'false';
             document.body.dataset.breezetts2KaomojiIdle = s.inlineKaomojiAnimIdle === true ? 'true' : 'false';
-            document.body.dataset.breezetts2KaomojiPos = s.inlineKaomojiPosition || 'badge-after';
+            document.body.dataset.breezetts2KaomojiPos = s.inlineKaomojiPosition || 'text-end';
         }
     }
 
@@ -7008,6 +7036,68 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
     }
     const vfxScrollSeen = new WeakSet();
     const vfxScrollObserved = new WeakSet();
+    const vfxScrollTrack = {
+        lastTop: null,
+        lastTime: 0,
+        direction: 'down',
+        isFast: false,
+        fastCooldownUntil: 0,
+        boundEl: null,
+        boundWin: false
+    };
+
+    function getCurrentChatScrollTop() {
+        const chatEl = document.getElementById('chat');
+        if (chatEl && chatEl.scrollHeight > chatEl.clientHeight + 4) {
+            return chatEl.scrollTop;
+        }
+        return window.scrollY || document.documentElement?.scrollTop || 0;
+    }
+
+    function onVfxChatScroll() {
+        const curTop = getCurrentChatScrollTop();
+        const now = performance.now();
+        if (vfxScrollTrack.lastTop !== null) {
+            const delta = curTop - vfxScrollTrack.lastTop;
+            const dt = Math.max(8, now - vfxScrollTrack.lastTime);
+            if (Math.abs(delta) >= 2) {
+                vfxScrollTrack.direction = delta > 0 ? 'down' : 'up';
+                const velocity = Math.abs(delta) / dt; // px/ms
+                if (velocity > 1.8 || Math.abs(delta) > 380) {
+                    vfxScrollTrack.isFast = true;
+                    vfxScrollTrack.fastCooldownUntil = now + 450;
+                } else if (now >= vfxScrollTrack.fastCooldownUntil) {
+                    vfxScrollTrack.isFast = false;
+                }
+            }
+        }
+        vfxScrollTrack.lastTop = curTop;
+        vfxScrollTrack.lastTime = now;
+    }
+
+    function ensureVfxScrollTrackListeners() {
+        const chatEl = document.getElementById('chat');
+        if (chatEl && vfxScrollTrack.boundEl !== chatEl) {
+            if (vfxScrollTrack.boundEl) {
+                vfxScrollTrack.boundEl.removeEventListener('scroll', onVfxChatScroll);
+            }
+            chatEl.addEventListener('scroll', onVfxChatScroll, { passive: true });
+            vfxScrollTrack.boundEl = chatEl;
+        }
+        if (!vfxScrollTrack.boundWin && typeof window !== 'undefined' && window.addEventListener) {
+            window.addEventListener('scroll', onVfxChatScroll, { passive: true });
+            vfxScrollTrack.boundWin = true;
+        }
+    }
+
+    function isNormalReadingScroll() {
+        const now = performance.now();
+        if (vfxScrollTrack.lastTop === null) return false;
+        if ((now - vfxScrollTrack.lastTime) > 800) return false;
+        if (vfxScrollTrack.direction !== 'down') return false;
+        if (vfxScrollTrack.isFast || now < vfxScrollTrack.fastCooldownUntil) return false;
+        return true;
+    }
 
     function extractScrollProseWithoutVoiceUI(el) {
         if (!el) return '';
@@ -7042,6 +7132,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
     }
 
     function observeChatParagraphsForScroll() {
+        ensureVfxScrollTrackListeners();
         if (!vfxScrollObserver) return;
         const chatEl = document.getElementById('chat');
         if (!chatEl) return;
@@ -7066,6 +7157,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         if (!vfxScrollObserver) {
             // 从屏幕底部往上超出 60% 部分（即进入屏幕上方 40% 区域）时触发
             vfxScrollObserver = new IntersectionObserver((entries) => {
+                if (!isNormalReadingScroll()) return;
                 const cur = getSettings();
                 for (const entry of entries) {
                     if (!entry.isIntersecting) continue;
@@ -7097,6 +7189,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 threshold: 0.01
             });
         }
+        ensureVfxScrollTrackListeners();
         observeChatParagraphsForScroll();
     }
 
