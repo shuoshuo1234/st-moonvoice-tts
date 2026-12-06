@@ -4140,7 +4140,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
 
     // ==================== 更新检查 ====================
     const UPDATE_CHECKER = (() => {
-        const REMOTE_MANIFEST_URL = 'https://raw.githubusercontent.com/shuoshuo1234/st-moonvoice-tts/dev/manifest.json';
+        const REMOTE_MANIFEST_URL = 'https://raw.githubusercontent.com/shuoshuo1234/st-moonvoice-tts/main/manifest.json';
         const CHECK_INTERVAL_HOURS = 24;
         let hasUpdate = false;
         let remoteVersion = null;
