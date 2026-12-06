@@ -4026,6 +4026,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
 
     function playMessageQueue(msg, triggerBtn) {
         if (!msg) return;
+        SceneVfx.resumeAudio();
         const mesId = getMessageId(msg);
         if (!mesId) return;
         if (inferenceLocks.has(mesId)) { return; }
@@ -7337,6 +7338,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             const span = e.target?.closest?.('.breezetts2-dialogue');
             if (!span) return;
             e.stopPropagation();
+            SceneVfx.resumeAudio();
             const msgEl = span.closest('.mes');
             if (span.classList.contains('playing')) {
                 currentPlayback.sessionId = 0;

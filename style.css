@@ -3298,7 +3298,7 @@ body[data-breezetts2-inline-theme="original"] .breezetts2-inline-regen:hover {
 
 @keyframes mv-tvfx-smooth-fade {
     0%   { opacity: 0; }
-    14%  { opacity: 1; }
+    4%   { opacity: 1; }
     58%  { opacity: 0.92; }
     100% { opacity: 0; }
 }
@@ -3333,10 +3333,10 @@ body[data-breezetts2-inline-theme="original"] .breezetts2-inline-regen:hover {
 }
 
 @keyframes mv-tvfx-burst-anim {
-    0%   { opacity: 0; transform: scale(0.1) rotate(-14deg); }
-    20%  { opacity: 1; transform: scale(1.24) rotate(5deg); }
-    34%  { opacity: 1; transform: scale(0.95) rotate(-3deg); }
-    48%  { opacity: 1; transform: scale(1.02) rotate(1deg); }
+    0%   { opacity: 0; transform: scale(0.25) rotate(-12deg); }
+    7%   { opacity: 1; transform: scale(1.22) rotate(5deg); }
+    24%  { opacity: 1; transform: scale(0.95) rotate(-3deg); }
+    42%  { opacity: 1; transform: scale(1.02) rotate(1deg); }
     72%  { opacity: 0.98; transform: scale(1) rotate(0deg); }
     100% { opacity: 0; transform: scale(1.12) rotate(0deg); }
 }
@@ -3354,8 +3354,8 @@ body[data-breezetts2-inline-theme="original"] .breezetts2-inline-regen:hover {
 }
 
 @keyframes mv-tvfx-scatter-anim {
-    0%   { opacity: 0; transform: translate(-50%, -50%) scale(calc(var(--mv-sc-scale, 1) * 0.45)) rotate(var(--mv-sc-rot, 0deg)); }
-    24%  { opacity: 0.72; transform: translate(-50%, -55%) scale(calc(var(--mv-sc-scale, 1) * 1.08)) rotate(var(--mv-sc-rot, 0deg)); }
+    0%   { opacity: 0; transform: translate(-50%, -50%) scale(calc(var(--mv-sc-scale, 1) * 0.55)) rotate(var(--mv-sc-rot, 0deg)); }
+    8%   { opacity: 0.76; transform: translate(-50%, -55%) scale(calc(var(--mv-sc-scale, 1) * 1.08)) rotate(var(--mv-sc-rot, 0deg)); }
     70%  { opacity: 0.62; transform: translate(-50%, -62%) scale(var(--mv-sc-scale, 1)) rotate(var(--mv-sc-rot, 0deg)); }
     100% { opacity: 0; transform: translate(-50%, -72%) scale(calc(var(--mv-sc-scale, 1) * 1.15)) rotate(var(--mv-sc-rot, 0deg)); }
 }
@@ -3373,8 +3373,8 @@ body[data-breezetts2-inline-theme="original"] .breezetts2-inline-regen:hover {
 }
 
 @keyframes mv-tvfx-impact-anim {
-    0%   { opacity: 0; transform: scale(2.8); }
-    12%  { opacity: 1; transform: scale(0.98) translate3d(-5px, 3px, 0); }
+    0%   { opacity: 0; transform: scale(2.4); }
+    5%   { opacity: 1; transform: scale(0.98) translate3d(-5px, 3px, 0); }
     20%  { opacity: 1; transform: scale(1.03) translate3d(5px, -3px, 0); }
     28%  { opacity: 1; transform: scale(1) translate3d(-3px, 2px, 0); }
     38%  { opacity: 1; transform: scale(1) translate3d(2px, -1px, 0); }

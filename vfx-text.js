@@ -349,11 +349,12 @@ export const TextVfx = (function () {
 
     const handleIncomingBeat = ({ source }) => {
         if (!enabled || !activeBeatRules.length) return;
-        const recentAmbient = beatSource?.hasRecentAmbientBeat?.(1200) === true;
+        const recentAmbient = beatSource?.hasRecentAmbientBeat?.(900) === true;
         // 若环境音轨近期有真实鼓点/节奏，则优先跟随环境音轨；否则允许人声峰值兜底
         if (recentAmbient && source !== 'ambient') return;
         const now = Date.now();
-        if (now - lastAudioBeatPopupAt < 220) return;
+        // 仅保留 80ms 极短防同帧双响保护，节奏间隔完全交给 SceneVfx 频段检测对齐
+        if (now - lastAudioBeatPopupAt < 80) return;
         lastAudioBeatPopupAt = now;
 
         const picked = activeBeatRules[Math.floor(Math.random() * activeBeatRules.length)];

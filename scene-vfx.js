@@ -1405,7 +1405,11 @@ export const SceneVfx = (function () {
     let smoothAmbientPulse = 0;
     let lastBeatTime = 0;
     let lastVoicePeakTime = 0;
-    let avgVoiceRms = 0.04;
+    let avgVoiceRms = 0.05;
+    let prevVoiceEnergy = 0;
+    let lastCssAudioSyncAt = 0;
+    let lastWrittenVoiceCss = -1;
+    let lastWrittenPulseCss = -1;
 
     function getOrCreateAudioContext() {
         if (audioCtx) {
@@ -1417,21 +1421,48 @@ export const SceneVfx = (function () {
         const Ctx = window.AudioContext || window.webkitAudioContext;
         if (!Ctx) return null;
         try {
-            audioCtx = new Ctx();
+            audioCtx = new Ctx({ latencyHint: 'interactive' });
             return audioCtx;
         } catch (e) {
-            return null;
+            try {
+                audioCtx = new Ctx();
+                return audioCtx;
+            } catch (_) {
+                return null;
+            }
         }
     }
 
-    function readRms(analyser, buf) {
-        analyser.getByteTimeDomainData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i++) {
-            const v = (buf[i] - 128) / 128;
-            sum += v * v;
+    function resumeAudio() {
+        const ctx = getOrCreateAudioContext();
+        if (ctx && ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
         }
-        return Math.sqrt(sum / buf.length);
+    }
+
+    function readBandEnergy(analyser, freqBuf, binStart, binEnd) {
+        analyser.getByteFrequencyData(freqBuf);
+        const hi = Math.min(freqBuf.length - 1, binEnd);
+        const lo = Math.max(0, binStart);
+        let sum = 0;
+        let peak = 0;
+        const count = Math.max(1, hi - lo + 1);
+        for (let i = lo; i <= hi; i++) {
+            const v = freqBuf[i] / 255;
+            sum += v;
+            if (v > peak) peak = v;
+        }
+        // 结合频段均值与峰值，兼顾鼓点冲击和持续能量
+        return (sum / count) * 0.65 + peak * 0.35;
+    }
+
+    function detachTracker(set, tracker) {
+        if (!tracker) return;
+        set.delete(tracker);
+        try { if (tracker.srcNode) tracker.srcNode.disconnect(); } catch (_) {}
+        try { if (tracker.analyser) tracker.analyser.disconnect(); } catch (_) {}
+        tracker.srcNode = null;
+        tracker.analyser = null;
     }
 
     function hasLiveAmbientAudio() {
@@ -1441,7 +1472,7 @@ export const SceneVfx = (function () {
         return false;
     }
 
-    function hasRecentAmbientBeat(withinMs = 1200) {
+    function hasRecentAmbientBeat(withinMs = 900) {
         return lastBeatTime > 0 && (performance.now() - lastBeatTime) <= withinMs;
     }
 
@@ -1453,31 +1484,35 @@ export const SceneVfx = (function () {
             let maxVoice = 0;
             for (const tr of [...voiceTrackers]) {
                 if (!tr.audio || tr.audio.ended) {
-                    voiceTrackers.delete(tr);
+                    detachTracker(voiceTrackers, tr);
                     continue;
                 }
-                if (tr.audio.paused) continue;
+                if (tr.audio.paused || !tr.analyser) continue;
                 activeCount++;
-                const rms = readRms(tr.analyser, tr.buf);
-                if (rms > maxVoice) maxVoice = rms;
+                // 人声共振峰频段 (~250Hz - 3600Hz)
+                const energy = readBandEnergy(tr.analyser, tr.freqBuf, 3, 42);
+                if (energy > maxVoice) maxVoice = energy;
             }
-            const targetVoice = Math.min(1, maxVoice * 4.2);
-            smoothVoiceLevel = smoothVoiceLevel * 0.72 + targetVoice * 0.28;
+            const targetVoice = Math.min(1, maxVoice * 1.9);
+            smoothVoiceLevel = smoothVoiceLevel * 0.52 + targetVoice * 0.48;
 
             let beatFiredStrength = 0;
             const now = performance.now();
             for (const tr of [...ambientTrackers]) {
                 if (!tr.audio || tr.audio.ended) {
-                    ambientTrackers.delete(tr);
+                    detachTracker(ambientTrackers, tr);
                     continue;
                 }
-                if (tr.audio.paused) continue;
+                if (tr.audio.paused || !tr.analyser) continue;
                 activeCount++;
-                const rms = readRms(tr.analyser, tr.buf);
-                tr.avg = tr.avg * 0.92 + rms * 0.08;
-                if (rms > Math.max(0.014, tr.avg * 1.35) && (now - lastBeatTime > 190)) {
+                // 环境音低中频冲击频段 (~85Hz - 2400Hz)
+                const energy = readBandEnergy(tr.analyser, tr.freqBuf, 1, 28);
+                const flux = energy - (tr.prevEnergy || 0);
+                tr.prevEnergy = energy;
+                tr.avg = tr.avg * 0.90 + energy * 0.10;
+                if (energy > Math.max(0.055, tr.avg * 1.28) && flux > 0.015 && (now - lastBeatTime > 170)) {
                     lastBeatTime = now;
-                    beatFiredStrength = Math.min(1, rms * 5.0);
+                    beatFiredStrength = Math.min(1, energy * 2.2);
                 }
             }
 
@@ -1490,29 +1525,45 @@ export const SceneVfx = (function () {
                     try { fn({ source: 'ambient', strength: beatFiredStrength }); } catch (_) {}
                 }
             } else {
-                smoothAmbientPulse *= 0.85;
+                smoothAmbientPulse *= 0.80;
             }
 
             if (maxVoice > 0) {
-                avgVoiceRms = avgVoiceRms * 0.92 + maxVoice * 0.08;
-                if (maxVoice > Math.max(0.018, avgVoiceRms * 1.35) && (now - lastVoicePeakTime > 240)) {
+                const vFlux = maxVoice - prevVoiceEnergy;
+                prevVoiceEnergy = maxVoice;
+                avgVoiceRms = avgVoiceRms * 0.90 + maxVoice * 0.10;
+                if (maxVoice > Math.max(0.065, avgVoiceRms * 1.28) && vFlux > 0.018 && (now - lastVoicePeakTime > 200)) {
                     lastVoicePeakTime = now;
-                    const vStr = Math.min(1, maxVoice * 4.5);
+                    const vStr = Math.min(1, maxVoice * 2.1);
                     for (const fn of beatListeners) {
                         try { fn({ source: 'voice', strength: vStr }); } catch (_) {}
                     }
                 }
+            } else {
+                prevVoiceEnergy = 0;
             }
 
-            if (layerEl) {
-                layerEl.style.setProperty('--mv-voice-level', smoothVoiceLevel.toFixed(3));
-                layerEl.style.setProperty('--mv-ambient-pulse', smoothAmbientPulse.toFixed(3));
+            // 节流 CSS 变量更新至 ~30fps，避免 60fps 全屏样式重绘拖慢音频线程
+            if (layerEl && (now - lastCssAudioSyncAt >= 32)) {
+                lastCssAudioSyncAt = now;
+                const vRounded = Math.round(smoothVoiceLevel * 50) / 50;
+                const pRounded = Math.round(smoothAmbientPulse * 50) / 50;
+                if (Math.abs(vRounded - lastWrittenVoiceCss) >= 0.02) {
+                    lastWrittenVoiceCss = vRounded;
+                    layerEl.style.setProperty('--mv-voice-level', vRounded.toFixed(2));
+                }
+                if (Math.abs(pRounded - lastWrittenPulseCss) >= 0.02) {
+                    lastWrittenPulseCss = pRounded;
+                    layerEl.style.setProperty('--mv-ambient-pulse', pRounded.toFixed(2));
+                }
             }
 
             if (activeCount > 0 || smoothVoiceLevel > 0.01 || smoothAmbientPulse > 0.01) {
                 audioLoopId = requestAnimationFrame(step);
             } else {
                 audioLoopId = 0;
+                lastWrittenVoiceCss = -1;
+                lastWrittenPulseCss = -1;
                 if (layerEl) {
                     layerEl.style.setProperty('--mv-voice-level', '0');
                     layerEl.style.setProperty('--mv-ambient-pulse', '0');
@@ -1537,21 +1588,25 @@ export const SceneVfx = (function () {
         try {
             const src = ctx.createMediaElementSource(audioEl);
             const analyser = ctx.createAnalyser();
-            analyser.fftSize = 256;
+            analyser.fftSize = 512;
+            analyser.smoothingTimeConstant = 0.55;
             src.connect(analyser);
             analyser.connect(ctx.destination);
             connectedAudios.add(audioEl);
 
             const tracker = {
                 audio: audioEl,
+                srcNode: src,
                 analyser,
-                buf: new Uint8Array(analyser.fftSize),
-                avg: 0.04
+                freqBuf: new Uint8Array(analyser.frequencyBinCount),
+                avg: 0.06,
+                prevEnergy: 0
             };
             const set = role === 'ambient' ? ambientTrackers : voiceTrackers;
             set.add(tracker);
             audioEl.addEventListener('play', ensureAudioLoop, { passive: true });
-            audioEl.addEventListener('ended', () => set.delete(tracker), { once: true });
+            audioEl.addEventListener('ended', () => detachTracker(set, tracker), { once: true });
+            audioEl.addEventListener('error', () => detachTracker(set, tracker), { once: true });
             if (!audioEl.paused) ensureAudioLoop();
         } catch (e) { /* 静默回退 */ }
     }
@@ -2130,6 +2185,7 @@ export const SceneVfx = (function () {
         hasIntimateEffects,
         hasLiveAmbientAudio,
         hasRecentAmbientBeat,
+        resumeAudio,
         onAudioBeat,
         offAudioBeat,
         attachAudio,
