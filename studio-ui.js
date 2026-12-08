@@ -1380,6 +1380,15 @@ export function renderStudioTab() {
 }
 
 // ==================== 浮层容器与拖拽下拉关闭 ====================
+function _syncSwatchStripFades(rootEl) {
+    const strip = (rootEl || document).querySelector('#mv-theme-swatches');
+    if (!strip) return;
+    const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    const left = strip.scrollLeft;
+    strip.classList.toggle('has-left-fade', left > 2);
+    strip.classList.toggle('has-right-fade', maxScroll > 2 && left < maxScroll - 2);
+}
+
 export function switchStudioMainTab(tab) {
     _activeMainTab = tab || 'cast';
     const overlay = document.getElementById(OVERLAY_ID);
@@ -1390,18 +1399,28 @@ export function switchStudioMainTab(tab) {
     overlay.querySelectorAll('.mv-main-pane').forEach(p => {
         p.classList.toggle('active', p.dataset.mainPane === _activeMainTab);
     });
+    const studioBody = overlay.querySelector('.mv-studio-body');
+    if (studioBody) studioBody.classList.toggle('is-settings-mode', _activeMainTab === 'settings');
     if (_activeMainTab === 'cast') renderCastTab();
     else if (_activeMainTab === 'studio') renderStudioTab();
+    else if (_activeMainTab === 'settings') {
+        requestAnimationFrame(() => _syncSwatchStripFades(overlay));
+    }
     syncAllRangeFills(overlay);
 }
 
 const APPEARANCE_KEY = 'mv_studio_appearance_v1';
 const STUDIO_THEMES = [
-    { id: 'obsidian', label: '曜石黑', bg: '#11131a', accent: '#5e8bff' },
-    { id: 'slate', label: '青灰岩', bg: '#191f29', accent: '#6ea8fe' },
-    { id: 'forest', label: '松烟绿', bg: '#131d19', accent: '#52b788' },
-    { id: 'plum', label: '暮霭紫', bg: '#191622', accent: '#9b8afb' },
-    { id: 'sand', label: '暖褐石', bg: '#1d1916', accent: '#c49a6c' },
+    { id: 'obsidian', label: '曜石黑', bg: '#12141c', rgb: '18, 20, 28', accent: '#5e8bff', swatchA: '#3e5388', swatchB: '#6d96ff' },
+    { id: 'slate',    label: '青灰岩', bg: '#18202c', rgb: '24, 32, 44', accent: '#6ea8fe', swatchA: '#4b6f9c', swatchB: '#85bcff' },
+    { id: 'glacier',  label: '冰川青', bg: '#111d22', rgb: '17, 29, 34', accent: '#38bdf8', swatchA: '#237591', swatchB: '#4cd0ff' },
+    { id: 'forest',   label: '松烟绿', bg: '#131d19', rgb: '19, 29, 25', accent: '#52b788', swatchA: '#2e7856', swatchB: '#66d19e' },
+    { id: 'sakura',   label: '樱绯粉', bg: '#20151b', rgb: '32, 21, 27', accent: '#f472b6', swatchA: '#9a436e', swatchB: '#ff89c6' },
+    { id: 'plum',     label: '暮霭紫', bg: '#191624', rgb: '25, 22, 36', accent: '#a78bfa', swatchA: '#6451a3', swatchB: '#b99eff' },
+    { id: 'crimson',  label: '赤绯夜', bg: '#201416', rgb: '32, 20, 22', accent: '#fb7185', swatchA: '#9e3e4f', swatchB: '#ff8799' },
+    { id: 'amber',    label: '琥珀金', bg: '#1e1913', rgb: '30, 25, 19', accent: '#f59e0b', swatchA: '#996b24', swatchB: '#ffb336' },
+    { id: 'sand',     label: '暖褐石', bg: '#1d1916', rgb: '29, 25, 22', accent: '#d4a373', swatchA: '#856649', swatchB: '#e3b587' },
+    { id: 'indigo',   label: '星夜靛', bg: '#131626', rgb: '19, 22, 38', accent: '#818cf8', swatchA: '#434d99', swatchB: '#95a0ff' },
 ];
 
 let _vfxPeekTimer = 0;
@@ -1462,8 +1481,11 @@ function _applyAppearance(overlayEl) {
     if (!overlay) return;
     const cfg = _loadAppearance();
     const themeObj = STUDIO_THEMES.find(t => t.id === cfg.theme) || STUDIO_THEMES[0];
-    overlay.dataset.mvTheme = cfg.theme;
+    overlay.dataset.mvTheme = themeObj.id;
     overlay.dataset.mvGlass = cfg.glass ? 'true' : 'false';
+    overlay.style.setProperty('--mv-sheet-bg', themeObj.bg);
+    overlay.style.setProperty('--mv-sheet-rgb', themeObj.rgb);
+    overlay.style.setProperty('--mv-accent', themeObj.accent);
     overlay.style.setProperty('--mv-glass-blur', `${cfg.blur}px`);
     overlay.style.setProperty('--mv-glass-alpha', (cfg.opacity / 100).toFixed(2));
     const sat = (1.1 + (cfg.refract / 32) * 0.7).toFixed(2);
@@ -1538,17 +1560,18 @@ export function mountStudioModal(ctx, settingsHostHtml) {
     const appCfg = _loadAppearance();
     const activeThemeObj = STUDIO_THEMES.find(t => t.id === appCfg.theme) || STUDIO_THEMES[0];
     const themeSwatchesHtml = STUDIO_THEMES.map(t => `
-        <button type="button" class="mv-swatch-dot${appCfg.theme === t.id ? ' active' : ''}" data-theme-id="${t.id}" title="${t.label}" style="background:${t.bg};--sw-accent:${t.accent};"></button>
+        <button type="button" class="mv-swatch-dot${appCfg.theme === t.id ? ' active' : ''}" data-theme-id="${t.id}" title="${t.label}" aria-label="${t.label}" style="background:linear-gradient(135deg, ${t.swatchA} 0%, ${t.swatchB} 100%);--sw-accent:${t.accent};"></button>
     `).join('');
 
     const appearanceCardHtml = `
-        <div class="mv-appearance-bar" id="mv-studio-appearance-bar">
+        <div class="breezetts2-setting-module mv-appearance-module" id="mv-studio-appearance-bar">
+            <div class="breezetts2-module-header">${mvIcon('palette')} 面板外观</div>
             <div class="mv-appearance-row">
                 <div class="mv-appearance-title">
-                    <span>面板主题</span>
+                    <span>主题配色</span>
                     <span class="mv-theme-active-name" id="mv-theme-active-name">${activeThemeObj.label}</span>
                 </div>
-                <div class="mv-theme-swatches">${themeSwatchesHtml}</div>
+                <div class="mv-theme-swatches has-right-fade" id="mv-theme-swatches">${themeSwatchesHtml}</div>
             </div>
             <div class="mv-appearance-row">
                 <div class="mv-appearance-title">
@@ -1611,7 +1634,7 @@ export function mountStudioModal(ctx, settingsHostHtml) {
             <div class="mv-studio-body">
                 <div class="mv-main-pane active" data-main-pane="cast" id="mv-studio-tab-cast"></div>
                 <div class="mv-main-pane" data-main-pane="studio" id="mv-studio-tab-studio"></div>
-                <div class="mv-main-pane" data-main-pane="settings" id="breezetts2-settings-host">${appearanceCardHtml}${settingsHostHtml}</div>
+                <div class="mv-main-pane" data-main-pane="settings" id="breezetts2-settings-host">${settingsHostHtml}</div>
             </div>
             <nav class="mv-studio-nav mv-nav-mobile" aria-label="底部导航">
                 <button type="button" class="mv-nav-btn active" data-main-tab="cast"><span>声线</span></button>
@@ -1620,14 +1643,38 @@ export function mountStudioModal(ctx, settingsHostHtml) {
             </nav>
         </div>
     `;
+    const appearanceSlot = overlay.querySelector('#mv-appearance-slot');
+    if (appearanceSlot) {
+        appearanceSlot.innerHTML = appearanceCardHtml;
+    } else {
+        const firstPane = overlay.querySelector('#breezetts2-settings-host [data-tab-pane="appearance"]');
+        if (firstPane) firstPane.insertAdjacentHTML('afterbegin', appearanceCardHtml);
+    }
     document.body.appendChild(overlay);
     _ensureRangeDelegation();
     _applyAppearance(overlay);
     syncAllRangeFills(overlay);
     setTimeout(() => syncAllRangeFills(overlay), 0);
 
-    // 面板主题、玻璃、高斯模糊、通透度、折射饱和度交互
+    // 面板主题（4.5 个横向渐隐滚动）、玻璃、高斯模糊、通透度、折射饱和度交互
     const activeNameEl = overlay.querySelector('#mv-theme-active-name');
+    const swatchStrip = overlay.querySelector('#mv-theme-swatches');
+    if (swatchStrip) {
+        swatchStrip.addEventListener('scroll', () => _syncSwatchStripFades(overlay), { passive: true });
+        swatchStrip.addEventListener('wheel', (e) => {
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                e.preventDefault();
+                swatchStrip.scrollLeft += e.deltaY;
+            }
+        }, { passive: false });
+        setTimeout(() => {
+            const activeDot = swatchStrip.querySelector('.mv-swatch-dot.active');
+            if (activeDot && swatchStrip.clientWidth > 0 && activeDot.offsetLeft + activeDot.offsetWidth > swatchStrip.clientWidth) {
+                activeDot.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'auto' });
+            }
+            _syncSwatchStripFades(overlay);
+        }, 0);
+    }
     overlay.querySelectorAll('.mv-swatch-dot').forEach(btn => {
         btn.addEventListener('click', () => {
             const cfg = _loadAppearance();
@@ -1637,6 +1684,7 @@ export function mountStudioModal(ctx, settingsHostHtml) {
             overlay.querySelectorAll('.mv-swatch-dot').forEach(b => b.classList.toggle('active', b === btn));
             const tObj = STUDIO_THEMES.find(t => t.id === cfg.theme);
             if (activeNameEl && tObj) activeNameEl.textContent = tObj.label;
+            btn.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
         });
     });
     const glassChk = overlay.querySelector('#mv-glass-toggle');

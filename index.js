@@ -32,6 +32,25 @@ import {
          normalizeTagHidingSettings } from './chat-filter.js';
 import { SceneVfx } from './scene-vfx.js';
 import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
+function _schedulePluginReload(message) {
+    try {
+        if (window.toastr && typeof window.toastr.info === 'function') {
+            window.toastr.info(message, '么有：月声 TTS', { timeOut: 1500 });
+        }
+    } catch (_) {}
+    setTimeout(() => {
+        try { window.location.reload(); } catch (_) {}
+    }, 650);
+}
+
+export function onInstall() {
+    _schedulePluginReload('月声插件已安装，正在自动刷新页面以启用...');
+}
+
+export function onUpdate() {
+    _schedulePluginReload('月声插件已更新，正在自动刷新页面以应用新版本...');
+}
+
 (function () {
     // 设置存储键：写进 SillyTavern 的 extension_settings，一旦改动用户配置就会丢，绝不可改
     const extensionName = "st-breezetts2";
@@ -4532,26 +4551,71 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         document.getElementById('mv-drawer-open-studio')?.addEventListener('click', () => openStudioModal('cast'));
 
         const html = `
-                        <!-- 顶部精简预设条 -->
-                        <div class="breezetts2-preset-bar breezetts2-preset-compact">
-                            <select id="breezetts2-preset-select" class="text_pole" title="切换配置预设"></select>
-                            <input type="text" id="breezetts2-preset-name" class="text_pole" placeholder="重命名或新预设名...">
-                            <div id="breezetts2-preset-save" class="menu_button" title="保存/新建预设">${mvIcon('save')}</div>
-                            <div id="breezetts2-preset-delete" class="menu_button" title="删除预设">${mvIcon('trash')}</div>
+                        <!-- 置顶 6 分段标签导航 -->
+                        <div class="mv-settings-tabs-dock">
+                            <div class="breezetts2-tabs" id="breezetts2-settings-tabs" role="tablist">
+                                <button type="button" class="breezetts2-tab-btn active" data-tab="appearance">外观</button>
+                                <button type="button" class="breezetts2-tab-btn" data-tab="play">播放</button>
+                                <button type="button" class="breezetts2-tab-btn" data-tab="kaomoji">颜文字</button>
+                                <button type="button" class="breezetts2-tab-btn" data-tab="ambient">音效</button>
+                                <button type="button" class="breezetts2-tab-btn" data-tab="vfx">视效</button>
+                                <button type="button" class="breezetts2-tab-btn" data-tab="advanced">连接</button>
+                            </div>
                         </div>
 
-                        <!-- 6 分段标签导航 -->
-                        <div class="breezetts2-tabs" id="breezetts2-settings-tabs" role="tablist">
-                            <button type="button" class="breezetts2-tab-btn active" data-tab="play">播放</button>
-                            <button type="button" class="breezetts2-tab-btn" data-tab="appearance">外观</button>
-                            <button type="button" class="breezetts2-tab-btn" data-tab="kaomoji">颜文字</button>
-                            <button type="button" class="breezetts2-tab-btn" data-tab="ambient">音效</button>
-                            <button type="button" class="breezetts2-tab-btn" data-tab="vfx">视效</button>
-                            <button type="button" class="breezetts2-tab-btn" data-tab="advanced">连接</button>
+                        <div class="mv-settings-scroll" id="mv-settings-scroll">
+                        <!-- Tab 1: 外观（默认首屏） -->
+                        <div class="breezetts2-tab-pane active" data-tab-pane="appearance">
+                            <div id="mv-appearance-slot"></div>
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header breezetts2-vfx-header-bar">
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('palette')} 台词点击与样式 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">把聊天里的台词变成可点击播放的高亮样式，并支持角色名牌与专属配色。</span></span></span>
+                                    <div class="breezetts2-vfx-header-actions">
+                                        <input type="checkbox" id="breezetts2-enable-inline"${settings.enableInline !== false ? ' checked' : ''} title="启用/关闭行内增强渲染">
+                                    </div>
+                                </div>
+                                <div class="breezetts2-setting-row checkbox-row" id="breezetts2-inline-theme-row" style="${settings.enableInline === false ? 'display: none;' : ''} gap:8px;">
+                                    <label for="breezetts2-inline-theme" style="flex-shrink:0;">外观主题</label>
+                                    <select id="breezetts2-inline-theme" class="text_pole" style="flex:1; max-width:190px; margin:0;"><option value="bubble"${(settings.inlineTheme || 'bubble') === 'bubble' ? ' selected' : ''}>声纹气泡（推荐）</option><option value="scrapbook"${settings.inlineTheme === 'scrapbook' ? ' selected' : ''}>轻小说手账便签</option><option value="vn"${settings.inlineTheme === 'vn' ? ' selected' : ''}>Galgame 剧本框</option><option value="whisper"${settings.inlineTheme === 'whisper' ? ' selected' : ''}>极简声纹批注</option><option value="tape"${settings.inlineTheme === 'tape' ? ' selected' : ''}>语音磁带波形条</option><option value="original"${settings.inlineTheme === 'original' ? ' selected' : ''}>原版简约</option></select>
+                                </div>
+                                <div class="breezetts2-vfx-switch-grid">
+                                    <div class="breezetts2-vfx-switch-cell" id="breezetts2-inline-scroll-row" style="${settings.enableInline === false ? 'display: none;' : ''}">
+                                        <label for="breezetts2-inline-scroll">台词单行滚动 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">开启后每句台词只显示一行，末尾渐隐；点击播放后按语音时长向左滚动，播完回到初始位置。</span></span></label>
+                                        <input type="checkbox" id="breezetts2-inline-scroll"${settings.inlineSingleLineScroll === true ? ' checked' : ''}>
+                                    </div>
+                                    <div class="breezetts2-vfx-switch-cell" id="breezetts2-inline-text-color-row" style="${settings.enableInline === false ? 'display: none;' : ''}">
+                                        <label for="breezetts2-inline-text-color-override">文字颜色覆盖 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">开启后将台词正文原本受酒馆主题控制的文字颜色，改为跟随各角色的专属配色。</span></span></label>
+                                        <input type="checkbox" id="breezetts2-inline-text-color-override"${settings.inlineTextColorOverride === true ? ' checked' : ''}>
+                                    </div>
+                                </div>
+                                <div class="breezetts2-inline-slider-row" id="breezetts2-inline-text-darken-row" style="${(settings.enableInline === false || settings.inlineTextColorOverride !== true) ? 'display: none;' : ''} margin-bottom:0;">
+                                    <label for="breezetts2-inline-text-darken">颜色加深</label>
+                                    <input type="range" id="breezetts2-inline-text-darken" min="0" max="70" step="5" value="${settings.inlineTextColorDarken ?? 35}">
+                                    <span class="breezetts2-slider-val" id="breezetts2-inline-text-darken-val">${settings.inlineTextColorDarken ?? 35}%</span>
+                                </div>
+                            </div>
+
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header breezetts2-vfx-header-bar">
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('tag')} 隐藏方括号标签 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">把<b>行首</b>那串 <code>[角色|性别][情感][场景]</code> 从气泡里藏掉，只留台词。<br><b>只改显示</b>：聊天记录与发给模型的提示词都不变，配音也不受影响。</span></span></span>
+                                    <div class="breezetts2-vfx-header-actions">
+                                        <input type="checkbox" id="breezetts2-hide-tags" ${settings.chatTagHiding?.enabled ? 'checked' : ''} title="启用/关闭隐藏方括号标签">
+                                    </div>
+                                </div>
+                                <details class="breezetts2-vfx-clean-collapse" id="breezetts2-hide-tags-row" style="${settings.chatTagHiding?.enabled ? '' : 'display: none;'} margin-top:0;">
+                                    <summary>高级过滤规则与方案</summary>
+                                    <div class="breezetts2-collapse-body">
+                                        <div class="breezetts2-setting-row checkbox-row" style="gap:8px;"><label style="flex-shrink:0;">过滤方案</label><select id="breezetts2-hide-tags-scheme" style="flex:1; margin:0;">${schemeOptions(settings.chatTagHiding)}</select></div>
+                                        <div class="breezetts2-setting-row checkbox-row" id="breezetts2-hide-tags-pattern-row" style="gap:8px;"><label style="flex-shrink:0;">方案内容</label><input type="text" id="breezetts2-hide-tags-pattern" class="text_pole" value="${formatSchemeInput(pickTagHidingConfig(settings))}" placeholder="/模式/标志" style="flex:1; margin:0;"></div>
+                                        <div class="breezetts2-setting-row" id="breezetts2-hide-tags-save-row" style="display:flex; align-items:center;"><input type="text" id="breezetts2-hide-tags-scheme-name" class="text_pole" placeholder="方案名（存进上面的下拉）" style="flex: 1; min-width: 0; margin:0;"><button id="breezetts2-hide-tags-save" class="menu_button" style="flex: 0 0 auto; margin:0 0 0 6px;">存为方案</button><button id="breezetts2-hide-tags-delete" class="menu_button" style="flex: 0 0 auto; margin:0 0 0 4px;">删除</button></div>
+                                        <div class="breezetts2-setting-row" id="breezetts2-hide-tags-status" style="font-size:0.83em; margin-bottom:0;"></div>
+                                    </div>
+                                </details>
+                            </div>
                         </div>
 
-                        <!-- Tab 1: 播放与声音 -->
-                        <div class="breezetts2-tab-pane active" data-tab-pane="play">
+                        <!-- Tab 2: 播放与声音 -->
+                        <div class="breezetts2-tab-pane" data-tab-pane="play">
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header">${mvIcon('speaker')} 基础语音</div>
                                 <div class="breezetts2-vfx-field-grid">
@@ -4621,55 +4685,6 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                                                 <input type="number" id="breezetts2-speaker-change-gap" class="text_pole" value="${settings.speakerChangeGap ?? 0.35}" min="0" max="10" step="0.05">
                                             </div>
                                         </div>
-                                    </div>
-                                </details>
-                            </div>
-                        </div>
-
-                        <!-- Tab 2: 正文外观 -->
-                        <div class="breezetts2-tab-pane" data-tab-pane="appearance">
-                            <div class="breezetts2-setting-module">
-                                <div class="breezetts2-module-header breezetts2-vfx-header-bar">
-                                    <span class="breezetts2-vfx-header-title">${mvIcon('palette')} 台词点击与样式 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">把聊天里的台词变成可点击播放的高亮样式，并支持角色名牌与专属配色。</span></span></span>
-                                    <div class="breezetts2-vfx-header-actions">
-                                        <input type="checkbox" id="breezetts2-enable-inline"${settings.enableInline !== false ? ' checked' : ''} title="启用/关闭行内增强渲染">
-                                    </div>
-                                </div>
-                                <div class="breezetts2-setting-row checkbox-row" id="breezetts2-inline-theme-row" style="${settings.enableInline === false ? 'display: none;' : ''} gap:8px;">
-                                    <label for="breezetts2-inline-theme" style="flex-shrink:0;">外观主题</label>
-                                    <select id="breezetts2-inline-theme" class="text_pole" style="flex:1; max-width:190px; margin:0;"><option value="bubble"${(settings.inlineTheme || 'bubble') === 'bubble' ? ' selected' : ''}>声纹气泡（推荐）</option><option value="scrapbook"${settings.inlineTheme === 'scrapbook' ? ' selected' : ''}>轻小说手账便签</option><option value="vn"${settings.inlineTheme === 'vn' ? ' selected' : ''}>Galgame 剧本框</option><option value="whisper"${settings.inlineTheme === 'whisper' ? ' selected' : ''}>极简声纹批注</option><option value="tape"${settings.inlineTheme === 'tape' ? ' selected' : ''}>语音磁带波形条</option><option value="original"${settings.inlineTheme === 'original' ? ' selected' : ''}>原版简约</option></select>
-                                </div>
-                                <div class="breezetts2-vfx-switch-grid">
-                                    <div class="breezetts2-vfx-switch-cell" id="breezetts2-inline-scroll-row" style="${settings.enableInline === false ? 'display: none;' : ''}">
-                                        <label for="breezetts2-inline-scroll">台词单行滚动 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">开启后每句台词只显示一行，末尾渐隐；点击播放后按语音时长向左滚动，播完回到初始位置。</span></span></label>
-                                        <input type="checkbox" id="breezetts2-inline-scroll"${settings.inlineSingleLineScroll === true ? ' checked' : ''}>
-                                    </div>
-                                    <div class="breezetts2-vfx-switch-cell" id="breezetts2-inline-text-color-row" style="${settings.enableInline === false ? 'display: none;' : ''}">
-                                        <label for="breezetts2-inline-text-color-override">文字颜色覆盖 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">开启后将台词正文原本受酒馆主题控制的文字颜色，改为跟随各角色的专属配色。</span></span></label>
-                                        <input type="checkbox" id="breezetts2-inline-text-color-override"${settings.inlineTextColorOverride === true ? ' checked' : ''}>
-                                    </div>
-                                </div>
-                                <div class="breezetts2-inline-slider-row" id="breezetts2-inline-text-darken-row" style="${(settings.enableInline === false || settings.inlineTextColorOverride !== true) ? 'display: none;' : ''} margin-bottom:0;">
-                                    <label for="breezetts2-inline-text-darken">颜色加深</label>
-                                    <input type="range" id="breezetts2-inline-text-darken" min="0" max="70" step="5" value="${settings.inlineTextColorDarken ?? 35}">
-                                    <span class="breezetts2-slider-val" id="breezetts2-inline-text-darken-val">${settings.inlineTextColorDarken ?? 35}%</span>
-                                </div>
-                            </div>
-
-                            <div class="breezetts2-setting-module">
-                                <div class="breezetts2-module-header breezetts2-vfx-header-bar">
-                                    <span class="breezetts2-vfx-header-title">${mvIcon('tag')} 隐藏方括号标签 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">把<b>行首</b>那串 <code>[角色|性别][情感][场景]</code> 从气泡里藏掉，只留台词。<br><b>只改显示</b>：聊天记录与发给模型的提示词都不变，配音也不受影响。</span></span></span>
-                                    <div class="breezetts2-vfx-header-actions">
-                                        <input type="checkbox" id="breezetts2-hide-tags" ${settings.chatTagHiding?.enabled ? 'checked' : ''} title="启用/关闭隐藏方括号标签">
-                                    </div>
-                                </div>
-                                <details class="breezetts2-vfx-clean-collapse" id="breezetts2-hide-tags-row" style="${settings.chatTagHiding?.enabled ? '' : 'display: none;'} margin-top:0;">
-                                    <summary>高级过滤规则与方案</summary>
-                                    <div class="breezetts2-collapse-body">
-                                        <div class="breezetts2-setting-row checkbox-row" style="gap:8px;"><label style="flex-shrink:0;">过滤方案</label><select id="breezetts2-hide-tags-scheme" style="flex:1; margin:0;">${schemeOptions(settings.chatTagHiding)}</select></div>
-                                        <div class="breezetts2-setting-row checkbox-row" id="breezetts2-hide-tags-pattern-row" style="gap:8px;"><label style="flex-shrink:0;">方案内容</label><input type="text" id="breezetts2-hide-tags-pattern" class="text_pole" value="${formatSchemeInput(pickTagHidingConfig(settings))}" placeholder="/模式/标志" style="flex:1; margin:0;"></div>
-                                        <div class="breezetts2-setting-row" id="breezetts2-hide-tags-save-row" style="display:flex; align-items:center;"><input type="text" id="breezetts2-hide-tags-scheme-name" class="text_pole" placeholder="方案名（存进上面的下拉）" style="flex: 1; min-width: 0; margin:0;"><button id="breezetts2-hide-tags-save" class="menu_button" style="flex: 0 0 auto; margin:0 0 0 6px;">存为方案</button><button id="breezetts2-hide-tags-delete" class="menu_button" style="flex: 0 0 auto; margin:0 0 0 4px;">删除</button></div>
-                                        <div class="breezetts2-setting-row" id="breezetts2-hide-tags-status" style="font-size:0.83em; margin-bottom:0;"></div>
                                     </div>
                                 </details>
                             </div>
@@ -4975,6 +4990,16 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                                 <div class="breezetts2-path-container"><input type="text" id="breezetts2-local-path" class="breezetts2-path-display" value="${pathDisplay}" readonly title="${pathDisplay}"><button class="menu_button" id="breezetts2-choose-folder" title="选择本地文件夹" style="${supportsDirPicker ? '' : 'display:none;'}">${mvIcon('folder')} 选择</button><button class="menu_button breezetts2-auth-btn" id="breezetts2-auth-btn" title="需授权读写权限" style="display:none;">${mvIcon('refresh')} 授权</button></div>
                                 <div class="breezetts2-audio-pool"><div>已缓存音频: <span id="breezetts2-cache-count">0</span> 条</div><div class="breezetts2-audio-pool-actions"><button class="menu_button" id="breezetts2-scan-import" title="${supportsDirPicker ? '扫描本地目录' : '选择音频或备份文件导入'}">${mvIcon('download')} ${supportsDirPicker ? '扫描导入' : '文件导入'}</button><button class="menu_button" id="breezetts2-export-cache" title="${supportsDirPicker ? '导出到文件夹' : '打包为单文件备份下载'}">${mvIcon('box')} 导出备份</button><button class="menu_button" id="breezetts2-clear-cache" title="清空缓存">${mvIcon('trash')} 清空</button></div></div>
                             </div>
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header">${mvIcon('save')} 配置预设</div>
+                                <div class="breezetts2-preset-bar breezetts2-preset-compact" style="margin-bottom:0;">
+                                    <select id="breezetts2-preset-select" class="text_pole" title="切换配置预设"></select>
+                                    <input type="text" id="breezetts2-preset-name" class="text_pole" placeholder="重命名或新预设名...">
+                                    <div id="breezetts2-preset-save" class="menu_button" title="保存/新建预设">${mvIcon('save')}</div>
+                                    <div id="breezetts2-preset-delete" class="menu_button" title="删除预设">${mvIcon('trash')}</div>
+                                </div>
+                            </div>
+                        </div>
                         </div>
         `;
         const panel = mountStudioModal({
@@ -5009,12 +5034,13 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         }, html);
         if (!panel) return;
 
-        // 4 分段标签页切换
+        const settingsScrollEl = panel.querySelector('#mv-settings-scroll');
         panel.querySelectorAll('.breezetts2-tab-btn').forEach(tabBtn => {
             tabBtn.onclick = () => {
                 const target = tabBtn.dataset.tab;
                 panel.querySelectorAll('.breezetts2-tab-btn').forEach(b => b.classList.toggle('active', b === tabBtn));
                 panel.querySelectorAll('.breezetts2-tab-pane').forEach(p => p.classList.toggle('active', p.dataset.tabPane === target));
+                if (settingsScrollEl) settingsScrollEl.scrollTop = 0;
                 syncAllRangeFills(panel);
             };
         });

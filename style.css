@@ -3694,30 +3694,6 @@ body[data-breezetts2-inline-theme="original"] .breezetts2-inline-regen:hover {
     transition: background 0.2s ease;
 }
 
-.mv-studio-overlay[data-mv-theme="slate"] {
-    --mv-sheet-bg: #191f29;
-    --mv-sheet-rgb: 25, 31, 41;
-    --mv-accent: #6ea8fe;
-}
-
-.mv-studio-overlay[data-mv-theme="forest"] {
-    --mv-sheet-bg: #131d19;
-    --mv-sheet-rgb: 19, 29, 25;
-    --mv-accent: #52b788;
-}
-
-.mv-studio-overlay[data-mv-theme="plum"] {
-    --mv-sheet-bg: #191622;
-    --mv-sheet-rgb: 25, 22, 34;
-    --mv-accent: #9b8afb;
-}
-
-.mv-studio-overlay[data-mv-theme="sand"] {
-    --mv-sheet-bg: #1d1916;
-    --mv-sheet-rgb: 29, 25, 22;
-    --mv-accent: #c49a6c;
-}
-
 .mv-studio-overlay.is-open {
     display: flex;
     animation: mv-studio-fade-in 0.2s ease-out;
@@ -3872,12 +3848,46 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     -webkit-overflow-scrolling: touch;
 }
 
+.mv-studio-body.is-settings-mode {
+    padding: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
 .mv-main-pane {
     display: none;
 }
 
 .mv-main-pane.active {
     display: block;
+}
+
+#breezetts2-settings-host.active {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.mv-settings-tabs-dock {
+    flex: 0 0 auto;
+    padding: 14px 20px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    position: relative;
+    z-index: 4;
+}
+
+.mv-settings-tabs-dock .breezetts2-tabs {
+    margin-bottom: 0;
+}
+
+.mv-settings-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px 20px 20px;
+    -webkit-overflow-scrolling: touch;
 }
 
 /* 去原生化 Studio 控件 */
@@ -5294,6 +5304,18 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
         padding: 14px;
     }
 
+    .mv-studio-body.is-settings-mode {
+        padding: 0;
+    }
+
+    .mv-settings-tabs-dock {
+        padding: 10px 14px 8px;
+    }
+
+    .mv-settings-scroll {
+        padding: 12px 14px 16px;
+    }
+
     .mv-wiz-step3-grid {
         grid-template-columns: 1fr;
     }
@@ -5316,14 +5338,10 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     border-color: transparent !important;
 }
 
-.mv-appearance-bar {
+.mv-appearance-module {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 14px 16px;
-    margin-bottom: 14px;
-    border-radius: 14px;
-    background: rgba(255, 255, 255, 0.03);
+    gap: 10px;
 }
 
 .mv-appearance-row {
@@ -5339,6 +5357,7 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     gap: 8px;
     font-size: 0.88em;
     font-weight: 600;
+    flex-shrink: 0;
 }
 
 .mv-theme-active-name {
@@ -5354,29 +5373,66 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
 }
 
 .mv-theme-swatches {
+    --mv-fade-l: 0px;
+    --mv-fade-r: 26px;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
+    width: 164px;
+    max-width: 100%;
+    padding: 4px 2px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    -webkit-mask-image: linear-gradient(
+        to right,
+        transparent 0px,
+        #000 var(--mv-fade-l),
+        #000 calc(100% - var(--mv-fade-r)),
+        transparent 100%
+    );
+    mask-image: linear-gradient(
+        to right,
+        transparent 0px,
+        #000 var(--mv-fade-l),
+        #000 calc(100% - var(--mv-fade-r)),
+        transparent 100%
+    );
+}
+
+.mv-theme-swatches::-webkit-scrollbar {
+    display: none;
+}
+
+.mv-theme-swatches.has-left-fade {
+    --mv-fade-l: 24px;
+}
+
+.mv-theme-swatches:not(.has-right-fade) {
+    --mv-fade-r: 0px;
 }
 
 .mv-swatch-dot {
-    width: 22px;
-    height: 22px;
+    flex: 0 0 26px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
-    border: 2px solid rgba(255, 255, 255, 0.18);
+    border: 2px solid rgba(255, 255, 255, 0.24);
+    box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.28);
     padding: 0;
     cursor: pointer;
-    transition: transform 0.14s ease, border-color 0.14s ease;
+    transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .mv-swatch-dot:hover {
-    transform: scale(1.1);
+    transform: scale(1.08);
 }
 
 .mv-swatch-dot.active {
-    border-color: var(--sw-accent, #5e8bff);
-    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25);
-    transform: scale(1.1);
+    border-color: #ffffff;
+    box-shadow: 0 0 0 2px var(--sw-accent, #5e8bff), inset 0 1px 2px rgba(255, 255, 255, 0.34);
+    transform: scale(1.08);
 }
 
 .mv-switch-pill {
