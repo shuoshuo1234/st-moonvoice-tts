@@ -193,8 +193,51 @@ class Voice:
         return self.wav_path.with_suffix(".txt")
 
     @property
+    def avatar_path(self) -> Path | None:
+        stem = self.wav_path.stem
+        for ext in (".avatar.webp", ".avatar.png", ".avatar.jpg", ".avatar.jpeg"):
+            cand = self.wav_path.with_name(f"{stem}{ext}")
+            if cand.is_file():
+                return cand
+        return None
+
+    @property
+    def has_avatar(self) -> bool:
+        return self.avatar_path is not None
+
+    @property
     def ready(self) -> bool:
         return bool(self.ref_text.strip())
+
+
+MAX_AVATAR_BYTES = 5 * 1024 * 1024
+
+
+def _avatar_ext_for(filename: str = "", content_type: str = "") -> str:
+    ct = (content_type or "").lower()
+    fn = (filename or "").lower()
+    if "png" in ct or fn.endswith(".png"):
+        return ".avatar.png"
+    if "jpeg" in ct or "jpg" in ct or fn.endswith((".jpg", ".jpeg")):
+        return ".avatar.jpg"
+    return ".avatar.webp"
+
+
+def _remove_voice_avatars(wav_path: Path) -> None:
+    stem = wav_path.stem
+    for ext in (".avatar.webp", ".avatar.png", ".avatar.jpg", ".avatar.jpeg"):
+        wav_path.with_name(f"{stem}{ext}").unlink(missing_ok=True)
+
+
+def _save_voice_avatar(wav_path: Path, data: bytes, filename: str = "", content_type: str = "") -> Path:
+    if not data:
+        raise HTTPException(status_code=400, detail="头像文件为空")
+    if len(data) > MAX_AVATAR_BYTES:
+        raise HTTPException(status_code=400, detail="头像文件过大（上限 5 MB）")
+    _remove_voice_avatars(wav_path)
+    out = wav_path.with_name(f"{wav_path.stem}{_avatar_ext_for(filename, content_type)}")
+    out.write_bytes(data)
+    return out
 
 
 def ensure_tag_folders() -> None:
@@ -637,6 +680,8 @@ def get_voices() -> dict:
             "tag": v.tag,                     # NPC 标签（来自文件夹名）
             "folder": str(Path(v.id).parent) if "/" in v.id else "",
             "ready": v.ready,
+            "has_avatar": v.has_avatar,
+            "avatar_url": f"/voices/{quote(v.id, safe='/')}/avatar" if v.has_avatar else "",
         })
     return {"voices": out, "count": len(out), "directory": str(VOICES_DIR)}
 
@@ -645,7 +690,8 @@ def get_voices() -> dict:
 async def upload(file: UploadFile = File(...),
                  tag: str = Form(""),
                  name: str = Form(""),
-                 ref_text: str = Form("")) -> dict:
+                 ref_text: str = Form(""),
+                 avatar: UploadFile | None = File(None)) -> dict:
     """上传参考音频。可选：归入某个标签文件夹、重命名、同时写入逐字稿。"""
     tag = (tag or "").strip()
     if tag and tag not in VOICE_TAGS:
@@ -688,6 +734,10 @@ async def upload(file: UploadFile = File(...),
     # 同步而不是直接写 .txt：同名重新上传且**不填**逐字稿时，这一步会清掉可能残留的
     # 旧 .txt。否则 delete 遗留的孤儿 txt 会被新音色静默继承，克隆时用错逐字稿。
     _sync_transcript(voice)
+    if avatar is not None:
+        av_bytes = await avatar.read()
+        if av_bytes:
+            _save_voice_avatar(target, av_bytes, avatar.filename or "", avatar.content_type or "")
     text = voice.ref_text
 
     return {
@@ -698,6 +748,8 @@ async def upload(file: UploadFile = File(...),
         "sample_rate": rate,
         "warning": loudness_warning(dbfs),
         "has_transcript": bool(text),
+        "has_avatar": voice.has_avatar,
+        "avatar_url": f"/voices/{quote(voice.id, safe='/')}/avatar" if voice.has_avatar else "",
         "note": "" if text else "尚未填写逐字稿，无法用于克隆。",
     }
 
@@ -760,8 +812,8 @@ def move_voice(voice_id: str, payload: dict) -> dict:
     if new_wav.exists():
         raise HTTPException(status_code=409, detail=f"目标位置已有同名文件: {new_wav.name}")
 
-    for src in (voice.wav_path, voice.txt_path, voice.json_path):
-        if src.is_file():
+    for src in (voice.wav_path, voice.txt_path, voice.json_path, voice.avatar_path):
+        if src is not None and src.is_file():
             shutil.move(str(src), str(dst_dir / src.name))
     new_id = (f"{tag}/" if tag else "") + voice.wav_path.name
     return {"ok": True, "id": new_id, "tag": tag, "moved": True}
@@ -771,6 +823,32 @@ def move_voice(voice_id: str, payload: dict) -> dict:
 def voice_audio(voice_id: str) -> FileResponse:
     voice = find_voice(voice_id)
     return FileResponse(voice.wav_path, media_type="audio/wav")
+
+
+@app.get("/voices/{voice_id:path}/avatar")
+def voice_avatar(voice_id: str) -> FileResponse:
+    voice = find_voice(voice_id)
+    av = voice.avatar_path
+    if av is None:
+        raise HTTPException(status_code=404, detail="该音色暂无头像")
+    ext = av.suffix.lower()
+    media_type = "image/png" if ext == ".png" else ("image/jpeg" if ext in (".jpg", ".jpeg") else "image/webp")
+    return FileResponse(av, media_type=media_type, headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/voices/{voice_id:path}/avatar")
+async def upload_voice_avatar(voice_id: str, file: UploadFile = File(...)) -> dict:
+    voice = find_voice(voice_id)
+    data = await file.read()
+    _save_voice_avatar(voice.wav_path, data, file.filename or "", file.content_type or "")
+    return {"ok": True, "id": voice.id, "avatar_url": f"/voices/{quote(voice.id, safe='/')}/avatar"}
+
+
+@app.delete("/voices/{voice_id:path}/avatar")
+def delete_voice_avatar(voice_id: str) -> dict:
+    voice = find_voice(voice_id)
+    _remove_voice_avatars(voice.wav_path)
+    return {"ok": True, "id": voice.id}
 
 
 @app.put("/voices/{voice_id:path}")
@@ -799,6 +877,7 @@ def delete_voice(voice_id: str) -> dict:
     # 逐字稿也要删。留着的话，之后同名重新上传（且不填逐字稿）会**静默继承**这份旧稿，
     # 克隆出来的声音和文本对不上，且看不出原因。
     voice.txt_path.unlink(missing_ok=True)
+    _remove_voice_avatars(voice.wav_path)
     return {"ok": True, "deleted": voice.id}
 
 

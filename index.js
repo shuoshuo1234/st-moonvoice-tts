@@ -9,6 +9,7 @@
 import { TRACK_RULES, createMixState, planScene, isEventName,
          catalogFromTracks, catalogFromLegacy, emptyCatalog } from './scene-mixer.js';
 import { mvIcon } from './icons.js';
+import { mountStudioModal, injectMagicWandMenu, openStudioModal, triggerVfxPreviewPeek, syncAllRangeFills, syncRangeFill } from './studio-ui.js';
 import {
          DEFAULT_PATTERN,
          DEFAULT_FLAGS,
@@ -393,7 +394,11 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         saveSettings();
         syncChatTagHiding();   // 这个设置是随预设走的，换预设要跟着换规则
         const settingsEl = document.getElementById('breezetts2-settings');
+        const wasStudioOpen = document.getElementById('mv-studio-overlay')?.classList.contains('is-open');
+        const overlayEl = document.getElementById('mv-studio-overlay');
+        if (overlayEl) overlayEl.remove();
         if (settingsEl) { settingsEl.remove(); injectSettingsPanel(); }
+        if (wasStudioOpen) openStudioModal('settings');
         const modalEl = document.getElementById('breezetts2-modal');
         if (modalEl) { modalEl.remove(); showConfigPopup(); }
     }
@@ -2227,6 +2232,49 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         }
     }
 
+    function getCharacterFirstAppearanceMap() {
+        const result = {};
+        const ctx = getContext();
+        const chatArray = ctx?.chat || [];
+        const charNames = (getMergedCharacterList() || []).map(e => e.name).filter(Boolean);
+        if (!charNames.length) return result;
+        const remaining = new Set(charNames);
+
+        for (const msg of chatArray) {
+            if (!msg || !msg.mes || msg.is_system || remaining.size === 0) continue;
+            const cleaned = String(msg.mes)
+                .replace(/<(horae|memory|summary|status|details)>[\s\S]*?<\/\1>/gi, '')
+                .replace(/\[[^\]]*\]/g, '');
+            const lines = String(msg.mes).split(/\r?\n/);
+            for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line || /^<(horae|memory|summary|status|details)>/i.test(line)) continue;
+                const parsed = parseVNLine(line);
+                if (parsed?.character && remaining.has(parsed.character)) {
+                    const snippet = (parsed.dialogue || parsed.text || line).replace(/\s+/g, ' ').trim();
+                    if (snippet) {
+                        result[parsed.character] = snippet.slice(0, 120);
+                        remaining.delete(parsed.character);
+                        continue;
+                    }
+                }
+            }
+            if (remaining.size > 0) {
+                for (const name of [...remaining]) {
+                    if (cleaned.includes(name)) {
+                        const hitLine = cleaned.split(/\r?\n/).find(l => l.includes(name)) || '';
+                        const snippet = hitLine.replace(/\s+/g, ' ').trim();
+                        if (snippet) {
+                            result[name] = snippet.slice(0, 120);
+                            remaining.delete(name);
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
     // ==================== 配音配置面板 ====================
     function showConfigPopup() {
         const cardId = getCardId();
@@ -3244,7 +3292,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         return result;
     }
 
-    let activeMarqueeRaf = 0;
+    let activeMarqueeAnims = [];
 
     function updateOverflowMarks(rootEl) {
         if (!rootEl) return;
@@ -3259,10 +3307,10 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
     }
 
     function stopDialogueMarquee(msg) {
-        if (activeMarqueeRaf) {
-            cancelAnimationFrame(activeMarqueeRaf);
-            activeMarqueeRaf = 0;
-        }
+        activeMarqueeAnims.forEach(anim => {
+            try { anim.cancel(); } catch {}
+        });
+        activeMarqueeAnims = [];
         const scope = msg || document;
         scope.querySelectorAll('.breezetts2-dialogue-inner').forEach(inner => {
             inner.style.transform = '';
@@ -3281,40 +3329,65 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             span,
             viewport: span.querySelector('.breezetts2-dialogue-viewport') || span,
             inner: span.querySelector('.breezetts2-dialogue-inner'),
-        })).filter(t => t.inner);
+        })).filter(t => t.inner && typeof t.inner.animate === 'function');
         if (!targets.length) return;
 
-        const tick = () => {
-            if (!audio || audio.ended || audio.error) {
-                stopDialogueMarquee(msg);
-                return;
-            }
+        let built = false;
+        const buildAnims = () => {
+            if (built) return;
             const dur = audio.duration;
-            if (isFinite(dur) && dur > 0) {
-                const rawP = Math.max(0, Math.min(1, audio.currentTime / dur));
-                // 前 5% 与后 5% 稍作停留，中间 90% 线性滚完溢出部分
-                const p = Math.max(0, Math.min(1, (rawP - 0.05) / 0.90));
-                targets.forEach(({ span, viewport, inner }) => {
-                    const overflow = inner.scrollWidth - viewport.clientWidth;
-                    if (overflow > 2) {
-                        span.classList.add('can-scroll');
-                        inner.style.transform = `translateX(${-overflow * p}px)`;
-                    }
-                });
-            }
-            if (!audio.paused) {
-                activeMarqueeRaf = requestAnimationFrame(tick);
-            } else {
-                activeMarqueeRaf = 0;
-            }
+            if (!isFinite(dur) || dur <= 0) return;
+            built = true;
+            const rate = Number(audio.playbackRate) || 1;
+            const curMs = (audio.currentTime || 0) * 1000;
+
+            targets.forEach(({ span, viewport, inner }) => {
+                const overflow = inner.scrollWidth - viewport.clientWidth;
+                if (overflow > 2) {
+                    span.classList.add('can-scroll');
+                    const anim = inner.animate(
+                        [
+                            { transform: 'translate3d(0px, 0, 0)', offset: 0 },
+                            { transform: 'translate3d(0px, 0, 0)', offset: 0.05 },
+                            { transform: `translate3d(${-overflow}px, 0, 0)`, offset: 0.95 },
+                            { transform: `translate3d(${-overflow}px, 0, 0)`, offset: 1 },
+                        ],
+                        { duration: dur * 1000, easing: 'linear', fill: 'forwards' }
+                    );
+                    anim.playbackRate = rate;
+                    anim.currentTime = curMs;
+                    if (audio.paused) anim.pause();
+                    activeMarqueeAnims.push(anim);
+                }
+            });
         };
 
+        buildAnims();
+        if (!built) {
+            audio.addEventListener('loadedmetadata', buildAnims, { once: true });
+        }
+
         audio.addEventListener('play', () => {
-            if (!activeMarqueeRaf) activeMarqueeRaf = requestAnimationFrame(tick);
+            if (!built) buildAnims();
+            const curMs = (audio.currentTime || 0) * 1000;
+            activeMarqueeAnims.forEach(a => {
+                a.currentTime = curMs;
+                a.play();
+            });
+        });
+        audio.addEventListener('pause', () => {
+            if (!audio.ended) activeMarqueeAnims.forEach(a => a.pause());
+        });
+        audio.addEventListener('seeked', () => {
+            const curMs = (audio.currentTime || 0) * 1000;
+            activeMarqueeAnims.forEach(a => { a.currentTime = curMs; });
+        });
+        audio.addEventListener('ratechange', () => {
+            const rate = Number(audio.playbackRate) || 1;
+            activeMarqueeAnims.forEach(a => { a.playbackRate = rate; });
         });
         audio.addEventListener('ended', () => stopDialogueMarquee(msg), { once: true });
         audio.addEventListener('error', () => stopDialogueMarquee(msg), { once: true });
-        if (!audio.paused) activeMarqueeRaf = requestAnimationFrame(tick);
     }
 
     function clearPlayingInMessage(msg) {
@@ -3520,6 +3593,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 val = Math.max(0.1, Math.min(3.0, val));
                 elements.speedBtn.textContent = val.toFixed(1) + 'x';
                 elements.speedSlider.value = val;
+                syncRangeFill(elements.speedSlider);
                 const s = getSettings(); s.speed = val; saveSettings();
                 if (currentPlayback.audio) { currentPlayback.audio.playbackRate = val; }
             };
@@ -3535,6 +3609,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 val = parseFloat(val); if (isNaN(val)) return;
                 val = Math.max(0, Math.min(2.0, val));
                 elements.volumeSlider.value = val;
+                syncRangeFill(elements.volumeSlider);
                 const icon = elements.volumeBtn.querySelector('i');
                 if (icon) {
                     if (val === 0) icon.className = 'fa-solid fa-volume-xmark';
@@ -3556,6 +3631,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 val = parseFloat(val); if (isNaN(val)) return;
                 val = Math.max(0, Math.min(1.0, val));
                 elements.ambientSlider.value = val;
+                syncRangeFill(elements.ambientSlider);
                 const icon = elements.ambientBtn.querySelector('i');
                 if (icon) icon.className = val === 0 ? 'fa-solid fa-ban' : 'fa-solid fa-music';
                 if (save) {
@@ -4401,7 +4477,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
     }
 
     function injectSettingsPanel() {
-        if (document.getElementById('breezetts2-settings')) {
+        if (document.getElementById('breezetts2-settings') && document.getElementById('mv-studio-overlay')) {
             const settings = getSettings();
             const urlInput = document.getElementById('breezetts2-url');
             if (urlInput && urlInput.value !== settings.apiUrl) urlInput.value = settings.apiUrl;
@@ -4410,6 +4486,8 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             if (pathInput && pathInput.value !== pathMsg) pathInput.value = pathMsg;
             return;
         }
+        const staleSettings = document.getElementById('breezetts2-settings');
+        if (staleSettings) staleSettings.remove();
         const container = document.getElementById('extensions_settings') || document.getElementById('extensions_settings_container');
         if (!container) return;
         const settings = getSettings();
@@ -4427,7 +4505,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             parsedPort = u.port || (u.protocol === 'https:' ? '443' : '80');
         } catch (e) { }
 
-        const html = `
+        const launcherHtml = `
             <div id="breezetts2-settings" class="extension_settings">
                 <div class="inline-drawer">
                     <div class="inline-drawer-toggle inline-drawer-header">
@@ -4435,10 +4513,29 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                         <i class="inline-drawer-icon fa-solid fa-circle-chevron-down"></i>
                     </div>
                     <div class="inline-drawer-content" style="display:none;">
+                        <div class="mv-drawer-launcher">
+                            <div class="mv-drawer-launcher-info">
+                                <span class="mv-drawer-launcher-title">独立声音工作台已启用</span>
+                                <span class="mv-drawer-launcher-sub">也可从左下角魔法棒菜单「月声配音」直接打开</span>
+                            </div>
+                            <button type="button" class="menu_button mv-open-studio-btn" id="mv-drawer-open-studio">
+                                ${mvIcon('speaker')} 打开月声配音
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+        const launcherDiv = document.createElement('div');
+        launcherDiv.innerHTML = launcherHtml;
+        container.appendChild(launcherDiv.firstElementChild);
+        document.getElementById('mv-drawer-open-studio')?.addEventListener('click', () => openStudioModal('cast'));
+
+        const html = `
                         <!-- 顶部精简预设条 -->
                         <div class="breezetts2-preset-bar breezetts2-preset-compact">
                             <select id="breezetts2-preset-select" class="text_pole" title="切换配置预设"></select>
-                            <input type="text" id="breezetts2-preset-name" class="text_pole" placeholder="预设名">
+                            <input type="text" id="breezetts2-preset-name" class="text_pole" placeholder="重命名或新预设名...">
                             <div id="breezetts2-preset-save" class="menu_button" title="保存/新建预设">${mvIcon('save')}</div>
                             <div id="breezetts2-preset-delete" class="menu_button" title="删除预设">${mvIcon('trash')}</div>
                         </div>
@@ -4879,14 +4976,38 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                                 <div class="breezetts2-audio-pool"><div>已缓存音频: <span id="breezetts2-cache-count">0</span> 条</div><div class="breezetts2-audio-pool-actions"><button class="menu_button" id="breezetts2-scan-import" title="${supportsDirPicker ? '扫描本地目录' : '选择音频或备份文件导入'}">${mvIcon('download')} ${supportsDirPicker ? '扫描导入' : '文件导入'}</button><button class="menu_button" id="breezetts2-export-cache" title="${supportsDirPicker ? '导出到文件夹' : '打包为单文件备份下载'}">${mvIcon('box')} 导出备份</button><button class="menu_button" id="breezetts2-clear-cache" title="清空缓存">${mvIcon('trash')} 清空</button></div></div>
                             </div>
                         </div>
-                    </div>
-                </div>
-            </div>
         `;
-        const div = document.createElement('div');
-        div.innerHTML = html;
-        container.appendChild(div.firstElementChild);
-        const panel = document.getElementById('breezetts2-settings');
+        const panel = mountStudioModal({
+            getSettings,
+            saveSettings,
+            getVoiceMap,
+            getVoiceSourceMap,
+            getMergedCharacterList,
+            collectChatCharacterProfiles,
+            getCharacterFirstAppearanceMap,
+            resolveCharColor,
+            setCharColor: (charName, hex) => {
+                const key = String(charName || '').trim() || '旁白';
+                const colorMap = getCharColorMap();
+                if (hex) colorMap[key] = hex;
+                else delete colorMap[key];
+                saveSettings();
+            },
+            isCharKaomojiEnabled,
+            setCharKaomojiEnabled: (charName, enabled) => {
+                const key = String(charName || '').trim() || '旁白';
+                const map = getCharKaomojiMap();
+                map[key] = !!enabled;
+                saveSettings();
+            },
+            escapeHtmlAttrText,
+            fetchWithTimeout,
+            onVoiceListChanged: () => {
+                const refreshBtn = document.getElementById('breezetts2-refresh-voices');
+                if (refreshBtn) refreshBtn.click();
+            },
+        }, html);
+        if (!panel) return;
 
         // 4 分段标签页切换
         panel.querySelectorAll('.breezetts2-tab-btn').forEach(tabBtn => {
@@ -4894,6 +5015,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 const target = tabBtn.dataset.tab;
                 panel.querySelectorAll('.breezetts2-tab-btn').forEach(b => b.classList.toggle('active', b === tabBtn));
                 panel.querySelectorAll('.breezetts2-tab-pane').forEach(p => p.classList.toggle('active', p.dataset.tabPane === target));
+                syncAllRangeFills(panel);
             };
         });
 
@@ -5435,6 +5557,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 }
                 catSel.value = cats.some(c => c.id === prevVal) ? prevVal : 'custom';
             }
+            syncAllRangeFills(panel);
         };
 
         if (vfxIntimateChk) {
@@ -5483,7 +5606,10 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
             previewBtn.className = 'menu_button breezetts2-vfx-mini-btn';
             previewBtn.title = '试播 2 秒后按正常流程淡出';
             previewBtn.textContent = '▶ 试播';
-            previewBtn.onclick = () => SceneVfx.previewEffect(item.id, 2000);
+            previewBtn.onclick = () => {
+                triggerVfxPreviewPeek(2200);
+                SceneVfx.previewEffect(item.id, 2000);
+            };
 
             const toggleChk = document.createElement('input');
             toggleChk.type = 'checkbox';
@@ -6075,7 +6201,10 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
                 previewBtn.type = 'button';
                 previewBtn.className = 'menu_button breezetts2-vfx-mini-btn';
                 previewBtn.textContent = '▶ 试看';
-                previewBtn.onclick = () => TextVfx.previewRule(rule);
+                previewBtn.onclick = () => {
+                    triggerVfxPreviewPeek(2200);
+                    TextVfx.previewRule(rule);
+                };
 
                 const chk = document.createElement('input');
                 chk.type = 'checkbox';
@@ -7052,6 +7181,7 @@ import { TextVfx, DEFAULT_TEXT_RULES } from './vfx-text.js';
         observerSuppressed = true;
         try {
             injectSettingsPanel();
+            injectMagicWandMenu();
             observeChatParagraphsForScroll();
             document.querySelectorAll('.mes[is_user="false"]').forEach(msg => {
                 injectMessageButtons(msg);
