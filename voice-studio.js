@@ -283,6 +283,12 @@ export async function uploadVoiceAvatar(settings, voiceId, avatarBlob) {
     return _parseJsonResp(resp);
 }
 
+export async function deleteVoiceAvatar(settings, voiceId) {
+    const origin = getSidecarOrigin(settings);
+    const resp = await fetch(`${origin}/voices/${encodeURI(voiceId)}/avatar`, { method: 'DELETE' });
+    return _parseJsonResp(resp);
+}
+
 export async function deleteVoiceItem(settings, voiceId) {
     const origin = getSidecarOrigin(settings);
     const resp = await fetch(`${origin}/voices/${encodeURI(voiceId)}`, { method: 'DELETE' });

@@ -17,6 +17,7 @@ import {
     updateVoiceMeta,
     moveVoiceTag,
     uploadVoiceAvatar,
+    deleteVoiceAvatar,
     deleteVoiceItem,
 } from './voice-studio.js';
 
@@ -33,6 +34,7 @@ let _previewVoiceId = '';
 
 // 新建/编辑向导状态
 let _wizardOpen = false;
+let _wizardReturnTab = 'studio'; // 'studio' | 'cast'
 let _wizardStep = 1;
 let _wizardMode = 'create'; // 'create' | 'edit'
 let _editTargetVoice = null;
@@ -55,6 +57,7 @@ let _slowPlay = false;
 // 视频自由选帧 & 头像裁切状态
 let _avatarBlob = null;
 let _avatarPreviewUrl = '';
+let _avatarCleared = false;
 let _framePickerOpen = false;
 let _frameTimeSec = 0;
 let _cropperOpen = false;
@@ -402,6 +405,9 @@ export function renderCastTab() {
             return `<option value="${_esc(id)}"${id === vid ? ' selected' : ''}>${_esc(label)}</option>`;
         }).join('');
 
+        const charChars = Array.from(String(charName || ''));
+        const displayCharName = charChars.length > 4 ? `${charChars.slice(0, 4).join('')}...` : charName;
+
         return `
             <div class="mv-cast-banner${vid ? '' : ' is-unbound'}${isPlaying ? ' is-playing' : ''}" data-char="${_esc(charName)}">
                 ${_renderBannerAvatarBg(voiceObj)}
@@ -410,7 +416,7 @@ export function renderCastTab() {
                         <div class="mv-banner-row1">
                             <div class="mv-banner-left">
                                 <input type="color" class="mv-color-circle" data-char="${_esc(charName)}" value="${_esc(charColor)}" title="点击更换角色颜色">
-                                <span class="mv-banner-name" title="${_esc(charName)}">${_esc(charName)}</span>
+                                <span class="mv-banner-name" title="${_esc(charName)}">${_esc(displayCharName)}</span>
                             </div>
                             <div class="mv-banner-right">
                                 <div class="mv-select-box">
@@ -449,6 +455,7 @@ export function renderCastTab() {
     `;
 
     root.querySelector('#mv-cast-refresh')?.addEventListener('click', async () => {
+        if (typeof _ctx.syncCastCharacters === 'function') _ctx.syncCastCharacters();
         await refreshStudioVoices(true);
         renderCastTab();
     });
@@ -524,8 +531,8 @@ export function renderCastTab() {
             const vid = btn.dataset.voiceId || '';
             const voiceObj = vid ? voiceById.get(vid) : null;
             switchStudioMainTab('studio');
-            if (voiceObj) openVoiceWizard('edit', voiceObj);
-            else openVoiceWizard('create', null, ch);
+            if (voiceObj) openVoiceWizard('edit', voiceObj, '', 'cast');
+            else openVoiceWizard('create', null, ch, 'cast');
         });
     });
 }
@@ -548,15 +555,17 @@ function _resetWizardMedia() {
     _normPreviewUrl = '';
     _avatarBlob = null;
     _avatarPreviewUrl = '';
+    _avatarCleared = false;
     _framePickerOpen = false;
     _frameTimeSec = 0;
     _cropperOpen = false;
     _cropSourceEl = null;
 }
 
-export function openVoiceWizard(mode = 'create', voiceObj = null, bindChar = '') {
+export function openVoiceWizard(mode = 'create', voiceObj = null, bindChar = '', returnTab = 'studio') {
     _resetWizardMedia();
     _wizardOpen = true;
+    _wizardReturnTab = returnTab === 'cast' ? 'cast' : 'studio';
     _wizardMode = mode;
     _editTargetVoice = voiceObj;
     _wizardBindChar = bindChar || '';
@@ -576,11 +585,17 @@ export function openVoiceWizard(mode = 'create', voiceObj = null, bindChar = '')
 }
 
 function _closeWizard() {
+    const returnTab = _wizardReturnTab;
     _resetWizardMedia();
     _wizardOpen = false;
+    _wizardReturnTab = 'studio';
     _editTargetVoice = null;
     _wizardBindChar = '';
-    renderStudioTab();
+    if (returnTab === 'cast') {
+        switchStudioMainTab('cast');
+    } else {
+        renderStudioTab();
+    }
 }
 
 function _recomputeNormalizedAudio() {
@@ -853,6 +868,7 @@ function _renderWizardHtml() {
                     <div class="mv-wiz-avatar-btns">
                         <input type="file" id="mv-wiz-avatar-file" accept="image/*" style="display:none;">
                         <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-upload-avatar">${mvIcon('upload')} 上传图片</button>
+                        ${_avatarPreviewUrl ? `<button type="button" class="mv-pill-btn mv-pill-ghost mv-btn-danger" id="mv-wiz-clear-avatar">${mvIcon('trash')} 清除头像</button>` : ''}
                         ${_mediaIsVideo ? `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-open-frame-picker">${mvIcon('film')} 从视频选帧截取</button>` : ''}
                     </div>
                     ${avatarSubHtml}
@@ -894,8 +910,9 @@ function _renderWizardHtml() {
     return `
         <div class="mv-wiz-card">
             <div class="mv-wiz-header">
+                <button type="button" class="mv-pill-btn mv-pill-ghost mv-wiz-back-btn" id="mv-wiz-back-list">${mvIcon('back')}<span>${_wizardReturnTab === 'cast' ? '返回声线' : '返回工坊'}</span></button>
                 <div class="mv-wiz-title">${isEdit ? `编辑音色 · ${_esc(_editTargetVoice?.name || '')}` : '音色制作台'}</div>
-                <button type="button" class="mv-circle-btn" id="mv-wiz-close" title="关闭向导">${mvIcon('close')}</button>
+                <button type="button" class="mv-circle-btn" id="mv-wiz-close" title="关闭">${mvIcon('close')}</button>
             </div>
             ${stepsHtml}
             ${bodyHtml}
@@ -904,6 +921,7 @@ function _renderWizardHtml() {
 }
 
 function _bindWizardEvents(root) {
+    root.querySelector('#mv-wiz-back-list')?.addEventListener('click', _closeWizard);
     root.querySelector('#mv-wiz-close')?.addEventListener('click', _closeWizard);
     root.querySelector('#mv-wiz-cancel')?.addEventListener('click', _closeWizard);
 
@@ -1086,6 +1104,17 @@ function _bindWizardEvents(root) {
 
         const avInput = root.querySelector('#mv-wiz-avatar-file');
         root.querySelector('#mv-wiz-upload-avatar')?.addEventListener('click', () => avInput?.click());
+        root.querySelector('#mv-wiz-clear-avatar')?.addEventListener('click', () => {
+            if (_avatarPreviewUrl && _avatarPreviewUrl.startsWith('blob:')) {
+                try { URL.revokeObjectURL(_avatarPreviewUrl); } catch {}
+            }
+            _avatarBlob = null;
+            _avatarPreviewUrl = '';
+            _avatarCleared = true;
+            _cropperOpen = false;
+            _framePickerOpen = false;
+            renderStudioTab();
+        });
         avInput?.addEventListener('change', () => {
             const file = avInput.files?.[0];
             if (!file) return;
@@ -1197,6 +1226,7 @@ function _bindWizardEvents(root) {
                         size: 256,
                     });
                     _avatarBlob = blob;
+                    _avatarCleared = false;
                     if (_avatarPreviewUrl && _avatarPreviewUrl.startsWith('blob:')) {
                         try { URL.revokeObjectURL(_avatarPreviewUrl); } catch {}
                     }
@@ -1236,6 +1266,16 @@ function _bindWizardEvents(root) {
                             }
                             throw avErr;
                         }
+                    } else if (_avatarCleared && _editTargetVoice.has_avatar) {
+                        try {
+                            await deleteVoiceAvatar(settings, voiceId);
+                        } catch (avErr) {
+                            const msg = String(avErr?.message || avErr);
+                            if (/404|405|Not Found|Method Not Allowed/i.test(msg)) {
+                                throw new Error('侧车服务尚未包含清除头像接口，请重启新版 breeze_api.py 或重打包 moonvoice-sidecar.exe');
+                            }
+                            throw avErr;
+                        }
                     }
                     _toast('success', '音色信息已更新');
                 } else {
@@ -1259,8 +1299,8 @@ function _bindWizardEvents(root) {
                     _toast('success', `已保存音色「${finalName}」`);
                 }
                 await refreshStudioVoices(true);
-                _closeWizard();
                 renderCastTab();
+                _closeWizard();
             } catch (e) {
                 _toast('error', `保存失败: ${e.message}`);
                 if (btn) btn.disabled = false;
@@ -1272,6 +1312,15 @@ function _bindWizardEvents(root) {
 export function renderStudioTab() {
     const root = document.getElementById('mv-studio-tab-studio');
     if (!root || !_ctx) return;
+
+    if (_wizardOpen) {
+        root.innerHTML = _renderWizardHtml();
+        _bindStudioInfoTooltips(root);
+        _bindWizardEvents(root);
+        _bindMiniPlayers(root);
+        syncAllRangeFills(root);
+        return;
+    }
 
     const tagPills = ['ALL', ...VOICE_TAGS].map(t => {
         const label = t === 'ALL' ? '全部' : t;
@@ -1320,7 +1369,6 @@ export function renderStudioTab() {
         }).join('');
 
     root.innerHTML = `
-        ${_wizardOpen ? _renderWizardHtml() : ''}
         <div class="mv-atelier-bar">
             <div class="mv-atelier-heading">
                 <span>音色工坊</span>
@@ -1336,7 +1384,6 @@ export function renderStudioTab() {
     `;
 
     _bindStudioInfoTooltips(root);
-    if (_wizardOpen) _bindWizardEvents(root);
     _bindMiniPlayers(root);
     syncAllRangeFills(root);
 

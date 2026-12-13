@@ -158,6 +158,8 @@ export function onUpdate() {
             userSchemes: [],   // 用户自己存的过滤方案（下拉里的「我的方案」）
         },
         voiceMap: {},
+        charFirstFloorMap: {},
+        charArchivedMap: {},
         promptInjection: {
             enabled: true,
             // 提示词分两块存，是这次结构调整的重点：
@@ -350,6 +352,8 @@ export function onUpdate() {
             }
         } catch (e) { console.warn('[MoonVoice] 提示词同步失败:', e); }
         if (typeof active.voiceMap !== 'object') active.voiceMap = {};
+        if (!active.charFirstFloorMap || typeof active.charFirstFloorMap !== 'object') active.charFirstFloorMap = {};
+        if (!active.charArchivedMap || typeof active.charArchivedMap !== 'object') active.charArchivedMap = {};
         if (!active.regexFilter || typeof active.regexFilter !== 'object') {
             active.regexFilter = { enabled: false, pattern: '' };
         }
@@ -522,6 +526,242 @@ export function onUpdate() {
         const cardId = getCardId();
         if (!root.voiceSourceMap[cardId]) root.voiceSourceMap[cardId] = {};
         return root.voiceSourceMap[cardId];
+    }
+
+    function getCharFirstFloorMap() {
+        const root = getRootSettings();
+        if (!root) return {};
+        if (!root.charFirstFloorMap) root.charFirstFloorMap = {};
+        const cardId = getCardId();
+        if (!root.charFirstFloorMap[cardId]) root.charFirstFloorMap[cardId] = {};
+        return root.charFirstFloorMap[cardId];
+    }
+
+    function getCharArchivedMap() {
+        const root = getRootSettings();
+        if (!root) return {};
+        if (!root.charArchivedMap) root.charArchivedMap = {};
+        const cardId = getCardId();
+        if (!root.charArchivedMap[cardId]) root.charArchivedMap[cardId] = {};
+        return root.charArchivedMap[cardId];
+    }
+
+    // 单楼角色增量缓存：mesId -> Set<charName>，避免上百层对话时重复全篇扫描
+    const mesCharsCache = new Map();
+    let lastTrackedCardChatKey = '';
+
+    function extractCharsFromText(rawText) {
+        const list = [];
+        if (!rawText) return list;
+        String(rawText).split('\n').forEach(line => {
+            const parsed = parseVNLine(line.trim());
+            if (parsed?.character && !['旁白', 'Narrator'].includes(parsed.character)) {
+                list.push({ name: parsed.character, tag: parsed.voiceTag || '' });
+            }
+        });
+        return list;
+    }
+
+    function touchCharacterPresence(charName, mesId) {
+        const key = String(charName || '').trim();
+        if (!key || ['旁白', 'Narrator'].includes(key)) return false;
+        let changed = false;
+        const archivedMap = getCharArchivedMap();
+        if (archivedMap[key]) {
+            delete archivedMap[key];
+            changed = true;
+        }
+        const floor = Number(mesId);
+        if (Number.isInteger(floor) && floor >= 0) {
+            const firstFloorMap = getCharFirstFloorMap();
+            const prev = firstFloorMap[key];
+            if (typeof prev !== 'number' || !Number.isFinite(prev) || floor < prev) {
+                firstFloorMap[key] = floor;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    function isCharPresentInOtherFloors(charName, excludeMesId) {
+        const ctx = getContext();
+        const chatArray = Array.isArray(ctx?.chat) ? ctx.chat : [];
+        const ex = Number(excludeMesId);
+        for (let i = 0; i < chatArray.length; i++) {
+            if (i === ex) continue;
+            const msg = chatArray[i];
+            if (!msg || msg.is_user) continue;
+            const chars = extractCharsFromText(msg.mes || '');
+            if (chars.some(c => c.name === charName)) return true;
+        }
+        return false;
+    }
+
+    function refreshStudioCastIfOpen() {
+        try {
+            const overlay = document.getElementById('mv-studio-overlay');
+            if (overlay?.classList.contains('is-open')) {
+                renderCastTab();
+            }
+        } catch {}
+    }
+
+    function reconcileMessageCharacters(mesId) {
+        const idNum = Number(mesId);
+        if (!Number.isInteger(idNum) || idNum < 0) return;
+        const ctx = getContext();
+        const chatArray = Array.isArray(ctx?.chat) ? ctx.chat : [];
+        const chatItem = chatArray[idNum];
+        if (chatItem?.is_user) return;
+
+        let rawText = chatItem?.mes || '';
+        if (!rawText) {
+            const msgEl = document.querySelector(`.mes[mesid="${idNum}"] .mes_text`);
+            if (msgEl) rawText = msgEl.innerText || '';
+        }
+
+        const newChars = extractCharsFromText(rawText);
+        const newSet = new Set(newChars.map(c => c.name));
+        const oldSet = mesCharsCache.get(idNum);
+        mesCharsCache.set(idNum, newSet);
+
+        let changed = false;
+        newChars.forEach(c => {
+            if (touchCharacterPresence(c.name, idNum)) changed = true;
+        });
+
+        if (oldSet && oldSet.size) {
+            const voiceMap = getVoiceMap();
+            const sourceMap = getVoiceSourceMap();
+            const firstFloorMap = getCharFirstFloorMap();
+            const archivedMap = getCharArchivedMap();
+            for (const oldName of oldSet) {
+                if (newSet.has(oldName)) continue;
+                if (isCharPresentInOtherFloors(oldName, idNum)) continue;
+                if (sourceMap[oldName] === 'manual') {
+                    if (!archivedMap[oldName]) {
+                        archivedMap[oldName] = true;
+                        changed = true;
+                    }
+                    if (oldName in firstFloorMap) {
+                        delete firstFloorMap[oldName];
+                        changed = true;
+                    }
+                } else {
+                    if (oldName in voiceMap) { delete voiceMap[oldName]; changed = true; }
+                    if (oldName in sourceMap) { delete sourceMap[oldName]; changed = true; }
+                    if (oldName in firstFloorMap) { delete firstFloorMap[oldName]; changed = true; }
+                    if (oldName in archivedMap) { delete archivedMap[oldName]; changed = true; }
+                }
+            }
+        }
+
+        if (changed) {
+            saveSettings();
+            refreshStudioCastIfOpen();
+        }
+    }
+
+    function archiveDeletedFloorCharacters() {
+        const ctx = getContext();
+        const chatArray = Array.isArray(ctx?.chat) ? ctx.chat : [];
+        const chatLen = chatArray.length;
+
+        for (const cachedId of Array.from(mesCharsCache.keys())) {
+            if (cachedId >= chatLen) mesCharsCache.delete(cachedId);
+        }
+
+        const firstFloorMap = getCharFirstFloorMap();
+        const archivedMap = getCharArchivedMap();
+        const voiceMap = getVoiceMap();
+        let changed = false;
+
+        Object.keys(firstFloorMap).forEach(name => {
+            const floor = firstFloorMap[name];
+            if (typeof floor === 'number' && floor >= chatLen) {
+                if (voiceMap[name]) {
+                    archivedMap[name] = true;
+                }
+                delete firstFloorMap[name];
+                changed = true;
+            }
+        });
+
+        if (changed) {
+            saveSettings();
+            refreshStudioCastIfOpen();
+        }
+    }
+
+    function syncCastCharacters() {
+        const ctx = getContext();
+        const chatArray = Array.isArray(ctx?.chat) ? ctx.chat : [];
+        const realFirstFloor = new Map();
+
+        mesCharsCache.clear();
+        for (let i = 0; i < chatArray.length; i++) {
+            const msg = chatArray[i];
+            if (!msg || msg.is_user) continue;
+            const chars = extractCharsFromText(msg.mes || '');
+            mesCharsCache.set(i, new Set(chars.map(c => c.name)));
+            for (const c of chars) {
+                if (!realFirstFloor.has(c.name)) realFirstFloor.set(c.name, i);
+            }
+        }
+
+        const voiceMap = getVoiceMap();
+        const sourceMap = getVoiceSourceMap();
+        const firstFloorMap = getCharFirstFloorMap();
+        const archivedMap = getCharArchivedMap();
+        let changed = false;
+
+        for (const [name, floor] of realFirstFloor.entries()) {
+            if (archivedMap[name]) { delete archivedMap[name]; changed = true; }
+            if (firstFloorMap[name] !== floor) { firstFloorMap[name] = floor; changed = true; }
+        }
+
+        Object.keys(voiceMap).forEach(name => {
+            if (realFirstFloor.has(name)) return;
+            if (sourceMap[name] === 'manual') {
+                if (!archivedMap[name]) { archivedMap[name] = true; changed = true; }
+                if (name in firstFloorMap) { delete firstFloorMap[name]; changed = true; }
+            } else {
+                delete voiceMap[name];
+                if (name in sourceMap) delete sourceMap[name];
+                if (name in firstFloorMap) delete firstFloorMap[name];
+                if (name in archivedMap) delete archivedMap[name];
+                changed = true;
+            }
+        });
+
+        if (changed) saveSettings();
+    }
+
+    function handleChatChangedVoiceHistory() {
+        const ctx = getContext();
+        const cardId = getCardId();
+        const chatId = ctx?.chatId ? String(ctx.chatId) : '';
+        const curKey = `${cardId}::${chatId}`;
+        const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
+
+        mesCharsCache.clear();
+
+        if (chatId && lastTrackedCardChatKey && lastTrackedCardChatKey !== curKey && chatLen <= 1) {
+            const root = getRootSettings();
+            if (root) {
+                if (!root.voiceMap) root.voiceMap = {};
+                if (!root.voiceSourceMap) root.voiceSourceMap = {};
+                if (!root.charFirstFloorMap) root.charFirstFloorMap = {};
+                if (!root.charArchivedMap) root.charArchivedMap = {};
+                root.voiceMap[cardId] = {};
+                root.voiceSourceMap[cardId] = {};
+                root.charFirstFloorMap[cardId] = {};
+                root.charArchivedMap[cardId] = {};
+                saveSettings();
+            }
+        }
+        lastTrackedCardChatKey = curKey;
+        setTimeout(() => refreshStudioCastIfOpen(), 150);
     }
 
     // 12 个低饱和度莫兰迪/柔彩舒适色（适配手机 OLED 屏且保证白色角色名清晰可读）
@@ -1488,10 +1728,11 @@ export function onUpdate() {
             effectiveTag = inferTagFromCharName(key);
         }
 
-        // 统计当前角色卡已被占用的音色次数（含手动与已自动绑定）
+        // 统计当前角色卡已被占用的音色次数（仅计在场角色，历史绑定不计入重复占用）
+        const archivedMap = getCharArchivedMap();
         const usedCounts = {};
-        Object.values(voiceMap).forEach(v => {
-            if (v) usedCounts[v] = (usedCounts[v] || 0) + 1;
+        Object.entries(voiceMap).forEach(([charKey, v]) => {
+            if (v && !archivedMap[charKey]) usedCounts[v] = (usedCounts[v] || 0) + 1;
         });
 
         const pickLeastUsed = (candidates) => {
@@ -1866,18 +2107,25 @@ export function onUpdate() {
                     if (mesText) rawText = mesText.innerText || '';
                 }
                 if (rawText) {
-                    rawText.split('\n').forEach(line => {
-                        const parsed = parseVNLine(line.trim());
-                        if (parsed?.character && !['旁白', 'Narrator'].includes(parsed.character)) {
-                            add(parsed.character, parsed.voiceTag);
+                    const msgChars = extractCharsFromText(rawText);
+                    if (!isNaN(mesIdNum) && mesIdNum >= 0) {
+                        mesCharsCache.set(mesIdNum, new Set(msgChars.map(c => c.name)));
+                    }
+                    msgChars.forEach(c => {
+                        add(c.name, c.tag);
+                        if (!isNaN(mesIdNum) && mesIdNum >= 0) {
+                            touchCharacterPresence(c.name, mesIdNum);
                         }
                     });
                 }
             });
         }
-        // 加上已绑定的角色（这些不需要自动分配，标签无关紧要）
+        // 加上在场已绑定的角色；处于「历史绑定」中的隐藏角色不展示
         const voiceMap = getVoiceMap();
-        Object.keys(voiceMap).forEach(k => add(k, ''));
+        const archivedMap = getCharArchivedMap();
+        Object.keys(voiceMap).forEach(k => {
+            if (!archivedMap[k]) add(k, '');
+        });
         return Array.from(characters, ([name, tag]) => ({ name, tag }))
             .sort((a, b) => a.name.localeCompare(b.name));
     }
@@ -5008,6 +5256,7 @@ export function onUpdate() {
             getVoiceMap,
             getVoiceSourceMap,
             getMergedCharacterList,
+            syncCastCharacters,
             collectChatCharacterProfiles,
             getCharacterFirstAppearanceMap,
             resolveCharColor,
@@ -7097,24 +7346,33 @@ export function onUpdate() {
             if (event_types.MESSAGE_EDITED) {
                 eventSource.on(event_types.MESSAGE_EDITED, (mesId) => {
                     resetMessageState(mesId);
+                    reconcileMessageCharacters(mesId);
                 });
             }
             if (event_types.MESSAGE_SWIPED) {
                 eventSource.on(event_types.MESSAGE_SWIPED, (mesId) => {
                     resetMessageState(mesId);
+                    reconcileMessageCharacters(mesId);
                     scheduleAutoTTS(mesId, { forceRefresh: true, delay: 250 });
                 });
             }
             if (event_types.MESSAGE_UPDATED) {
                 eventSource.on(event_types.MESSAGE_UPDATED, (mesId) => {
                     resetMessageState(mesId);
+                    reconcileMessageCharacters(mesId);
                     scheduleAutoTTS(mesId, { forceRefresh: true, delay: 350 });
                 });
             }
             if (event_types.CHARACTER_MESSAGE_RENDERED) {
                 eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, (mesId) => {
+                    reconcileMessageCharacters(mesId);
                     setTimeout(() => polling(), 100);
                     scheduleAutoTTS(mesId, { forceRefresh: true, delay: 350 });
+                });
+            }
+            if (event_types.MESSAGE_DELETED) {
+                eventSource.on(event_types.MESSAGE_DELETED, () => {
+                    archiveDeletedFloorCharacters();
                 });
             }
             if (event_types.MESSAGE_RECEIVED) {
@@ -7190,7 +7448,8 @@ export function onUpdate() {
                     AmbientPlayer.stop();
                     TTSPlayerWindow.hide();
                     attachBottomProgress(null);
-                    inferenceLocks.clear(); 
+                    inferenceLocks.clear();
+                    handleChatChangedVoiceHistory();
                 });
             }            
         } catch (e) {
