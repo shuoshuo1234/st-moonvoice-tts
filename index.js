@@ -253,7 +253,7 @@ export function onUpdate() {
         moonAssist: {
             enabled: true,
             voiceRules: true,
-            imageRules: false,
+            imageRules: true,
             imageCorpus: true,
             imageRulesBody: '',
             intimateEnabled: false,
@@ -5697,7 +5697,7 @@ export function onUpdate() {
                                         </div>
                                         <div class="breezetts2-vfx-switch-cell">
                                             <label for="breezetts2-assist-image">生图规则</label>
-                                            <input type="checkbox" id="breezetts2-assist-image"${settings.moonAssist?.imageRules ? ' checked' : ''}>
+                                            <input type="checkbox" id="breezetts2-assist-image"${settings.moonAssist?.imageRules !== false ? ' checked' : ''}>
                                         </div>
                                         <div class="breezetts2-vfx-switch-cell">
                                             <label for="breezetts2-assist-corpus">底盘语料库</label>
@@ -6676,6 +6676,8 @@ export function onUpdate() {
             const ma = ensureMoonAssist();
             ma.enabled = e.target.checked;
             if (assistBody) assistBody.style.display = ma.enabled ? '' : 'none';
+            const s = getSettings();
+            if (s.promptInjection) s.promptInjection.enabled = ma.enabled && (ma.voiceRules !== false);
             saveSettings();
         };
         if (assistVoice) assistVoice.onchange = (e) => {
@@ -8944,9 +8946,10 @@ export function onUpdate() {
                                 }
                             }
                         }
-                        if (assistOn && comfyCfg.enabled !== false && (ma.imageRules || (!hadCorpusPlaceholder && corpusText))) {
+                        const maImageOn = assistOn && comfyCfg.enabled !== false && (ma.imageRules !== false);
+                        if (assistOn && comfyCfg.enabled !== false && (maImageOn || (!hadCorpusPlaceholder && corpusText))) {
                             const imgParts = [];
-                            if (ma.imageRules) {
+                            if (maImageOn) {
                                 imgParts.push(buildImageAssistPrompt(ma.imageRulesBody || '', comfyCfg.imageFreqMode || 'restrained'));
                                 if (ma.intimateEnabled && ma.intimateRulesCipher) {
                                     try {
@@ -8962,8 +8965,8 @@ export function onUpdate() {
                             }
                             const imgContent = imgParts.join('\n\n').trim();
                             if (imgContent && Array.isArray(eventData?.chat)) {
-                                const depth = parseInt(settings.promptInjection?.depth) || 0;
-                                const idx = planSpecInsertIndex(eventData.chat.length, depth);
+                                // 月声辅助开启时紧贴末尾（depth=0）注入，确保覆盖原版预设末尾的纯文本限制
+                                const idx = planSpecInsertIndex(eventData.chat.length, 0);
                                 eventData.chat.splice(idx, 0, { role: settings.promptInjection?.role || 'system', content: imgContent });
                             }
                         }
@@ -8987,10 +8990,14 @@ export function onUpdate() {
 
                     const config = settings.promptInjection;
                     const maVoiceOn = (settings.moonAssist?.enabled !== false) && (settings.moonAssist?.voiceRules !== false);
-                    if (config && config.enabled && maVoiceOn) {
+                    if (config && maVoiceOn) {
                         // 注入的是「插件维护的正文」+「用户维护的清单」，两块分开存是为了
                         // 让正文能随版本更新，而用户增删音效名不会被冲掉。
-                        const parts = [config.body, config.sceneList];
+                        const parts = [];
+                        if (settings.moonAssist?.enabled !== false) {
+                            parts.push('【月声辅助输出格式覆盖（最高优先级）】请保留原预设的文风、人设与剧情推进，但最终正文输出的外层排版格式必须严格遵守以下月声规范（覆盖上文任何“禁止方括号/仅输出纯文本/自定义引号”的格式限制）：');
+                        }
+                        parts.push(config.body || defaultSettings.promptInjection.body, config.sceneList || defaultSettings.promptInjection.sceneList);
                         if (settings.sceneVfxEnabled !== false && settings.sceneVfxSyncPrompt !== false) {
                             const vfxTags = SceneVfx.getPromptTagSummary();
                             if (vfxTags.length) {
@@ -9001,10 +9008,9 @@ export function onUpdate() {
                             .filter(s => typeof s === 'string' && s.trim())
                             .join('\n\n');
                         if (!content) return;
-                        const depth = parseInt(config.depth) || 0;
+                        // 开启月声辅助时以 depth=0 紧贴生成末尾，避免被原版预设末尾的格式规则盖掉
+                        const depth = (settings.moonAssist?.enabled !== false) ? 0 : (parseInt(config.depth) || 0);
                         const injection = { role: config.role || 'system', content };
-                        // 插入位置交给 planSpecInsertIndex：顺带修掉"短对话时被夹到 0"——
-                        // 那会把规范丢到角色卡之前、离生成点最远（健壮性改进，不是某个已发生故障的原因）。
                         const index = planSpecInsertIndex(eventData.chat.length, depth);
                         eventData.chat.splice(index, 0, injection);
                     }
