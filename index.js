@@ -2507,9 +2507,10 @@ export function onUpdate() {
     function getMergedCharacterList() {
         /** @type {Map<string, string>} 角色名 -> 标签（可能为空串） */
         const characters = new Map();
+        const archivedForFilter = getCharArchivedMap();
         const add = (name, tag) => {
             const n = String(name || '').trim();
-            if (!n) return;
+            if (!n || archivedForFilter[n]) return;
             const t = String(tag || '').trim();
             if (!characters.has(n)) characters.set(n, t);
             else if (!characters.get(n) && t) characters.set(n, t);   // 之前空着，这次补上
@@ -6179,6 +6180,19 @@ export function onUpdate() {
                 saveSettings();
             },
             isCharKaomojiEnabled,
+            deleteCastCharacter: (charName) => {
+                const key = String(charName || '').trim();
+                if (!key) return;
+                const voiceMap = getVoiceMap();
+                const sourceMap = getVoiceSourceMap();
+                const firstFloorMap = getCharFirstFloorMap();
+                const archivedMap = getCharArchivedMap();
+                delete voiceMap[key];
+                delete sourceMap[key];
+                delete firstFloorMap[key];
+                archivedMap[key] = true;
+                saveSettings();
+            },
             setCharKaomojiEnabled: (charName, enabled) => {
                 const key = String(charName || '').trim() || '旁白';
                 const map = getCharKaomojiMap();

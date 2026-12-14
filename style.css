@@ -7023,6 +7023,22 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     mask-image: linear-gradient(to right, #000 0%, #000 72%, transparent 100%);
 }
 
+.mv-cast-del-btn {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(235, 239, 248, 0.42);
+    transition: color 0.14s ease, opacity 0.14s ease;
+}
+
+.mv-cast-del-btn:hover {
+    color: #fca5a5;
+}
+
 .mv-cast-banner.has-portrait-flat {
     overflow: hidden;
 }

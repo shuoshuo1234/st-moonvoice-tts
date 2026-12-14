@@ -874,6 +874,7 @@ export function renderCastTab() {
                                 ${idBadgesHtml ? `<div class="mv-id-badges">${idBadgesHtml}</div>` : ''}
                                 ${chassisTags.length ? `<span class="mv-cast-chassis-sep" aria-hidden="true"></span><span class="mv-cast-chassis-tags" title="${_esc(chassisTags.join(' · '))}">${_esc(chassisTags.join(' · '))}</span>` : ''}
                             </div>
+                            <button type="button" class="mv-bare-btn mv-cast-del-btn" data-char="${_esc(charName)}" title="删除该角色卡片">${mvIcon('trash')}</button>
                         </div>
                         <div class="mv-banner-row2">
                             <div class="mv-select-box">
@@ -1001,6 +1002,17 @@ export function renderCastTab() {
                 delete srcMap[ch];
             }
             _ctx.saveSettings();
+            renderCastTab();
+        });
+    });
+    root.querySelectorAll('.mv-cast-del-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const ch = btn.dataset.char || '';
+            if (!ch || !confirm(`确定删除角色「${ch}」的声线卡片吗？`)) return;
+            if (typeof _ctx.deleteCastCharacter === 'function') {
+                _ctx.deleteCastCharacter(ch);
+            }
             renderCastTab();
         });
     });
