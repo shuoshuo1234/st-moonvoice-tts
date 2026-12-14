@@ -5635,10 +5635,8 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     height: calc(100% + 18px);
     object-fit: cover;
     object-position: top center;
-    transform: scale(1.65);
-    transform-origin: center top;
-    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 44%, transparent 62%);
-    mask-image: linear-gradient(to bottom, #000 0%, #000 44%, transparent 62%);
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 64%, transparent 94%);
+    mask-image: linear-gradient(to bottom, #000 0%, #000 64%, transparent 94%);
     pointer-events: none;
     z-index: 3;
     opacity: 0.96;
@@ -5647,7 +5645,7 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
 
 .mv-cast-banner.has-cutout .mv-banner-content {
     position: relative;
-    z-index: 2;
+    z-index: 4;
     padding-left: 112px;
 }
 
