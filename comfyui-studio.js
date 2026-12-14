@@ -722,3 +722,11 @@ export async function bindLibraryItemToCard(sidecarOrigin, payload) {
         body: JSON.stringify(payload),
     });
 }
+
+export async function renameLibraryItem(sidecarOrigin, payload) {
+    return _sidecarJson(sidecarOrigin, '/library/items/rename', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+}

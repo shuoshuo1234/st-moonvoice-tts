@@ -8062,6 +8062,138 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     z-index: 12;
 }
 
+/* ==================== oil-ui 存立绘弹窗与角色详情弹窗打磨 ==================== */
+.mv-save-lib-modal {
+    width: min(92vw, 380px) !important;
+    max-width: 380px !important;
+}
+
+.mv-slm-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.mv-slm-preview-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.mv-slm-thumb {
+    width: 54px;
+    height: 72px;
+    border-radius: 10px;
+    object-fit: cover;
+    flex-shrink: 0;
+    background: rgba(0, 0, 0, 0.35);
+}
+
+.mv-slm-hint {
+    font-size: 0.78em;
+    line-height: 1.45;
+    color: rgba(235, 239, 248, 0.65);
+}
+
+.mv-slm-char-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.mv-slm-chip {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.04);
+    color: rgba(235, 239, 248, 0.82);
+    font-size: 0.74em;
+    padding: 3px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+}
+
+.mv-slm-submit {
+    width: 100%;
+    justify-content: center;
+    padding: 9px 14px;
+}
+
+.mv-lcm-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+}
+
+.mv-lcm-title-text {
+    font-size: 15px;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mv-lcm-rename-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(235, 239, 248, 0.56);
+}
+
+.mv-lcm-rename-box {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+}
+
+.mv-lcm-rename-inp {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 8px !important;
+    font-size: 0.84em !important;
+}
+
+.mv-lcm-rename-save {
+    padding: 4px 10px !important;
+    font-size: 0.78em !important;
+}
+
+.mv-lcm-bound-pill {
+    font-size: 0.72em;
+    color: rgba(235, 239, 248, 0.58);
+    white-space: nowrap;
+}
+
+.mv-lcm-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.mv-lcm-actions-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.mv-ph-lib-tag {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(18, 22, 32, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 0.65em;
+}
+
 @media (max-width: 768px) {
     .mv-lib-float-workbench {
         bottom: calc(64px + env(safe-area-inset-bottom, 0px));

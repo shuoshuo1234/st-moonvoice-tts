@@ -53,6 +53,7 @@ import {
     deleteLibraryFolder,
     fetchLibraryItems,
     saveLibraryItem,
+    renameLibraryItem,
     activateLibraryStand,
     setLibraryItemFromAlbum,
     deleteLibraryItem,
@@ -2561,25 +2562,98 @@ export function renderImageTab() {
     });
     root.querySelector('#mv-il-save-lib')?.addEventListener('click', async () => {
         if (!_imgLabResultUrl) return;
-        let folderName = _imgLabLibTarget?.folderName || '';
-        let charName = _imgLabLibTarget?.charName || root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar || '';
-        if (!folderName) folderName = prompt('请输入要保存到的立绘库文件夹名（如：罗小黑战记）：', '默认分类') || '';
-        if (!folderName.trim()) return;
-        if (!charName) charName = prompt('请输入该立绘所属的角色名：', '') || '';
-        if (!charName.trim()) return;
-        try {
-            await saveLibraryItem(sidecarOrigin, {
-                folder_name: folderName.trim(),
-                char_name: charName.trim(),
-                image_b64: _imgLabResultUrl,
-                normalize_3_4: true,
-                auto_matting: true,
-            });
-            _imgLabLibTarget = { folderName: folderName.trim(), charName: charName.trim() };
-            _toast('success', `已将立绘保存到「${folderName.trim()} / ${charName.trim()}」`);
-        } catch (err) {
-            _toast('error', `保存失败: ${err.message}`);
+        const oldM = document.getElementById('mv-save-lib-modal');
+        if (oldM) oldM.remove();
+
+        let folders = Array.isArray(_libFoldersCache) ? _libFoldersCache : [];
+        if (!folders.length) {
+            try {
+                const fr = await fetchLibraryFolders(sidecarOrigin);
+                folders = Array.isArray(fr?.folders) ? fr.folders : [];
+                _libFoldersCache = folders;
+            } catch {}
         }
+        const defFolder = _imgLabLibTarget?.folderName || _libActiveFolder || (folders[0]?.name || '默认分类');
+        const defChar = _imgLabLibTarget?.charName || root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar || '';
+        const folderNames = [...new Set([defFolder, ...folders.map(f => f.name)].filter(Boolean))];
+        const folderOptsHtml = folderNames.map(fn =>
+            `<option value="${_esc(fn)}"${fn === defFolder ? ' selected' : ''}>${_esc(fn === 'Bangumi采集' ? '番薯采集' : fn)}</option>`
+        ).join('') + `<option value="__new__">+ 新建分类...</option>`;
+
+        const sm = document.createElement('div');
+        sm.id = 'mv-save-lib-modal';
+        sm.className = 'mv-comfy-modal-backdrop';
+        sm.innerHTML = `
+            <div class="mv-comfy-modal mv-save-lib-modal">
+                <div class="mv-comfy-modal-head">
+                    <span>存入立绘库</span>
+                    <button type="button" class="mv-circle-btn" id="mv-slm-close">${mvIcon('close')}</button>
+                </div>
+                <div class="mv-comfy-modal-body mv-slm-body">
+                    <div class="mv-slm-preview-row">
+                        <img class="mv-slm-thumb" src="${_esc(_imgLabResultUrl)}" alt="">
+                        <div class="mv-slm-hint">将自动标准化为 3:4 白底参考立绘并生成透明抠图。</div>
+                    </div>
+                    <div class="mv-field">
+                        <label>存入分类</label>
+                        <select id="mv-slm-folder-sel" class="mv-studio-select">${folderOptsHtml}</select>
+                        <input type="text" id="mv-slm-folder-new" class="mv-studio-input" style="display:none;margin-top:6px;" placeholder="输入新分类名称（如：我的原创）">
+                    </div>
+                    <div class="mv-field">
+                        <label>角色名称</label>
+                        <input type="text" id="mv-slm-char" class="mv-studio-input" value="${_esc(defChar)}" placeholder="输入自定义角色名称...">
+                        ${characters.length ? `
+                            <div class="mv-slm-char-chips">
+                                ${characters.slice(0, 8).map(c => `<button type="button" class="mv-slm-chip" data-cname="${_esc(c.name)}">${_esc(c.name)}</button>`).join('')}
+                            </div>
+                        ` : ''}
+                    </div>
+                    <button type="button" class="mv-pill-btn mv-pill-primary mv-slm-submit" id="mv-slm-go">确认存入立绘库</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(sm);
+        const closeSm = () => sm.remove();
+        sm.querySelector('#mv-slm-close').onclick = closeSm;
+        sm.addEventListener('click', e => { if (e.target === sm) closeSm(); });
+
+        const fSel = sm.querySelector('#mv-slm-folder-sel');
+        const fNew = sm.querySelector('#mv-slm-folder-new');
+        const cInp = sm.querySelector('#mv-slm-char');
+        fSel.onchange = () => {
+            const isNew = fSel.value === '__new__';
+            fNew.style.display = isNew ? '' : 'none';
+            if (isNew) fNew.focus();
+        };
+        sm.querySelectorAll('.mv-slm-chip').forEach(ch => {
+            ch.onclick = () => { if (cInp) cInp.value = ch.dataset.cname || ''; };
+        });
+        sm.querySelector('#mv-slm-go').onclick = async () => {
+            const folderName = (fSel.value === '__new__' ? fNew.value : fSel.value).trim() || '默认分类';
+            const charName = (cInp?.value || '').trim();
+            if (!charName) { _toast('warning', '请填写角色名称'); cInp?.focus(); return; }
+            const goBtn = sm.querySelector('#mv-slm-go');
+            goBtn.disabled = true;
+            goBtn.textContent = '正在标准化并存入...';
+            try {
+                await saveLibraryItem(sidecarOrigin, {
+                    folder_name: folderName,
+                    char_name: charName,
+                    image_b64: _imgLabResultUrl,
+                    normalize_3_4: true,
+                    auto_matting: true,
+                });
+                _libFoldersCache = null;
+                _libItemsCache.delete(folderName);
+                _imgLabLibTarget = { folderName, charName };
+                _toast('success', `已将立绘保存到「${folderName} / ${charName}」`);
+                closeSm();
+            } catch (err) {
+                _toast('error', `保存失败: ${err.message}`);
+                goBtn.disabled = false;
+                goBtn.textContent = '确认存入立绘库';
+            }
+        };
     });
     root.querySelector('#mv-il-refresh-lora')?.addEventListener('click', async () => {
         await _refreshLorasCache(true);
@@ -3087,15 +3161,24 @@ async function _renderPortraitLibraryView(root) {
             const initialUrl = keepSelectedUrl || (it.promo_url ? `${sidecarOrigin}${it.promo_url}?v=${ts}` : '') || (allMedia[0]?.url || '');
             let selectedMedia = allMedia.find(m => m.url.split('?')[0] === initialUrl.split('?')[0]) || allMedia[0] || { kind: 'stand', id: it.active_stand, url: initialUrl };
             const boundChar = (it.bound_cards && it.bound_cards[cardId]) || '';
+            const isPersonal = !it.bangumi_id;
             const bindCharOpts = characters.map(c => `<option value="${_esc(c)}"${c === boundChar ? ' selected' : ''}>${_esc(c)}</option>`).join('');
 
             cm.innerHTML = `
                 <div class="mv-comfy-modal mv-lib-detail-modal">
-                    <div class="mv-comfy-modal-head">
-                        <span>${_esc(it.char_name)}${boundChar ? ` · 已绑定「${_esc(boundChar)}」` : ''}</span>
+                    <div class="mv-comfy-modal-head mv-lcm-head">
+                        <div class="mv-lcm-title-wrap">
+                            <span class="mv-lcm-title-text" id="mv-lcm-title-text">${_esc(it.char_name)}</span>
+                            ${isPersonal ? `<button type="button" class="mv-bare-btn mv-lcm-rename-btn" id="mv-lcm-rename-btn" title="修改角色名称">${mvIcon('edit')}</button>` : ''}
+                            <div class="mv-lcm-rename-box" id="mv-lcm-rename-box" style="display:none;">
+                                <input type="text" class="mv-studio-input mv-lcm-rename-inp" id="mv-lcm-rename-inp" value="${_esc(it.char_name)}" placeholder="角色名称">
+                                <button type="button" class="mv-pill-btn mv-pill-primary mv-lcm-rename-save" id="mv-lcm-rename-save">保存</button>
+                            </div>
+                            ${boundChar ? `<span class="mv-lcm-bound-pill">已绑「${_esc(boundChar)}」</span>` : ''}
+                        </div>
                         <button type="button" class="mv-circle-btn" id="mv-lcm-close">${mvIcon('close')}</button>
                     </div>
-                    <div class="mv-comfy-modal-body">
+                    <div class="mv-comfy-modal-body mv-lcm-body">
                         <div class="mv-lcm-preview-wrap">
                             <img id="mv-lcm-main-img" src="${_esc(initialUrl)}" alt="${_esc(it.char_name)}">
                         </div>
@@ -3110,18 +3193,20 @@ async function _renderPortraitLibraryView(root) {
                                 `).join('')}
                             </div>
                         ` : ''}
-                        <div class="mv-lcm-role-btns">
-                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-set-stand">设为白底参考立绘 (3:4+抠图)</button>
-                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-set-promo">设为图库封面图</button>
-                        </div>
-                        <div class="mv-lcm-bottom-actions">
-                            ${characters.length ? `
-                                <div class="mv-lib-bind-row" style="flex:1;min-width:170px;">
-                                    <select class="mv-studio-select mv-lib-bind-sel" id="mv-lcm-bind-sel">${bindCharOpts}</select>
-                                    <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-lcm-bind-go">绑定到声线</button>
-                                </div>
-                            ` : ''}
-                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-redraw">${mvIcon('sparkle')} 送入工作台二改</button>
+                        <div class="mv-lcm-actions-stack">
+                            <div class="mv-lcm-role-btns">
+                                <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-set-stand">设为白底立绘 (3:4+抠图)</button>
+                                <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-set-promo">设为图库封面</button>
+                            </div>
+                            <div class="mv-lcm-bottom-actions">
+                                ${characters.length ? `
+                                    <div class="mv-lib-bind-row" style="flex:1;min-width:170px;">
+                                        <select class="mv-studio-select mv-lib-bind-sel" id="mv-lcm-bind-sel">${bindCharOpts}</select>
+                                        <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-lcm-bind-go">绑定声线</button>
+                                    </div>
+                                ` : ''}
+                                <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-redraw">${mvIcon('sparkle')} 生图台二改</button>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -3130,7 +3215,8 @@ async function _renderPortraitLibraryView(root) {
             cm.querySelector('#mv-lcm-close').onclick = closeCm;
             const mainImg = cm.querySelector('#mv-lcm-main-img');
             const refreshModalInPlace = async (nextKeepUrl = '') => {
-                await loadFolderItems(_libActiveFolder);
+                _libItemsCache.delete(_libActiveFolder);
+                await loadFolderItems(_libActiveFolder, true);
                 const fresh = _currentFolderItems.find(x => x.char_key === it.char_key);
                 if (fresh) {
                     it = fresh;
@@ -3139,6 +3225,45 @@ async function _renderPortraitLibraryView(root) {
                     closeCm();
                 }
             };
+
+            const renameBtn = cm.querySelector('#mv-lcm-rename-btn');
+            const renameBox = cm.querySelector('#mv-lcm-rename-box');
+            const titleText = cm.querySelector('#mv-lcm-title-text');
+            const renameInp = cm.querySelector('#mv-lcm-rename-inp');
+            const renameSave = cm.querySelector('#mv-lcm-rename-save');
+            if (renameBtn && renameBox && titleText) {
+                renameBtn.onclick = () => {
+                    titleText.style.display = 'none';
+                    renameBtn.style.display = 'none';
+                    renameBox.style.display = 'flex';
+                    renameInp?.focus();
+                    renameInp?.select();
+                };
+                const doRename = async () => {
+                    const nextName = (renameInp?.value || '').trim();
+                    if (!nextName || nextName === it.char_name) {
+                        renameBox.style.display = 'none';
+                        titleText.style.display = '';
+                        renameBtn.style.display = '';
+                        return;
+                    }
+                    if (renameSave) renameSave.disabled = true;
+                    try {
+                        await renameLibraryItem(sidecarOrigin, {
+                            folder_name: _libActiveFolder,
+                            char_key: it.char_key,
+                            new_name: nextName,
+                        });
+                        _toast('success', `已改名为「${nextName}」`);
+                        await refreshModalInPlace(mainImg?.src || '');
+                    } catch (err) {
+                        _toast('error', `改名失败: ${err.message}`);
+                        if (renameSave) renameSave.disabled = false;
+                    }
+                };
+                if (renameSave) renameSave.onclick = doRename;
+                if (renameInp) renameInp.onkeydown = (e) => { if (e.key === 'Enter') doRename(); };
+            }
 
             cm.querySelectorAll('.mv-lcm-thumb').forEach(th => {
                 th.onclick = async (e) => {
@@ -3757,7 +3882,8 @@ async function _openPortraitHistoryModal(charName) {
                         <div class="mv-ph-thumb-wrap">
                             <img src="${_esc(imgUrl)}" alt="立绘" loading="lazy">
                             ${it.is_active ? '<span class="mv-ph-active-tag">使用中</span>' : ''}
-                            <button type="button" class="mv-ph-del-btn" data-ver="${_esc(it.version_id)}" title="永久删除此立绘">${mvIcon('trash')}</button>
+                            ${it.from_library ? '<span class="mv-ph-lib-tag">图库</span>' : ''}
+                            <button type="button" class="mv-ph-del-btn" data-ver="${_esc(it.version_id)}" data-from-lib="${it.from_library ? '1' : '0'}" title="${it.from_library ? '移除历史绑定显示（保留图坊原图）' : '永久删除此立绘'}">${mvIcon('trash')}</button>
                         </div>
                         <button type="button" class="mv-pill-btn ${it.is_active ? 'mv-pill-ghost' : 'mv-pill-primary'} mv-ph-use-btn" data-ver="${_esc(it.version_id)}" ${it.is_active ? 'disabled' : ''}>
                             ${it.is_active ? '当前立绘' : '设为当前'}
@@ -3791,7 +3917,11 @@ async function _openPortraitHistoryModal(charName) {
                     e.stopPropagation();
                     const ver = btn.dataset.ver;
                     if (!ver) return;
-                    if (!confirm(`确定永久删除「${charName}」的这张历史立绘吗？本地原图与透明抠图将一并删除且无法恢复。`)) return;
+                    const fromLib = btn.dataset.fromLib === '1';
+                    const confirmMsg = fromLib
+                        ? `确定从「${charName}」的历史立绘池中移除这个绑定记录吗？（图坊中的原角色立绘会保留）`
+                        : `确定永久删除「${charName}」的这张历史立绘吗？本地原图与透明抠图将一并删除且无法恢复。`;
+                    if (!confirm(confirmMsg)) return;
                     btn.disabled = true;
                     try {
                         const delRes = await deletePortraitHistory(sidecarOrigin, cardId, charName, ver);

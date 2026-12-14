@@ -1735,9 +1735,11 @@ def list_portrait_history(card_id: str, char_name: str) -> dict:
                 continue
             ver_id = p.stem
             cut = hdir / f"{ver_id}.cutout.png"
+            libref = hdir / f"{ver_id}.libref.json"
             items.append({
                 "version_id": ver_id,
                 "is_active": ver_id == active_ver,
+                "from_library": libref.is_file(),
                 "has_original": True,
                 "has_cutout": cut.is_file(),
                 "original_url": f"/portraits/{quote(cdir.name)}/{quote(chash)}/history/{quote(ver_id)}/image?kind=original",
@@ -1806,6 +1808,40 @@ def delete_portrait_history(card_id: str, char_name: str, version_id: str) -> di
     hdir = cdir / f"{chash}_history"
     (hdir / f"{safe_ver}.png").unlink(missing_ok=True)
     (hdir / f"{safe_ver}.cutout.png").unlink(missing_ok=True)
+    libref_path = hdir / f"{safe_ver}.libref.json"
+    libref_data = None
+    if libref_path.is_file():
+        try:
+            libref_data = json.loads(libref_path.read_text(encoding="utf-8"))
+        except Exception:
+            libref_data = None
+        libref_path.unlink(missing_ok=True)
+    if libref_data and isinstance(libref_data, dict):
+        # 若该版本来自图坊，检查该角色是否还有其他来自同图坊条目的历史版本；若无则清理 bound_cards 显示
+        lf = str(libref_data.get("folder") or "")
+        lk = str(libref_data.get("char_key") or "")
+        still_linked = False
+        if hdir.is_dir() and lf and lk:
+            for rp in hdir.glob("*.libref.json"):
+                try:
+                    rd = json.loads(rp.read_text(encoding="utf-8"))
+                    if rd.get("folder") == lf and rd.get("char_key") == lk:
+                        still_linked = True
+                        break
+                except Exception:
+                    continue
+        if not still_linked and lf and lk:
+            lib_mf = PORTRAIT_LIB_DIR / _safe_lib_folder(lf) / lk / "meta.json"
+            if lib_mf.is_file():
+                try:
+                    lm = json.loads(lib_mf.read_text(encoding="utf-8"))
+                    bc = lm.get("bound_cards")
+                    if isinstance(bc, dict) and card_id in bc:
+                        del bc[card_id]
+                        lm["bound_cards"] = bc
+                        lib_mf.write_text(json.dumps(lm, ensure_ascii=False), encoding="utf-8")
+                except Exception:
+                    pass
     meta_path = cdir / f"{chash}.json"
     was_active = False
     if meta_path.is_file():
@@ -2827,6 +2863,23 @@ def delete_library_item(folder_name: str, char_key: str, stand_id: str = "") -> 
     return {"ok": True}
 
 
+@app.post("/library/items/rename")
+def rename_library_item(payload: dict) -> dict:
+    folder = _safe_lib_folder(payload.get("folder_name") or "")
+    ckey = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(payload.get("char_key") or ""))[:64]
+    new_name = str(payload.get("new_name") or "").strip()
+    if not folder or not ckey or not new_name:
+        raise HTTPException(status_code=400, detail="folder_name、char_key 与 new_name 不能为空")
+    mf = PORTRAIT_LIB_DIR / folder / ckey / "meta.json"
+    if not mf.is_file():
+        raise HTTPException(status_code=404, detail="角色条目不存在")
+    meta = json.loads(mf.read_text(encoding="utf-8"))
+    meta["char_name"] = new_name
+    meta["updated_at"] = int(time.time())
+    mf.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return {"ok": True, "char_name": new_name}
+
+
 @app.post("/library/items/bind-to-card")
 def bind_library_item_to_card(payload: dict) -> dict:
     folder = _safe_lib_folder(payload.get("folder_name") or "")
@@ -2871,6 +2924,10 @@ def bind_library_item_to_card(payload: dict) -> dict:
 
     (cdir / f"{chash}.json").write_text(
         json.dumps({"char_name": target_char, "updated_at": int(time.time()), "active_version": ver_id}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (hdir / f"{ver_id}.libref.json").write_text(
+        json.dumps({"folder": folder, "char_key": ckey, "stand_id": sid}, ensure_ascii=False),
         encoding="utf-8",
     )
     # Record bound_cards in library item meta.json for gallery badge display
