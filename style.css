@@ -3713,6 +3713,7 @@ body[data-breezetts2-inline-theme="original"] .breezetts2-inline-regen:hover {
 }
 
 .mv-studio-sheet {
+    position: relative;
     width: min(1020px, 100%);
     height: min(78dvh, 720px);
     display: flex;
@@ -7870,12 +7871,26 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     box-shadow: none !important;
 }
 
+.mv-studio-handle-bar,
+.mv-studio-header {
+    touch-action: none;
+    user-select: none;
+}
+
 .mv-lib-source-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
+    justify-content: space-between;
+    gap: 8px;
     width: 100%;
     padding: 2px 0;
+}
+
+.mv-lib-source-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
 }
 
 .mv-lib-source-badge {
@@ -7980,23 +7995,35 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
 }
 
 .mv-lib-float-workbench {
-    position: sticky;
-    bottom: 10px;
-    margin: 12px auto 4px;
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 18px;
+    margin: 0;
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
     padding: 9px 22px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    background: linear-gradient(135deg, rgba(94, 139, 255, 0.92), rgba(124, 92, 255, 0.92));
-    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.95);
     font-size: 0.86em;
     font-weight: 700;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    backdrop-filter: blur(18px) saturate(1.6);
+    -webkit-backdrop-filter: blur(18px) saturate(1.6);
     cursor: pointer;
-    z-index: 8;
+    z-index: 12;
+}
+
+@media (max-width: 768px) {
+    .mv-lib-float-workbench {
+        bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    }
+}
+
+.mv-lib-grid {
+    padding-bottom: 68px;
 }

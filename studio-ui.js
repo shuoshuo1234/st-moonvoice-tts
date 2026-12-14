@@ -2341,6 +2341,7 @@ export function renderImageTab() {
     const root = document.getElementById('mv-studio-tab-image');
     if (!root || !_ctx) return;
 
+    _syncFloatWorkbenchBtn();
     if (_imgLabViewMode === 'library') {
         _renderPortraitLibraryView(root);
         return;
@@ -2929,9 +2930,18 @@ let _libCols = 3;
 let _libSearch = '';
 let _libSourceFilter = '';
 let _libJobPollTimer = null;
+let _libFoldersCache = null;
+const _libItemsCache = new Map();
+
+function _syncFloatWorkbenchBtn() {
+    const btn = document.getElementById('mv-il-enter-workbench');
+    if (!btn) return;
+    btn.style.display = (_activeMainTab === 'image' && _imgLabViewMode === 'library') ? 'flex' : 'none';
+}
 
 async function _renderPortraitLibraryView(root) {
     if (!root) return;
+    _syncFloatWorkbenchBtn();
     const sidecarOrigin = getSidecarOrigin(_ctx?.getSettings?.());
     const cardId = typeof _ctx?.getCardId === 'function' ? _ctx.getCardId() : 'default';
     const characters = _ctx?.getMergedCharacterList?.()?.map(c => c.name) || [];
@@ -2958,16 +2968,10 @@ async function _renderPortraitLibraryView(root) {
         </div>
 
         <div class="mv-lib-source-bar" id="mv-lib-source-bar">
-            <button type="button" class="mv-lib-source-badge${_libSourceFilter === 'fanshu' ? ' is-active' : ''}" data-source="fanshu">番薯采集</button>
-            <button type="button" class="mv-lib-source-badge${_libSourceFilter === 'personal' ? ' is-active' : ''}" data-source="personal">个人</button>
-        </div>
-
-        <div class="mv-lib-folder-bar">
-            <div class="mv-lib-folder-pills" id="mv-lib-folders"></div>
-        </div>
-
-        <div class="mv-lib-topbar">
-            <span class="mv-lib-title">角色立绘库</span>
+            <div class="mv-lib-source-left">
+                <button type="button" class="mv-lib-source-badge${_libSourceFilter === 'fanshu' ? ' is-active' : ''}" data-source="fanshu">番薯采集</button>
+                <button type="button" class="mv-lib-source-badge${_libSourceFilter === 'personal' ? ' is-active' : ''}" data-source="personal">个人</button>
+            </div>
             <div class="mv-lib-topbar-right">
                 <div class="mv-lib-plus-wrap">
                     <button type="button" class="mv-lib-plus-btn" id="mv-lib-plus-btn" title="上传立绘或新建分类">+</button>
@@ -2985,14 +2989,12 @@ async function _renderPortraitLibraryView(root) {
             </div>
         </div>
 
-        <div id="mv-lib-grid" class="mv-lib-grid" data-cols="${_libCols}" style="--mv-lib-cols:${_libCols};max-height:none;"><div class="mv-ph-empty">加载中...</div></div>
-        <button type="button" class="mv-lib-float-workbench" id="mv-il-enter-workbench">${mvIcon('sparkle')}<span>生图台</span></button>
-    `;
+        <div class="mv-lib-folder-bar">
+            <div class="mv-lib-folder-pills" id="mv-lib-folders"></div>
+        </div>
 
-    root.querySelector('#mv-il-enter-workbench').onclick = () => {
-        _imgLabViewMode = 'workbench';
-        renderImageTab();
-    };
+        <div id="mv-lib-grid" class="mv-lib-grid" data-cols="${_libCols}" style="--mv-lib-cols:${_libCols};max-height:none;"><div class="mv-ph-empty">加载中...</div></div>
+    `;
 
     const modal = root;
     const foldersEl = modal.querySelector('#mv-lib-folders');
@@ -3225,38 +3227,38 @@ async function _renderPortraitLibraryView(root) {
             gridEl.innerHTML = `<div class="mv-ph-empty">${q ? '没有匹配的角色' : '该分类暂无立绘，可用上方 Bangumi 采集或点「上传」。'}</div>`;
             return;
         }
-        const ts = Date.now();
         const maxThumbs = _libCols === 2 ? 5 : (_libCols === 3 ? 3 : 0);
         gridEl.innerHTML = items.map((it, idx) => {
-            const coverUrl = it.promo_url ? `${sidecarOrigin}${it.promo_url}?v=${ts}` : '';
+            const ver = it.mtime || 1;
+            const coverUrl = it.promo_url ? `${sidecarOrigin}${it.promo_url}?w=320&v=${ver}` : '';
             const boundChar = (it.bound_cards && it.bound_cards[cardId]) || '';
             const stands = it.stands || [];
             const albums = it.albums || [];
             const activeStand = stands.find(s => s.stand_id === it.active_stand) || stands[0];
             const avatarUrl = activeStand?.cutout_url
-                ? `${sidecarOrigin}${activeStand.cutout_url}?v=${ts}`
-                : (activeStand?.original_url ? `${sidecarOrigin}${activeStand.original_url}?v=${ts}` : coverUrl);
+                ? `${sidecarOrigin}${activeStand.cutout_url}?w=72&v=${ver}`
+                : (activeStand?.original_url ? `${sidecarOrigin}${activeStand.original_url}?w=72&v=${ver}` : (it.promo_url ? `${sidecarOrigin}${it.promo_url}?w=72&v=${ver}` : ''));
             const miniThumbs = [];
-            stands.forEach(st => miniThumbs.push(`${sidecarOrigin}${st.original_url}?v=${ts}`));
-            albums.forEach(al => miniThumbs.push(`${sidecarOrigin}${al.url}?v=${ts}`));
+            stands.forEach(st => miniThumbs.push(`${sidecarOrigin}${st.original_url}?w=72&v=${ver}`));
+            albums.forEach(al => miniThumbs.push(`${sidecarOrigin}${al.url}?w=72&v=${ver}`));
             const uniqueThumbs = maxThumbs > 0 ? [...new Set(miniThumbs)].slice(0, maxThumbs) : [];
             const hasFiveFade = _libCols === 2 && uniqueThumbs.length === 5;
 
             return `
                 <div class="mv-lib-card" data-idx="${idx}" data-ck="${_esc(it.char_key)}">
                     <div class="mv-lib-media-wrap">
-                        ${coverUrl ? `<img class="mv-lib-main-preview" src="${_esc(coverUrl)}" alt="${_esc(it.char_name)}" loading="lazy">` : '<div class="mv-lib-empty-box">暂无图片</div>'}
+                        ${coverUrl ? `<img class="mv-lib-main-preview" src="${_esc(coverUrl)}" alt="${_esc(it.char_name)}" loading="lazy" decoding="async">` : '<div class="mv-lib-empty-box">暂无图片</div>'}
                         ${boundChar ? `<span class="mv-lib-bound-tag" title="已绑定给 ${_esc(boundChar)}">${_esc(boundChar)}</span>` : ''}
                         <button type="button" class="mv-ph-del-btn mv-lib-char-del" data-ck="${_esc(it.char_key)}" data-cname="${_esc(it.char_name)}" title="删除此角色">${mvIcon('trash')}</button>
                         ${uniqueThumbs.length > 1 ? `
                             <div class="mv-lib-mini-thumbs${hasFiveFade ? ' is-edge-fade' : ''}">
-                                ${uniqueThumbs.map(u => `<img src="${_esc(u)}" alt="" loading="lazy">`).join('')}
+                                ${uniqueThumbs.map(u => `<img src="${_esc(u)}" alt="" loading="lazy" decoding="async">`).join('')}
                             </div>
                         ` : ''}
                     </div>
                     <div class="mv-lib-card-footer">
                         <div class="mv-lib-footer-left">
-                            ${avatarUrl ? `<span class="mv-lib-avatar-wrap"><img class="mv-lib-avatar" src="${_esc(avatarUrl)}" alt="" loading="lazy"></span>` : ''}
+                            ${avatarUrl ? `<span class="mv-lib-avatar-wrap"><img class="mv-lib-avatar" src="${_esc(avatarUrl)}" alt="" loading="lazy" decoding="async"></span>` : ''}
                             <span class="mv-lib-fname" title="${_esc(it.char_name)}">${_esc(it.char_name)}</span>
                         </div>
                         <span class="mv-lib-more-dots" aria-hidden="true">•••</span>
@@ -3327,52 +3329,78 @@ async function _renderPortraitLibraryView(root) {
         };
     });
 
-    const loadFolderItems = async (folder) => {
+    const loadFolderItems = async (folder, forceNetwork = false) => {
         _libActiveFolder = folder;
-        gridEl.innerHTML = '<div class="mv-ph-empty">加载中...</div>';
+        const cached = _libItemsCache.get(folder);
+        if (cached && !forceNetwork) {
+            _currentFolderItems = cached;
+            renderGridItems();
+        } else {
+            gridEl.innerHTML = '<div class="mv-ph-empty">加载中...</div>';
+        }
         try {
             const res = await fetchLibraryItems(sidecarOrigin, folder);
-            _currentFolderItems = Array.isArray(res?.items) ? res.items : [];
-            renderGridItems();
+            const fresh = Array.isArray(res?.items) ? res.items : [];
+            const changed = !cached || JSON.stringify(cached) !== JSON.stringify(fresh);
+            _libItemsCache.set(folder, fresh);
+            _currentFolderItems = fresh;
+            if (changed || forceNetwork) renderGridItems();
         } catch (err) {
-            gridEl.innerHTML = `<div class="mv-ph-empty">加载立绘库失败: ${_esc(err.message)}</div>`;
+            if (!cached) gridEl.innerHTML = `<div class="mv-ph-empty">加载立绘库失败: ${_esc(err.message)}</div>`;
         }
     };
 
-    const refreshLibrary = async () => {
+    const _renderFolderTabsFromList = (allFolders) => {
+        const isFanshuFolder = (f) => f?.source === 'bangumi' || f?.name === 'Bangumi采集' || f?.name === '番薯采集';
+        const folders = _libSourceFilter === 'fanshu'
+            ? allFolders.filter(isFanshuFolder)
+            : (_libSourceFilter === 'personal' ? allFolders.filter(f => !isFanshuFolder(f)) : allFolders);
+        if (!folders.length) {
+            foldersEl.innerHTML = `<span style="font-size:0.78em;opacity:0.7;">${_libSourceFilter ? '该来源暂无分类' : '暂无分类'}</span>`;
+            _currentFolderItems = [];
+            gridEl.innerHTML = '<div class="mv-ph-empty">暂无立绘，可粘贴番薯链接采集或点右上角「+」上传。</div>';
+            return false;
+        }
+        if (!_libActiveFolder || !folders.some(f => f.name === _libActiveFolder)) {
+            _libActiveFolder = folders[0].name;
+        }
+        foldersEl.innerHTML = folders.map(f => {
+            const disp = f.name === 'Bangumi采集' ? '番薯采集' : f.name;
+            return `
+            <span class="mv-lib-ftab${f.name === _libActiveFolder ? ' is-active' : ''}" data-folder="${_esc(f.name)}">
+                <span>${_esc(disp)} (${f.count})</span>
+            </span>`;
+        }).join('');
+        foldersEl.querySelectorAll('.mv-lib-ftab').forEach(tab => {
+            tab.onclick = () => {
+                _libActiveFolder = tab.dataset.folder;
+                foldersEl.querySelectorAll('.mv-lib-ftab').forEach(t => t.classList.toggle('is-active', t === tab));
+                loadFolderItems(_libActiveFolder);
+            };
+        });
+        return true;
+    };
+
+    const refreshLibrary = async (forceNetwork = false) => {
+        if (Array.isArray(_libFoldersCache) && !forceNetwork) {
+            if (_renderFolderTabsFromList(_libFoldersCache)) {
+                loadFolderItems(_libActiveFolder, false);
+            }
+        }
         try {
             const res = await fetchLibraryFolders(sidecarOrigin);
             const allFolders = Array.isArray(res?.folders) ? res.folders : [];
-            const isFanshuFolder = (f) => f?.source === 'bangumi' || f?.name === 'Bangumi采集' || f?.name === '番薯采集';
-            const folders = _libSourceFilter === 'fanshu'
-                ? allFolders.filter(isFanshuFolder)
-                : (_libSourceFilter === 'personal' ? allFolders.filter(f => !isFanshuFolder(f)) : allFolders);
-            if (!folders.length) {
-                foldersEl.innerHTML = `<span style="font-size:0.78em;opacity:0.7;">${_libSourceFilter ? '该来源暂无分类' : '暂无分类'}</span>`;
-                _currentFolderItems = [];
-                gridEl.innerHTML = '<div class="mv-ph-empty">暂无立绘，可粘贴番薯链接采集或点右上角「+」上传。</div>';
-                return;
+            const foldersChanged = JSON.stringify(_libFoldersCache) !== JSON.stringify(allFolders);
+            _libFoldersCache = allFolders;
+            if (foldersChanged || forceNetwork) {
+                if (_renderFolderTabsFromList(allFolders)) {
+                    await loadFolderItems(_libActiveFolder, forceNetwork);
+                }
             }
-            if (!_libActiveFolder || !folders.some(f => f.name === _libActiveFolder)) {
-                _libActiveFolder = folders[0].name;
-            }
-            foldersEl.innerHTML = folders.map(f => {
-                const disp = f.name === 'Bangumi采集' ? '番薯采集' : f.name;
-                return `
-                <span class="mv-lib-ftab${f.name === _libActiveFolder ? ' is-active' : ''}" data-folder="${_esc(f.name)}">
-                    <span>${_esc(disp)} (${f.count})</span>
-                </span>`;
-            }).join('');
-            foldersEl.querySelectorAll('.mv-lib-ftab').forEach(tab => {
-                tab.onclick = () => {
-                    _libActiveFolder = tab.dataset.folder;
-                    foldersEl.querySelectorAll('.mv-lib-ftab').forEach(t => t.classList.toggle('is-active', t === tab));
-                    loadFolderItems(_libActiveFolder);
-                };
-            });
-            await loadFolderItems(_libActiveFolder);
         } catch (err) {
-            gridEl.innerHTML = `<div class="mv-ph-empty">连接侧车立绘库失败: ${_esc(err.message)}（请先重启新版侧车）</div>`;
+            if (!Array.isArray(_libFoldersCache)) {
+                gridEl.innerHTML = `<div class="mv-ph-empty">连接侧车立绘库失败: ${_esc(err.message)}（请先重启新版侧车）</div>`;
+            }
         }
     };
 
@@ -3915,10 +3943,11 @@ export function switchStudioMainTab(tab) {
     else if (_activeMainTab === 'image') {
         renderImageTab();
         _refreshLorasCache(false).then(() => {
-            if (_activeMainTab === 'image' && !_imgLabBusy) renderImageTab();
+            if (_activeMainTab === 'image' && _imgLabViewMode === 'workbench' && !_imgLabBusy) renderImageTab();
         });
     }
     else if (_activeMainTab === 'studio') renderStudioTab();
+    _syncFloatWorkbenchBtn();
     else if (_activeMainTab === 'settings') {
         requestAnimationFrame(() => _syncSwatchStripFades(overlay));
     }
@@ -4050,10 +4079,11 @@ export async function openStudioModal(tab = 'cast') {
     else if (_activeMainTab === 'image') {
         renderImageTab();
         _refreshLorasCache(false).then(() => {
-            if (_activeMainTab === 'image' && !_imgLabBusy) renderImageTab();
+            if (_activeMainTab === 'image' && _imgLabViewMode === 'workbench' && !_imgLabBusy) renderImageTab();
         });
     }
     else if (_activeMainTab === 'studio') renderStudioTab();
+    _syncFloatWorkbenchBtn();
     syncAllRangeFills(overlay);
 }
 
@@ -4239,6 +4269,7 @@ export function mountStudioModal(ctx, settingsHostHtml) {
                 <button type="button" class="mv-nav-btn" data-main-tab="image"><span>图坊</span></button>
                 <button type="button" class="mv-nav-btn" data-main-tab="settings"><span>设置</span></button>
             </nav>
+            <button type="button" class="mv-lib-float-workbench" id="mv-il-enter-workbench" style="display:none;">${mvIcon('sparkle')}<span>生图台</span></button>
         </div>
     `;
     const appearanceSlot = overlay.querySelector('#mv-appearance-slot');
@@ -4424,10 +4455,17 @@ export function mountStudioModal(ctx, settingsHostHtml) {
         btn.addEventListener('click', () => switchStudioMainTab(btn.dataset.mainTab));
     });
 
+    overlay.querySelector('#mv-il-enter-workbench')?.addEventListener('click', () => {
+        _imgLabViewMode = 'workbench';
+        renderImageTab();
+    });
+
     const sheet = overlay.querySelector('.mv-studio-sheet');
     const handle = overlay.querySelector('#mv-studio-drag-handle');
-    const mainBody = overlay.querySelector('.mv-studio-main');
-    if (sheet && handle) {
+    const headerBar = overlay.querySelector('.mv-studio-header');
+    const mainBody = overlay.querySelector('.mv-studio-body');
+    const dragTargets = [handle, headerBar].filter(Boolean);
+    if (sheet && dragTargets.length) {
         let dragging = false;
         let activePtr = null;
         let startY = 0;
@@ -4436,16 +4474,17 @@ export function mountStudioModal(ctx, settingsHostHtml) {
         const EXPAND_THRESHOLD = -42;
         const RETRACT_THRESHOLD = 55;
 
-        handle.addEventListener('pointerdown', e => {
+        const onDown = (tgt) => (e) => {
             if (e.button !== 0 && e.pointerType === 'mouse') return;
+            if (e.target.closest('button, nav, a, input, select')) return;
             dragging = true;
             activePtr = e.pointerId;
             startY = e.clientY;
             dragY = 0;
             sheet.style.transition = 'none';
-            handle.setPointerCapture(e.pointerId);
-        });
-        handle.addEventListener('pointermove', e => {
+            try { tgt.setPointerCapture(e.pointerId); } catch {}
+        };
+        const onMove = (e) => {
             if (!dragging || e.pointerId !== activePtr) return;
             dragY = e.clientY - startY;
             if (dragY > 0) {
@@ -4453,8 +4492,8 @@ export function mountStudioModal(ctx, settingsHostHtml) {
             } else {
                 sheet.style.transform = '';
             }
-        });
-        const endDrag = e => {
+        };
+        const endDrag = (e) => {
             if (!dragging || e.pointerId !== activePtr) return;
             dragging = false;
             activePtr = null;
@@ -4469,8 +4508,12 @@ export function mountStudioModal(ctx, settingsHostHtml) {
                 closeStudioModal();
             }
         };
-        handle.addEventListener('pointerup', endDrag);
-        handle.addEventListener('pointercancel', endDrag);
+        dragTargets.forEach(tgt => {
+            tgt.addEventListener('pointerdown', onDown(tgt));
+            tgt.addEventListener('pointermove', onMove);
+            tgt.addEventListener('pointerup', endDrag);
+            tgt.addEventListener('pointercancel', endDrag);
+        });
 
         if (mainBody) {
             let touchStartY = 0;
@@ -4480,7 +4523,6 @@ export function mountStudioModal(ctx, settingsHostHtml) {
             mainBody.addEventListener('touchmove', (e) => {
                 const curY = e.touches?.[0]?.clientY || 0;
                 const dy = curY - touchStartY;
-                // 向上滑动且超过 36px 时自动扩充面板抵到顶栏，留出更大操作空间
                 if (dy < -36 && !sheet.classList.contains('is-expanded')) {
                     sheet.classList.add('is-expanded');
                 }

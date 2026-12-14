@@ -2510,7 +2510,7 @@ def list_library_folders() -> dict:
                 if not has_bgm:
                     try:
                         mdata = json.loads(mf.read_text(encoding="utf-8"))
-                        if mdata.get("bgm_id") or mdata.get("source") == "bangumi":
+                        if mdata.get("bangumi_id") or mdata.get("bgm_id") or mdata.get("source") == "bangumi":
                             has_bgm = True
                     except Exception:
                         pass
@@ -2571,6 +2571,7 @@ def list_library_items(folder: str = "") -> dict:
                 "char_key": ckey,
                 "char_name": meta.get("char_name", ckey),
                 "bangumi_id": meta.get("bangumi_id"),
+                "mtime": int(mf.stat().st_mtime),
                 "promo_url": f"/library/image/{quote(fname)}/{quote(ckey)}/promo.png" if promo_file.is_file() else (stands[0]["original_url"] if stands else ""),
                 "active_stand": active_sid,
                 "stands": stands,
@@ -2581,14 +2582,29 @@ def list_library_items(folder: str = "") -> dict:
 
 
 @app.get("/library/image/{folder_name}/{char_key}/{filename}")
-def get_library_image(folder_name: str, char_key: str, filename: str) -> FileResponse:
+def get_library_image(folder_name: str, char_key: str, filename: str, w: int = 0) -> FileResponse:
     fname = _safe_lib_folder(folder_name)
     safe_ck = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in char_key)[:64]
     safe_fn = Path(filename).name
     target = PORTRAIT_LIB_DIR / fname / safe_ck / safe_fn
     if not target.is_file():
         raise HTTPException(status_code=404, detail="图片不存在")
-    return FileResponse(target, media_type="image/png", headers={"Cache-Control": "no-cache"})
+    if w and 48 <= w <= 640:
+        try:
+            from PIL import Image
+            thumb_dir = target.parent / "_thumbs"
+            thumb_dir.mkdir(exist_ok=True)
+            thumb_path = thumb_dir / f"{safe_fn}.w{w}.webp"
+            if not thumb_path.is_file() or thumb_path.stat().st_mtime < target.stat().st_mtime:
+                with Image.open(target) as im:
+                    if im.mode not in ("RGB", "RGBA"):
+                        im = im.convert("RGBA")
+                    im.thumbnail((w, w * 2), Image.Resampling.LANCZOS)
+                    im.save(thumb_path, format="WEBP", quality=82, method=4)
+            return FileResponse(thumb_path, media_type="image/webp", headers={"Cache-Control": "public, max-age=86400"})
+        except Exception:
+            pass
+    return FileResponse(target, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.post("/library/items/save")
