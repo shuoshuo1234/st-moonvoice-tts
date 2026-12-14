@@ -782,6 +782,45 @@ async function _extractDominantPortraitColor(imgUrl, isCutout = false) {
     return best ? _hslToHex(best.h, best.s, best.l) : null;
 }
 
+function _autoFrameCastCutout(img) {
+    if (!img || img.dataset.mvFramed === '1') return;
+    img.dataset.mvFramed = '1';
+    try {
+        const cw = 64;
+        const ch = 80;
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, cw, ch);
+        const data = ctx.getImageData(0, 0, cw, ch).data;
+        let minX = cw, maxX = -1, minY = ch, maxY = -1;
+        // 重点统计上半身（前 55% 高度）的实际不透明宽度，区分 Q 版大头与七头身细长立绘
+        const scanH = Math.floor(ch * 0.55);
+        for (let y = 0; y < scanH; y++) {
+            for (let x = 0; x < cw; x++) {
+                if (data[(y * cw + x) * 4 + 3] > 28) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX <= minX) return;
+        const widthRatio = (maxX - minX + 1) / cw;
+        const topPadRatio = minY / ch;
+        // 目标让头肩实体宽度占容器 ~72%：宽头 Q 版保持 1.0，细长七头身自动放大到 ~1.65
+        const targetScale = Math.max(1.0, Math.min(1.68, 0.72 / widthRatio));
+        const liftPct = topPadRatio > 0.08 ? -Math.round((topPadRatio - 0.04) * 55) : 0;
+        img.style.transformOrigin = 'center top';
+        img.style.transform = `translateY(${liftPct}%) scale(${targetScale.toFixed(2)})`;
+    } catch {
+        // 跨域或 canvas 不可用时保持默认 1.0 比例
+    }
+}
+
 export function renderCastTab() {
     const root = document.getElementById('mv-studio-tab-cast');
     if (!root || !_ctx) return;
@@ -856,7 +895,7 @@ export function renderCastTab() {
         const cardBgHtml = !comfyEnabled
             ? _renderBannerAvatarBg(voiceObj)
             : (cutoutBgUrl
-                ? `<img class="mv-cast-cutout-img" src="${_esc(cutoutBgUrl)}" alt="" aria-hidden="true">`
+                ? `<img class="mv-cast-cutout-img" crossorigin="anonymous" src="${_esc(cutoutBgUrl)}" alt="" aria-hidden="true">`
                 : (origBgUrl ? `<img class="mv-cast-flat-img" src="${_esc(origBgUrl)}" alt="" aria-hidden="true">` : _renderBannerAvatarBg(voiceObj)));
         const portraitHitboxHtml = (comfyEnabled && pInfo)
             ? `<button type="button" class="mv-cast-portrait-hitbox" data-char="${_esc(charName)}" title="点击查看/切换/删除「${_esc(charName)}」的历史立绘"></button>`
@@ -1005,6 +1044,10 @@ export function renderCastTab() {
             _ctx.saveSettings();
             renderCastTab();
         });
+    });
+    root.querySelectorAll('.mv-cast-cutout-img').forEach(img => {
+        if (img.complete && img.naturalWidth > 0) _autoFrameCastCutout(img);
+        else img.addEventListener('load', () => _autoFrameCastCutout(img), { once: true });
     });
     root.querySelectorAll('.mv-cast-del-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
