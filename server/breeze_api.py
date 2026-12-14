@@ -2501,8 +2501,20 @@ def list_library_folders() -> dict:
     for d in sorted(PORTRAIT_LIB_DIR.iterdir()):
         if not d.is_dir():
             continue
-        cnt = sum(1 for sub in d.iterdir() if sub.is_dir() and (sub / "meta.json").is_file())
-        folders.append({"name": d.name, "count": cnt})
+        cnt = 0
+        has_bgm = d.name in ("Bangumi采集", "番薯采集")
+        for sub in d.iterdir():
+            mf = sub / "meta.json"
+            if sub.is_dir() and mf.is_file():
+                cnt += 1
+                if not has_bgm:
+                    try:
+                        mdata = json.loads(mf.read_text(encoding="utf-8"))
+                        if mdata.get("bgm_id") or mdata.get("source") == "bangumi":
+                            has_bgm = True
+                    except Exception:
+                        pass
+        folders.append({"name": d.name, "count": cnt, "source": "bangumi" if has_bgm else "personal"})
     return {"ok": True, "folders": folders}
 
 

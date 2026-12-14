@@ -2501,9 +2501,11 @@ export function renderImageTab() {
                 <label>画风标签（自动置入提示词最前）</label>
                 <div class="mv-il-style-bar">
                     <div class="mv-il-style-current" id="mv-il-style-current">
-                        ${cfg.styleTag
-                            ? `<span class="mv-il-style-name">${_esc(cfg.styleName || cfg.styleTag)}</span><span class="mv-il-style-tag">${_esc(cfg.styleTag)}</span>`
-                            : `<span class="mv-il-style-empty">默认（未指定画风标签）</span>`}
+                        <div class="mv-il-style-text-wrap">
+                            ${cfg.styleTag
+                                ? `<span class="mv-il-style-name">${_esc(cfg.styleName || cfg.styleTag)}</span><span class="mv-il-style-tag">${_esc(cfg.styleTag)}</span>`
+                                : `<span class="mv-il-style-empty">默认（未指定画风标签）</span>`}
+                        </div>
                     </div>
                     ${cfg.styleTag ? `<button type="button" class="mv-bare-btn mv-il-style-clear" id="mv-il-style-clear" title="清除画风">${mvIcon('close')}</button>` : ''}
                     <button type="button" class="mv-pill-btn mv-pill-ghost mv-il-style-pick" id="mv-il-style-pick">${mvIcon('palette')}<span>画风库</span></button>
@@ -2925,6 +2927,7 @@ let _libActiveFolder = '';
 
 let _libCols = 3;
 let _libSearch = '';
+let _libSourceFilter = '';
 let _libJobPollTimer = null;
 
 async function _renderPortraitLibraryView(root) {
@@ -2933,17 +2936,18 @@ async function _renderPortraitLibraryView(root) {
     const cardId = typeof _ctx?.getCardId === 'function' ? _ctx.getCardId() : 'default';
     const characters = _ctx?.getMergedCharacterList?.()?.map(c => c.name) || [];
 
+    const _isBgmLink = (v) => /(?:https?:\/\/|bangumi\.tv|bgm\.tv|\/subject\/|\/character\/)/i.test(String(v || '').trim());
+    const initIsLink = _isBgmLink(_libSearch);
+
     root.innerHTML = `
-        <div class="mv-lib-topbar">
-            <span class="mv-lib-title">角色立绘库</span>
-            <input type="search" id="mv-lib-search" class="mv-studio-input mv-lib-search" placeholder="搜索已下载角色..." value="${_esc(_libSearch)}">
-            <div class="mv-lib-cols-seg" id="mv-lib-cols" title="每行显示数量">
-                <button type="button" class="mv-lib-col-btn${_libCols === 2 ? ' is-active' : ''}" data-cols="2">2列</button>
-                <button type="button" class="mv-lib-col-btn${_libCols === 3 ? ' is-active' : ''}" data-cols="3">3列</button>
-                <button type="button" class="mv-lib-col-btn${_libCols === 4 ? ' is-active' : ''}" data-cols="4">4列</button>
+        <div class="mv-lib-bgm-bar">
+            <div class="mv-lib-bgm-input-wrap">
+                <input type="text" id="mv-lib-bgm-q" class="mv-studio-input mv-lib-bgm-input" placeholder="粘贴番薯链接或者搜本地角色名" value="${_esc(_libSearch)}">
+                <button type="button" class="mv-pill-btn mv-lib-bgm-inbtn ${initIsLink ? 'is-pink' : 'is-search'}" id="mv-lib-bgm-go">${initIsLink ? `${mvIcon('sparkle')}<span>采集</span>` : '<span>本地搜索</span>'}</button>
             </div>
-            <button type="button" class="mv-pill-btn mv-pill-primary mv-lib-wb-btn" id="mv-il-enter-workbench">${mvIcon('sparkle')}<span>工作台</span></button>
+            <button type="button" class="mv-pill-btn mv-pill-ghost mv-lib-fanshu-btn" id="mv-lib-fanshu-btn" title="打开或复制 Bangumi 番组计划地址">番薯</button>
         </div>
+        <div id="mv-lib-bgm-panel" style="display:none;"></div>
 
         <div id="mv-lib-job-bar" class="mv-lib-job-bar" style="display:none;">
             <div class="mv-lib-job-info">
@@ -2953,24 +2957,36 @@ async function _renderPortraitLibraryView(root) {
             <button type="button" class="mv-pill-btn mv-pill-ghost mv-btn-danger" id="mv-lib-job-cancel">终止</button>
         </div>
 
-        <div class="mv-lib-bgm-bar">
-            <div class="mv-lib-bgm-input-wrap">
-                <input type="text" id="mv-lib-bgm-q" class="mv-studio-input mv-lib-bgm-input" placeholder="粘贴 Bangumi 作品/角色链接或搜作品名...">
-                <button type="button" class="mv-pill-btn mv-pill-primary mv-lib-bgm-inbtn" id="mv-lib-bgm-go">${mvIcon('sparkle')}<span>采集</span></button>
-            </div>
-            <button type="button" class="mv-pill-btn mv-pill-ghost mv-lib-fanshu-btn" id="mv-lib-fanshu-btn" title="打开或复制 Bangumi 番组计划地址">番薯</button>
+        <div class="mv-lib-source-bar" id="mv-lib-source-bar">
+            <button type="button" class="mv-lib-source-badge${_libSourceFilter === 'fanshu' ? ' is-active' : ''}" data-source="fanshu">番薯采集</button>
+            <button type="button" class="mv-lib-source-badge${_libSourceFilter === 'personal' ? ' is-active' : ''}" data-source="personal">个人</button>
         </div>
-        <div id="mv-lib-bgm-panel" style="display:none;"></div>
 
         <div class="mv-lib-folder-bar">
             <div class="mv-lib-folder-pills" id="mv-lib-folders"></div>
-            <div class="mv-lib-folder-ops">
-                <button type="button" class="mv-bare-text-btn" id="mv-lib-new-folder">+ 新建分类</button>
-                <button type="button" class="mv-bare-text-btn" id="mv-lib-upload-local">${mvIcon('upload')} 上传</button>
-                <input type="file" id="mv-lib-local-file" accept="image/*" style="display:none;">
+        </div>
+
+        <div class="mv-lib-topbar">
+            <span class="mv-lib-title">角色立绘库</span>
+            <div class="mv-lib-topbar-right">
+                <div class="mv-lib-plus-wrap">
+                    <button type="button" class="mv-lib-plus-btn" id="mv-lib-plus-btn" title="上传立绘或新建分类">+</button>
+                    <div class="mv-lib-plus-menu" id="mv-lib-plus-menu" style="display:none;">
+                        <button type="button" id="mv-lib-upload-local">${mvIcon('upload')}<span>上传立绘</span></button>
+                        <button type="button" id="mv-lib-new-folder"><span>+ 新建分类</span></button>
+                    </div>
+                    <input type="file" id="mv-lib-local-file" accept="image/*" style="display:none;">
+                </div>
+                <div class="mv-lib-cols-seg" id="mv-lib-cols" title="每行显示数量">
+                    <button type="button" class="mv-lib-col-btn${_libCols === 2 ? ' is-active' : ''}" data-cols="2">2列</button>
+                    <button type="button" class="mv-lib-col-btn${_libCols === 3 ? ' is-active' : ''}" data-cols="3">3列</button>
+                    <button type="button" class="mv-lib-col-btn${_libCols === 4 ? ' is-active' : ''}" data-cols="4">4列</button>
+                </div>
             </div>
         </div>
+
         <div id="mv-lib-grid" class="mv-lib-grid" data-cols="${_libCols}" style="--mv-lib-cols:${_libCols};max-height:none;"><div class="mv-ph-empty">加载中...</div></div>
+        <button type="button" class="mv-lib-float-workbench" id="mv-il-enter-workbench">${mvIcon('sparkle')}<span>生图台</span></button>
     `;
 
     root.querySelector('#mv-il-enter-workbench').onclick = () => {
@@ -3266,9 +3282,49 @@ async function _renderPortraitLibraryView(root) {
         });
     };
 
-    modal.querySelector('#mv-lib-search')?.addEventListener('input', (e) => {
-        _libSearch = e.target.value || '';
-        renderGridItems();
+    const bgmInpEl = modal.querySelector('#mv-lib-bgm-q');
+    const bgmGoBtn = modal.querySelector('#mv-lib-bgm-go');
+    const _syncSmartInputBtn = () => {
+        if (!bgmInpEl || !bgmGoBtn) return;
+        const val = (bgmInpEl.value || '').trim();
+        const isLink = _isBgmLink(val);
+        bgmGoBtn.classList.toggle('is-pink', isLink);
+        bgmGoBtn.classList.toggle('is-search', !isLink);
+        bgmGoBtn.innerHTML = isLink ? `${mvIcon('sparkle')}<span>采集</span>` : '<span>本地搜索</span>';
+    };
+    bgmInpEl?.addEventListener('input', () => {
+        _syncSmartInputBtn();
+        const val = (bgmInpEl.value || '').trim();
+        if (_isBgmLink(val)) {
+            if (_libSearch) {
+                _libSearch = '';
+                renderGridItems();
+            }
+        } else {
+            _libSearch = val;
+            renderGridItems();
+        }
+    });
+
+    const plusBtn = modal.querySelector('#mv-lib-plus-btn');
+    const plusMenu = modal.querySelector('#mv-lib-plus-menu');
+    if (plusBtn && plusMenu) {
+        plusBtn.onclick = (e) => {
+            e.stopPropagation();
+            plusMenu.style.display = plusMenu.style.display === 'none' ? 'flex' : 'none';
+        };
+        modal.addEventListener('click', (e) => {
+            if (!e.target.closest('.mv-lib-plus-wrap')) plusMenu.style.display = 'none';
+        });
+    }
+
+    modal.querySelectorAll('.mv-lib-source-badge').forEach(badge => {
+        badge.onclick = () => {
+            const src = badge.dataset.source || '';
+            _libSourceFilter = (_libSourceFilter === src) ? '' : src;
+            modal.querySelectorAll('.mv-lib-source-badge').forEach(b => b.classList.toggle('is-active', b.dataset.source === _libSourceFilter));
+            refreshLibrary();
+        };
     });
 
     const loadFolderItems = async (folder) => {
@@ -3286,37 +3342,32 @@ async function _renderPortraitLibraryView(root) {
     const refreshLibrary = async () => {
         try {
             const res = await fetchLibraryFolders(sidecarOrigin);
-            const folders = Array.isArray(res?.folders) ? res.folders : [];
+            const allFolders = Array.isArray(res?.folders) ? res.folders : [];
+            const isFanshuFolder = (f) => f?.source === 'bangumi' || f?.name === 'Bangumi采集' || f?.name === '番薯采集';
+            const folders = _libSourceFilter === 'fanshu'
+                ? allFolders.filter(isFanshuFolder)
+                : (_libSourceFilter === 'personal' ? allFolders.filter(f => !isFanshuFolder(f)) : allFolders);
             if (!folders.length) {
-                foldersEl.innerHTML = '<span style="font-size:0.78em;opacity:0.7;">暂无分类文件夹</span>';
-                gridEl.innerHTML = '<div class="mv-ph-empty">请先新建分类或直接用 Bangumi 采集。</div>';
+                foldersEl.innerHTML = `<span style="font-size:0.78em;opacity:0.7;">${_libSourceFilter ? '该来源暂无分类' : '暂无分类'}</span>`;
+                _currentFolderItems = [];
+                gridEl.innerHTML = '<div class="mv-ph-empty">暂无立绘，可粘贴番薯链接采集或点右上角「+」上传。</div>';
                 return;
             }
             if (!_libActiveFolder || !folders.some(f => f.name === _libActiveFolder)) {
                 _libActiveFolder = folders[0].name;
             }
-            foldersEl.innerHTML = folders.map(f => `
+            foldersEl.innerHTML = folders.map(f => {
+                const disp = f.name === 'Bangumi采集' ? '番薯采集' : f.name;
+                return `
                 <span class="mv-lib-ftab${f.name === _libActiveFolder ? ' is-active' : ''}" data-folder="${_esc(f.name)}">
-                    <span>${_esc(f.name)} (${f.count})</span>
-                    <button type="button" class="mv-lib-fdel" data-del-folder="${_esc(f.name)}" title="删除分类">×</button>
-                </span>
-            `).join('');
+                    <span>${_esc(disp)} (${f.count})</span>
+                </span>`;
+            }).join('');
             foldersEl.querySelectorAll('.mv-lib-ftab').forEach(tab => {
-                tab.onclick = (e) => {
-                    if (e.target.closest('.mv-lib-fdel')) return;
+                tab.onclick = () => {
                     _libActiveFolder = tab.dataset.folder;
                     foldersEl.querySelectorAll('.mv-lib-ftab').forEach(t => t.classList.toggle('is-active', t === tab));
                     loadFolderItems(_libActiveFolder);
-                };
-            });
-            foldersEl.querySelectorAll('.mv-lib-fdel').forEach(btn => {
-                btn.onclick = async (e) => {
-                    e.stopPropagation();
-                    const fn = btn.dataset.delFolder;
-                    if (!confirm(`确定删除整个「${fn}」分类文件夹及里面所有立绘吗？`)) return;
-                    await deleteLibraryFolder(sidecarOrigin, fn);
-                    if (_libActiveFolder === fn) _libActiveFolder = '';
-                    await refreshLibrary();
                 };
             });
             await loadFolderItems(_libActiveFolder);
@@ -3326,6 +3377,7 @@ async function _renderPortraitLibraryView(root) {
     };
 
     modal.querySelector('#mv-lib-new-folder').onclick = async () => {
+        if (plusMenu) plusMenu.style.display = 'none';
         const fn = (prompt('输入新分类文件夹名称（如：罗小黑战记）：', '') || '').trim();
         if (!fn) return;
         await createLibraryFolder(sidecarOrigin, fn);
@@ -3334,7 +3386,10 @@ async function _renderPortraitLibraryView(root) {
     };
 
     const localInp = modal.querySelector('#mv-lib-local-file');
-    modal.querySelector('#mv-lib-upload-local').onclick = () => localInp.click();
+    modal.querySelector('#mv-lib-upload-local').onclick = () => {
+        if (plusMenu) plusMenu.style.display = 'none';
+        localInp.click();
+    };
     localInp.onchange = () => {
         const file = localInp.files?.[0];
         localInp.value = '';
@@ -3514,8 +3569,21 @@ async function _renderPortraitLibraryView(root) {
             fm.remove();
         };
     });
-    modal.querySelector('#mv-lib-bgm-go').onclick = () => runBgmInspect();
-    modal.querySelector('#mv-lib-bgm-q').onkeydown = (e) => { if (e.key === 'Enter') runBgmInspect(); };
+    modal.querySelector('#mv-lib-bgm-go').onclick = () => {
+        const v = (bgmInpEl?.value || '').trim();
+        if (_isBgmLink(v)) runBgmInspect(v);
+        else {
+            _libSearch = v;
+            renderGridItems();
+            bgmInpEl?.focus();
+        }
+    };
+    modal.querySelector('#mv-lib-bgm-q').onkeydown = (e) => {
+        if (e.key === 'Enter') {
+            const v = (bgmInpEl?.value || '').trim();
+            if (_isBgmLink(v)) runBgmInspect(v);
+        }
+    };
 
     await refreshLibrary();
     if (await syncJobBar()) startJobPolling();
@@ -4358,12 +4426,15 @@ export function mountStudioModal(ctx, settingsHostHtml) {
 
     const sheet = overlay.querySelector('.mv-studio-sheet');
     const handle = overlay.querySelector('#mv-studio-drag-handle');
+    const mainBody = overlay.querySelector('.mv-studio-main');
     if (sheet && handle) {
         let dragging = false;
         let activePtr = null;
         let startY = 0;
         let dragY = 0;
         const CLOSE_THRESHOLD = 110;
+        const EXPAND_THRESHOLD = -42;
+        const RETRACT_THRESHOLD = 55;
 
         handle.addEventListener('pointerdown', e => {
             if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -4376,19 +4447,45 @@ export function mountStudioModal(ctx, settingsHostHtml) {
         });
         handle.addEventListener('pointermove', e => {
             if (!dragging || e.pointerId !== activePtr) return;
-            dragY = Math.max(0, e.clientY - startY);
-            sheet.style.transform = `translateY(${dragY}px)`;
+            dragY = e.clientY - startY;
+            if (dragY > 0) {
+                sheet.style.transform = `translateY(${dragY}px)`;
+            } else {
+                sheet.style.transform = '';
+            }
         });
         const endDrag = e => {
             if (!dragging || e.pointerId !== activePtr) return;
             dragging = false;
             activePtr = null;
             sheet.style.transition = '';
-            if (dragY > CLOSE_THRESHOLD) closeStudioModal();
-            else sheet.style.transform = '';
+            sheet.style.transform = '';
+            const isExpanded = sheet.classList.contains('is-expanded');
+            if (dragY < EXPAND_THRESHOLD) {
+                sheet.classList.add('is-expanded');
+            } else if (isExpanded && dragY > RETRACT_THRESHOLD) {
+                sheet.classList.remove('is-expanded');
+            } else if (!isExpanded && dragY > CLOSE_THRESHOLD) {
+                closeStudioModal();
+            }
         };
         handle.addEventListener('pointerup', endDrag);
         handle.addEventListener('pointercancel', endDrag);
+
+        if (mainBody) {
+            let touchStartY = 0;
+            mainBody.addEventListener('touchstart', (e) => {
+                touchStartY = e.touches?.[0]?.clientY || 0;
+            }, { passive: true });
+            mainBody.addEventListener('touchmove', (e) => {
+                const curY = e.touches?.[0]?.clientY || 0;
+                const dy = curY - touchStartY;
+                // 向上滑动且超过 36px 时自动扩充面板抵到顶栏，留出更大操作空间
+                if (dy < -36 && !sheet.classList.contains('is-expanded')) {
+                    sheet.classList.add('is-expanded');
+                }
+            }, { passive: true });
+        }
     }
 
     return document.getElementById('breezetts2-settings-host');
