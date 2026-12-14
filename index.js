@@ -3991,7 +3991,7 @@ export function onUpdate() {
             if (!trimmed) continue;
             const parsed = parseVNLine(trimmed);
             if (parsed) {
-                if (skipNarrator && isNarratorCharacter(parsed.character)) continue;
+                if (skipNarrator && isNarratorSpeaker(parsed.character)) continue;
                 vnLines.push({ original: trimmed, parsed: parsed, voice: voiceMap[parsed.character], scene: parsed.scene || null });
             }
         }
@@ -4224,7 +4224,7 @@ export function onUpdate() {
             const parsed = parseVNLine(trimmed);
             if (parsed) {
                 hadParsedVNLine = true;
-                if (skipNarrator && isNarratorCharacter(parsed.character)) continue;
+                if (skipNarrator && isNarratorSpeaker(parsed.character)) continue;
                 let voice = voiceMap[parsed.character];
                 if (!voice) {
                     const npcVoice = resolveNpcVoice(parsed.character, parsed.voiceTag);
