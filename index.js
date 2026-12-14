@@ -849,6 +849,7 @@ export function onUpdate() {
             const payload = {
                 dataUrl,
                 seed: built.seed,
+                prompt: promptText,
                 refUsed: (matchedCharName && hasPortrait) ? matchedCharName : '',
                 refMissing: Boolean(refChar && !hasPortrait),
                 targetChar: refChar,
@@ -939,6 +940,20 @@ export function onUpdate() {
         `;
     }
 
+    function _getIllusChatKey() {
+        try {
+            const cid = getContext()?.chatId || 'default';
+            return _mvParaHash(String(cid));
+        } catch {
+            return 'default';
+        }
+    }
+
+    function _buildInlineIllusKey(cardId, mesId, idx, normChar, promptText) {
+        const hash = _mvParaHash(`${normChar || ''}|${promptText || ''}`);
+        return `${cardId}::${_getIllusChatKey()}::${mesId || 'x'}::${idx}::${hash}`;
+    }
+
     function _buildInlineCardHtml(key, normChar, fidRaw, promptText) {
         const fidAttr = fidRaw !== null && fidRaw !== undefined && fidRaw !== '' ? ` data-fidelity="${escapeHtmlAttrText(String(fidRaw))}"` : '';
         return `<div class="mv-inline-illus-card" data-illus-key="${escapeHtmlAttrText(key)}" data-char="${encodeURIComponent(normChar || '')}"${fidAttr} data-prompt="${encodeURIComponent(promptText)}"></div>`;
@@ -963,7 +978,7 @@ export function onUpdate() {
                 const promptText = String(q1 || q2 || q3 || '').trim();
                 if (!promptText) return full;
                 replaced = true;
-                const key = `${cardId}::${mesId || 'x'}::${idx++}`;
+                const key = _buildInlineIllusKey(cardId, mesId, idx++, normChar, promptText);
                 return _buildInlineCardHtml(key, normChar, fidRaw, promptText);
             });
         }
@@ -974,7 +989,7 @@ export function onUpdate() {
         const rawDirectives = rawMes ? extractImageDirectives(rawMes) : [];
         if (rawDirectives.length > 0) {
             for (const dir of rawDirectives) {
-                const key = `${cardId}::${mesId || 'x'}::${dir.index}`;
+                const key = _buildInlineIllusKey(cardId, mesId, dir.index, dir.charName, dir.prompt);
                 if (html.includes(`data-illus-key="${escapeHtmlAttrText(key)}"`)) continue;
                 const escPrompt = dir.prompt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
                 const quoteOnlyRe = new RegExp(`(?:<q[^>]*>\\s*)?(?:“|&quot;|")?${escPrompt}(?:”|&quot;|")?(?:\\s*<\\/q>)?`);
@@ -998,7 +1013,9 @@ export function onUpdate() {
             const key = cardEl.dataset.illusKey || '';
             if (!key) return;
             getIllusCache(key).then(cached => {
-                if (cached?.dataUrl) {
+                const expectedPrompt = decodeURIComponent(cardEl.dataset.prompt || '');
+                const promptMatches = !cached?.prompt || !expectedPrompt || cached.prompt === expectedPrompt;
+                if (cached?.dataUrl && promptMatches) {
                     if (mvCollapsedIllusKeys.has(key) || cardEl.dataset.collapsed === '1') {
                         _collapseInlineCard(cardEl, cached);
                     } else {
@@ -3974,6 +3991,7 @@ export function onUpdate() {
                 const payload = {
                     dataUrl,
                     seed: built.seed,
+                    prompt: promptText,
                     refUsed: portraitRefChar,
                     refMissing: false,
                 };
@@ -9668,7 +9686,7 @@ export function onUpdate() {
             btn.innerHTML = mvIcon('camera');
             pEl.appendChild(btn);
 
-            const key = `para_${cardId}_${mesId}_${_mvParaHash(cleanText)}`;
+            const key = `para_${cardId}_${_getIllusChatKey()}_${mesId}_${_mvParaHash(cleanText)}`;
             if (!pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
                 getIllusCache(key).then(cached => {
                     if (cached?.dataUrl && document.body.contains(pEl) && !pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
@@ -9695,7 +9713,7 @@ export function onUpdate() {
             const pronoun = String(refVoiceTag || '').startsWith('女') ? '她' : '他';
             promptText = promptText.split(refCharName).join(pronoun);
         }
-        const key = `para_${getCardId()}_${getMessageId(msgEl) || '0'}_${_mvParaHash(paraText)}`;
+        const key = `para_${getCardId()}_${_getIllusChatKey()}_${getMessageId(msgEl) || '0'}_${_mvParaHash(paraText)}`;
         let cardEl = pEl.nextElementSibling;
         if (!cardEl || !cardEl.classList?.contains('mv-inline-illus-card')) {
             cardEl = document.createElement('div');
