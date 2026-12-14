@@ -9084,7 +9084,7 @@ export function onUpdate() {
                                 }
                             }
                             if (corpusText && !hadCorpusPlaceholder) {
-                                imgParts.push(`【当前角色卡生图底盘语料库（单主角生图时自动前置 2~3 个底盘词）】\n${corpusText}`);
+                                imgParts.push(`【当前角色卡生图底盘语料库（由插件在生图时自动前置，或仅在多人无参考场景按需选用，切勿在引号描述中写出角色名字）】\n${corpusText}`);
                             }
                             const imgContent = imgParts.join('\n\n').trim();
                             if (imgContent && Array.isArray(eventData?.chat)) {
