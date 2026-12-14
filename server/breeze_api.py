@@ -720,7 +720,7 @@ def health() -> JSONResponse:
     })
 
 
-DEFAULT_SCRIPT_UPDATE_URL = "https://raw.githubusercontent.com/shuoshuo1234/st-moonvoice-tts/dev/server/breeze_api.py"
+DEFAULT_SCRIPT_UPDATE_URL = "https://raw.githubusercontent.com/shuoshuo1234/st-moonvoice-tts/main/server/breeze_api.py"
 
 
 def _fetch_remote_script_text(url: str) -> str:
