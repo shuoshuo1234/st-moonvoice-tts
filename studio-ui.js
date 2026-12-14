@@ -151,7 +151,7 @@ const _fallbackComfyCfg = {
     styleName: 'Anime Style（日系二次元）',
     styleTag: 'Anime Style',
     styleCleared: false,
-    portraitTemplate: '全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头',
+    portraitTemplate: 'solo，全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头',
 };
 
 const IMGLAB_MEM_KEY = 'mv_imglab_mem_v1';
@@ -535,7 +535,7 @@ function _renderPortraitEditorView(root, charName) {
     const ts = Date.now();
     const origSrc = pInfo?.original_url ? `${sidecarOrigin}${pInfo.original_url}&t=${ts}` : '';
     const cutSrc = pInfo?.cutout_url ? `${sidecarOrigin}${pInfo.cutout_url}&t=${ts}` : '';
-    const defaultPrompt = _aiPortraitPrompt || (cfg.portraitTemplate || '全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头');
+    const defaultPrompt = _aiPortraitPrompt || (cfg.portraitTemplate || 'solo，全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头');
 
     root.innerHTML = `
         <div class="mv-wiz-card">
@@ -2806,7 +2806,7 @@ export function renderImageTab() {
         _saveComfySettings();
     });
     root.querySelector('#mv-il-fill-tpl')?.addEventListener('click', () => {
-        _imgLabPrompt = cfg.portraitTemplate || '全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头';
+        _imgLabPrompt = cfg.portraitTemplate || 'solo，全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头';
         if (promptEl) promptEl.value = _imgLabPrompt;
         _saveComfySettings();
     });
@@ -3375,7 +3375,7 @@ async function _renderPortraitLibraryView(root) {
                     const cfg = _getComfyCfg();
                     _imgLabRefDataUrl = dataUrl;
                     _imgLabLibTarget = { folderName: _libActiveFolder, charName: it.char_name || '' };
-                    _imgLabPrompt = cfg.portraitTemplate || '全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头';
+                    _imgLabPrompt = cfg.portraitTemplate || 'solo，全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头';
                     cfg.sizePreset = '768x1024';
                     cfg.width = 768;
                     cfg.height = 1024;

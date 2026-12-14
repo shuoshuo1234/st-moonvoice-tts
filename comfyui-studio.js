@@ -31,7 +31,7 @@ export const IMAGE_FREQ_MODES = [
     },
     {
         id: 'off',
-        label: '暂停 AI 出图（0 张 · 仅手动点生图）',
+        label: '手动点击段落出图（0 张 · 点击正文段落生图）',
         rule: '',
     },
 ];

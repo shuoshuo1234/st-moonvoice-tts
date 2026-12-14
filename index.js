@@ -243,7 +243,7 @@ export function onUpdate() {
             styleId: 'c3bead11ff0f5a71aff50391744dc0d4',
             styleName: 'Anime Style（日系二次元）',
             styleTag: 'Anime Style',
-            portraitTemplate: '全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头',
+            portraitTemplate: 'solo，全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头',
             charChassisMap: {},
             customChassisTags: [],
             syncCorpusToPrompt: true,
@@ -3947,6 +3947,7 @@ export function onUpdate() {
         const settings = getSettings();
         // 先处理正文中的 [画面|...] 生图指令（即使关闭语音或听书模式也照常渲染）
         processInlineImageDirectives(msg, mesText);
+        _injectParagraphIllusButtons(msg, mesText);
         if (settings.ttsEnabled === false || settings.enableInline === false) { mesText.dataset.breezetts2Injected = 'true'; return; }
 
         const mode = settings.parsingMode || 'gal';
@@ -5359,7 +5360,7 @@ export function onUpdate() {
         document.querySelectorAll('.mes[is_user="false"]').forEach(msg => {
             const mesText = msg.querySelector('.mes_text');
             if (mesText) {
-                mesText.querySelectorAll('.breezetts2-voice-icon, .breezetts2-char-badge, .breezetts2-kaomoji-stage').forEach(el => el.remove());
+                mesText.querySelectorAll('.breezetts2-voice-icon, .breezetts2-char-badge, .breezetts2-kaomoji-stage, .mv-para-illus-btn').forEach(el => el.remove());
                 mesText.querySelectorAll('.breezetts2-inline-play, .breezetts2-inline-regen, .breezetts2-dialogue, .breezetts2-dialogue-viewport, .breezetts2-dialogue-inner').forEach(el => {
                     if (el.classList.contains('breezetts2-dialogue') || el.classList.contains('breezetts2-dialogue-viewport') || el.classList.contains('breezetts2-dialogue-inner')) { el.replaceWith(...el.childNodes); } else { el.remove(); }
                 });
@@ -6612,6 +6613,7 @@ export function onUpdate() {
             const cfg = getComfyConfig();
             cfg.imageFreqMode = e.target.value || 'rich';
             saveSettings();
+            refreshAllMessages();
         };
         const sfxDetails = panel.querySelector('#breezetts2-sfx-tags-details');
         const sfxListEl = panel.querySelector('#breezetts2-sfx-tags-list');
@@ -9535,10 +9537,126 @@ export function onUpdate() {
         observeChatParagraphsForScroll();
     }
 
+    function _mvParaHash(str) {
+        let h = 2166136261;
+        for (let i = 0; i < str.length; i++) {
+            h ^= str.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0).toString(36);
+    }
+
+    function _extractCleanParaText(pEl) {
+        const clone = pEl.cloneNode(true);
+        clone.querySelectorAll('.mv-para-illus-btn, .breezetts2-voice-icon, .breezetts2-char-badge, .breezetts2-kaomoji-stage, .breezetts2-inline-play, .breezetts2-inline-regen').forEach(el => el.remove());
+        return (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+
+    function _injectParagraphIllusButtons(msg, mesText) {
+        if (!mesText) return;
+        const cfg = getComfyConfig();
+        const manualMode = cfg.enabled !== false && cfg.imageFreqMode === 'off';
+        mesText.querySelectorAll('.mv-para-illus-btn').forEach(el => el.remove());
+        if (!manualMode) return;
+
+        const cardId = getCardId();
+        const mesId = getMessageId(msg) || '0';
+        mesText.querySelectorAll('p').forEach(pEl => {
+            if (pEl.closest('.mv-inline-illus-card')) return;
+            const cleanText = _extractCleanParaText(pEl);
+            if (cleanText.length < 15) return;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'mv-para-illus-btn';
+            btn.title = '为此段生图';
+            btn.innerHTML = mvIcon('camera');
+            pEl.appendChild(btn);
+
+            const key = `para_${cardId}_${mesId}_${_mvParaHash(cleanText)}`;
+            if (!pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
+                getIllusCache(key).then(cached => {
+                    if (cached?.dataUrl && document.body.contains(pEl) && !pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
+                        const cardEl = document.createElement('div');
+                        cardEl.className = 'mv-inline-illus-card';
+                        cardEl.dataset.illusKey = key;
+                        cardEl.dataset.char = encodeURIComponent(cached.targetChar || '');
+                        cardEl.dataset.prompt = encodeURIComponent(cleanText);
+                        _renderInlineCardImage(cardEl, cached);
+                        pEl.insertAdjacentElement('afterend', cardEl);
+                    }
+                });
+            }
+        });
+    }
+
+    function _startParagraphIllustrate(pEl, msgEl, paraText, refCharName, refVoiceTag = '') {
+        let promptText = String(paraText || '').trim();
+        if (refCharName) {
+            const pronoun = String(refVoiceTag || '').startsWith('女') ? '她' : '他';
+            promptText = promptText.split(refCharName).join(pronoun);
+        }
+        const key = `para_${getCardId()}_${getMessageId(msgEl) || '0'}_${_mvParaHash(paraText)}`;
+        let cardEl = pEl.nextElementSibling;
+        if (!cardEl || !cardEl.classList?.contains('mv-inline-illus-card')) {
+            cardEl = document.createElement('div');
+            cardEl.className = 'mv-inline-illus-card';
+            pEl.insertAdjacentElement('afterend', cardEl);
+        }
+        cardEl.dataset.illusKey = key;
+        cardEl.dataset.char = encodeURIComponent(refCharName || '');
+        cardEl.dataset.prompt = encodeURIComponent(promptText);
+        _renderInlineCardPlaceholder(cardEl);
+        runInlineCardGeneration(cardEl);
+    }
+
     function setupInlineDelegation() {
         if (window.__breezetts2InlineDelegated) return;
         window.__breezetts2InlineDelegated = true;
         document.addEventListener('click', async (e) => {
+            if (!e.target?.closest?.('.mv-para-ref-popover, .mv-para-illus-btn')) {
+                document.querySelectorAll('.mv-para-ref-popover').forEach(el => el.remove());
+            }
+            const paraBtn = e.target?.closest?.('.mv-para-illus-btn');
+            if (paraBtn) {
+                e.stopPropagation();
+                document.querySelectorAll('.mv-para-ref-popover').forEach(el => el.remove());
+                const pEl = paraBtn.closest('p');
+                const msgEl = paraBtn.closest('.mes');
+                if (!pEl || !msgEl) return;
+                const paraText = _extractCleanParaText(pEl);
+                if (!paraText) return;
+                const knownChars = getMergedCharacterList() || [];
+                const hits = knownChars.filter(c => c?.name && paraText.includes(c.name));
+                if (hits.length === 1) {
+                    _startParagraphIllustrate(pEl, msgEl, paraText, hits[0].name, hits[0].tag);
+                    return;
+                }
+                const candidates = hits.length >= 2 ? hits : knownChars;
+                if (!candidates.length) {
+                    _startParagraphIllustrate(pEl, msgEl, paraText, '', '');
+                    return;
+                }
+                const pop = document.createElement('div');
+                pop.className = 'mv-para-ref-popover';
+                const noRefLabel = hits.length >= 2 ? '无参考(多人)' : '无参考(纯风景)';
+                pop.innerHTML = candidates.map(c =>
+                    `<button type="button" class="mv-para-ref-btn" data-char="${escapeHtmlAttrText(c.name)}" data-tag="${escapeHtmlAttrText(c.tag || '')}">${escapeHtmlAttrText(c.name)}</button>`
+                ).join('') + `<button type="button" class="mv-para-ref-btn is-muted" data-char="">${noRefLabel}</button>`;
+                const rect = paraBtn.getBoundingClientRect();
+                pop.style.top = `${Math.max(12, rect.top - 48 + window.scrollY)}px`;
+                pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 280, rect.left - 120 + window.scrollX))}px`;
+                document.body.appendChild(pop);
+                pop.querySelectorAll('.mv-para-ref-btn').forEach(b => {
+                    b.onclick = (ev) => {
+                        ev.stopPropagation();
+                        const ch = b.dataset.char || '';
+                        const tg = b.dataset.tag || '';
+                        pop.remove();
+                        _startParagraphIllustrate(pEl, msgEl, paraText, ch, tg);
+                    };
+                });
+                return;
+            }
             const illusGen = e.target?.closest?.('.mv-inline-illus-gen, .mv-inline-illus-regen');
             if (illusGen) {
                 e.stopPropagation();

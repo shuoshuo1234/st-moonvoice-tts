@@ -8194,6 +8194,75 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     font-size: 0.65em;
 }
 
+/* ==================== 手动点击段落出图图标与深色玻璃角色悬浮胶囊 ==================== */
+.mv-para-illus-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin-left: 6px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.36;
+    vertical-align: middle;
+    cursor: pointer;
+    transition: opacity 0.14s ease, background 0.14s ease;
+}
+
+.mv-para-illus-btn:hover,
+.mv-para-illus-btn:active {
+    opacity: 0.92;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.mv-para-illus-btn svg {
+    width: 14px;
+    height: 14px;
+}
+
+.mv-para-ref-popover {
+    position: absolute;
+    z-index: 10040;
+    max-width: min(90vw, 320px);
+    padding: 6px 8px;
+    border-radius: 16px;
+    background: rgba(14, 17, 26, 0.78);
+    backdrop-filter: blur(22px) saturate(1.6);
+    -webkit-backdrop-filter: blur(22px) saturate(1.6);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.mv-para-ref-btn {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(242, 245, 252, 0.94);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.mv-para-ref-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.32);
+}
+
+.mv-para-ref-btn.is-muted {
+    background: rgba(255, 255, 255, 0.03);
+    color: rgba(235, 239, 248, 0.62);
+    border-color: rgba(255, 255, 255, 0.08);
+}
+
 @media (max-width: 768px) {
     .mv-lib-float-workbench {
         bottom: calc(64px + env(safe-area-inset-bottom, 0px));
