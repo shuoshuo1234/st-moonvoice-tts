@@ -129,6 +129,7 @@ export function onUpdate() {
         speed: 1.0,
         volume: 1.0,
         parsingMode: 'gal', // 'gal' | 'audiobook' | 'rp'
+        skipNarrator: true, // GAL 模式下跳过 [旁白] 朗读，保留场景特效
         enableInline: true,
         inlineTheme: 'bubble',
         inlineSingleLineScroll: false,
@@ -3984,11 +3985,13 @@ export function onUpdate() {
 
         const lines = textContent.split('\n');
         const vnLines = [];
+        const skipNarrator = settings.skipNarrator !== false;
         for (const line of lines) {
             const trimmed = line.trim();
             if (!trimmed) continue;
             const parsed = parseVNLine(trimmed);
             if (parsed) {
+                if (skipNarrator && isNarratorCharacter(parsed.character)) continue;
                 vnLines.push({ original: trimmed, parsed: parsed, voice: voiceMap[parsed.character], scene: parsed.scene || null });
             }
         }
@@ -4213,11 +4216,15 @@ export function onUpdate() {
         }
 
         // GAL 格式解析
+        const skipNarrator = settings.skipNarrator !== false;
+        let hadParsedVNLine = false;
         for (const line of textContent.split('\n')) {
             const trimmed = line.trim();
             if (!trimmed) continue;
             const parsed = parseVNLine(trimmed);
             if (parsed) {
+                hadParsedVNLine = true;
+                if (skipNarrator && isNarratorCharacter(parsed.character)) continue;
                 let voice = voiceMap[parsed.character];
                 if (!voice) {
                     const npcVoice = resolveNpcVoice(parsed.character, parsed.voiceTag);
@@ -4240,7 +4247,7 @@ export function onUpdate() {
             }
         }
 
-        if (result.length === 0) {
+        if (result.length === 0 && !hadParsedVNLine) {
             const trimmed = textContent.trim();
             if (trimmed) {
                 result.push({ text: trimmed, character: speakerName, voice: speakerVoice, emotion: null, scene: null });
@@ -5750,6 +5757,10 @@ export function onUpdate() {
                                         <input type="text" id="breezetts2-voice" class="text_pole" value="${settings.defaultVoice}" placeholder="留空用音色库首个">
                                     </div>
                                 </div>
+                                <div class="breezetts2-setting-row checkbox-row" style="margin-top:6px;">
+                                    <label for="breezetts2-skip-narrator">跳过旁白（GAL 模式下仅朗读角色台词，保留旁白场景特效）</label>
+                                    <input type="checkbox" id="breezetts2-skip-narrator"${settings.skipNarrator !== false ? ' checked' : ''}>
+                                </div>
                                 <div class="breezetts2-inline-slider-row">
                                     <label>全局音量</label>
                                     <input type="range" id="breezetts2-volume" min="0" max="1" step="0.05" value="${volumeVal}">
@@ -6517,6 +6528,15 @@ export function onUpdate() {
                 saveSettings();
                 refreshAllMessages();
                 // 音频间隔现在是全局设置（所有模式都生效），不再随解析模式显示/隐藏
+            };
+        }
+        const skipNarratorChk = panel.querySelector('#breezetts2-skip-narrator');
+        if (skipNarratorChk) {
+            skipNarratorChk.onchange = (e) => {
+                const s = getSettings();
+                s.skipNarrator = e.target.checked;
+                saveSettings();
+                refreshAllMessages();
             };
         }
 
