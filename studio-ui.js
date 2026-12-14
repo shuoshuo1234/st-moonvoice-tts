@@ -166,49 +166,44 @@ let _stylesCategoriesCache = [];
 let _stylesCatalogLoaded = false;
 let _imgLabMemLoaded = false;
 
+const IMGLAB_PERSIST_OBJ_KEYS = ['charChassisMap', 'customChassisTags', 'charSliderLoraMap', 'sliderLoraDefs'];
+
 function _getComfyCfg() {
+    const liveCfg = (_ctx && typeof _ctx.getComfyConfig === 'function') ? _ctx.getComfyConfig() : null;
+    const target = (liveCfg && typeof liveCfg === 'object') ? liveCfg : _fallbackComfyCfg;
     if (!_imgLabMemLoaded) {
         _imgLabMemLoaded = true;
-        if (_ctx && typeof _ctx.getComfyConfig === 'function') {
-            const c = _ctx.getComfyConfig();
-            if (c && typeof c === 'object') {
-                IMGLAB_MEM_KEYS.forEach(k => {
-                    if (c[k] !== undefined) _fallbackComfyCfg[k] = c[k];
-                });
-                if (c.origin) _fallbackComfyCfg.origin = c.origin;
-                if (c.workflowMode) _fallbackComfyCfg.workflowMode = c.workflowMode;
-                if (c.customWorkflowJson) _fallbackComfyCfg.customWorkflowJson = c.customWorkflowJson;
-                if (c.portraitTemplate) _fallbackComfyCfg.portraitTemplate = c.portraitTemplate;
-            }
-        }
         try {
             const raw = localStorage.getItem(IMGLAB_MEM_KEY);
             if (raw) {
                 const saved = JSON.parse(raw);
                 if (saved && typeof saved === 'object') {
                     IMGLAB_MEM_KEYS.forEach(k => {
-                        if (saved[k] !== undefined) _fallbackComfyCfg[k] = saved[k];
+                        if (target[k] === undefined && saved[k] !== undefined) target[k] = saved[k];
                     });
-                    if (!saved.styleCleared && !saved.styleTag) {
-                        _fallbackComfyCfg.styleId = 'c3bead11ff0f5a71aff50391744dc0d4';
-                        _fallbackComfyCfg.styleName = 'Anime Style（日系二次元）';
-                        _fallbackComfyCfg.styleTag = 'Anime Style';
+                    IMGLAB_PERSIST_OBJ_KEYS.forEach(k => {
+                        if (saved[k] && typeof saved[k] === 'object') {
+                            if (Array.isArray(saved[k])) {
+                                if (!Array.isArray(target[k]) || !target[k].length) target[k] = saved[k];
+                            } else {
+                                if (!target[k] || typeof target[k] !== 'object' || !Object.keys(target[k]).length) {
+                                    target[k] = saved[k];
+                                }
+                            }
+                        }
+                    });
+                    if (!target.styleTag && !target.styleCleared && !saved.styleCleared && !saved.styleTag) {
+                        target.styleId = 'c3bead11ff0f5a71aff50391744dc0d4';
+                        target.styleName = 'Anime Style（日系二次元）';
+                        target.styleTag = 'Anime Style';
                     }
                 }
                 if (typeof saved?.prompt === 'string' && !_imgLabPrompt) _imgLabPrompt = saved.prompt;
                 if (typeof saved?.bindChar === 'string' && !_imgLabBindChar) _imgLabBindChar = saved.bindChar;
             }
         } catch {}
-    } else if (_ctx && typeof _ctx.getComfyConfig === 'function') {
-        const c = _ctx.getComfyConfig();
-        if (c && typeof c === 'object') {
-            _fallbackComfyCfg.origin = c.origin || _fallbackComfyCfg.origin;
-            _fallbackComfyCfg.workflowMode = c.workflowMode || _fallbackComfyCfg.workflowMode;
-            _fallbackComfyCfg.customWorkflowJson = c.customWorkflowJson || _fallbackComfyCfg.customWorkflowJson;
-            _fallbackComfyCfg.portraitTemplate = c.portraitTemplate || _fallbackComfyCfg.portraitTemplate;
-        }
     }
-    return _fallbackComfyCfg;
+    return target;
 }
 
 function _saveComfySettings() {
@@ -216,14 +211,9 @@ function _saveComfySettings() {
     try {
         const snap = { prompt: _imgLabPrompt, bindChar: _imgLabBindChar };
         IMGLAB_MEM_KEYS.forEach(k => { snap[k] = cfg[k]; });
+        IMGLAB_PERSIST_OBJ_KEYS.forEach(k => { if (cfg[k] !== undefined) snap[k] = cfg[k]; });
         localStorage.setItem(IMGLAB_MEM_KEY, JSON.stringify(snap));
     } catch {}
-    if (_ctx && typeof _ctx.getComfyConfig === 'function') {
-        const target = _ctx.getComfyConfig();
-        if (target && typeof target === 'object') {
-            IMGLAB_MEM_KEYS.forEach(k => { target[k] = cfg[k]; });
-        }
-    }
     if (_ctx && typeof _ctx.saveSettings === 'function') _ctx.saveSettings();
 }
 
@@ -2201,6 +2191,7 @@ function _bindWizardEvents(root) {
                     setCharChassisTags(comfyCfg, cardId, activeWizChar, Array.from(wizChassisSet));
                     _saveComfySettings();
                     renderCastTab();
+                    window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: activeWizChar, source: 'cast' } }));
                 },
             });
             const wizSliderVals = getCharSliderLoraValues(comfyCfg, cardId, activeWizChar);
@@ -2843,6 +2834,13 @@ export function renderImageTab() {
                 else chassisState.add(t);
                 btn.classList.toggle('is-on', chassisState.has(t));
                 if (chassisSummaryEl) chassisSummaryEl.textContent = chassisState.size ? ` · 已选 ${Array.from(chassisState).join('、')}` : '';
+                const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar;
+                if (ch) {
+                    setCharChassisTags(cfg, cardId, ch, Array.from(chassisState));
+                    _saveComfySettings();
+                    renderCastTab();
+                    window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: ch, source: 'imglab' } }));
+                }
             };
         });
         chassisGroupsEl.querySelectorAll('.mv-chassis-del').forEach(btn => {
@@ -2852,12 +2850,26 @@ export function renderImageTab() {
                 if (!t) return;
                 cfg.customChassisTags = (cfg.customChassisTags || []).filter(x => x !== t);
                 chassisState.delete(t);
+                const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar;
+                if (ch) {
+                    setCharChassisTags(cfg, cardId, ch, Array.from(chassisState));
+                    renderCastTab();
+                    window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: ch, source: 'imglab' } }));
+                }
                 _saveComfySettings();
                 renderChassisUi();
             };
         });
     };
     renderChassisUi();
+    window.__mvSyncImgLabChassis = (detail = {}) => {
+        if (detail.source === 'imglab') return;
+        const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar || '';
+        if (!ch || (detail.charName && detail.charName !== ch)) return;
+        chassisState.clear();
+        getCharChassisTags(cfg, cardId, ch).forEach(t => chassisState.add(t));
+        renderChassisUi();
+    };
 
     root.querySelector('#mv-il-chassis-add')?.addEventListener('click', () => {
         const inp = root.querySelector('#mv-il-chassis-new');
@@ -2866,6 +2878,12 @@ export function renderImageTab() {
         if (!Array.isArray(cfg.customChassisTags)) cfg.customChassisTags = [];
         if (!cfg.customChassisTags.includes(val)) cfg.customChassisTags.push(val);
         chassisState.add(val);
+        const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar;
+        if (ch) {
+            setCharChassisTags(cfg, cardId, ch, Array.from(chassisState));
+            renderCastTab();
+            window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: ch, source: 'imglab' } }));
+        }
         _saveComfySettings();
         if (inp) inp.value = '';
         renderChassisUi();
@@ -3319,6 +3337,18 @@ async function _renderPortraitLibraryView(root) {
                                 <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-set-stand">设为白底立绘 (3:4+抠图)</button>
                                 <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-set-promo">设为图库封面</button>
                             </div>
+                            ${characters.length ? `
+                                <details class="mv-chassis-box mv-lcm-chassis-box" id="mv-lcm-chassis-box">
+                                    <summary>角色底盘语料库<span id="mv-lcm-chassis-summary"></span></summary>
+                                    <div class="mv-chassis-body">
+                                        <div id="mv-lcm-chassis-groups"></div>
+                                        <div class="mv-chassis-add-row">
+                                            <input type="text" id="mv-lcm-chassis-new" class="mv-studio-input" placeholder="添加自定义底盘词">
+                                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-chassis-add">+ 添加</button>
+                                        </div>
+                                    </div>
+                                </details>
+                            ` : ''}
                             <div class="mv-lcm-bottom-actions">
                                 ${characters.length ? `
                                     <div class="mv-lib-bind-row" style="flex:1;min-width:170px;">
@@ -3334,6 +3364,44 @@ async function _renderPortraitLibraryView(root) {
             `;
 
             cm.querySelector('#mv-lcm-close').onclick = closeCm;
+            const lcmBindSel = cm.querySelector('#mv-lcm-bind-sel');
+            const getLcmTargetChar = () => (boundChar || lcmBindSel?.value || '').trim();
+            const lcmChassisSet = new Set(getCharChassisTags(cfg, cardId, getLcmTargetChar()));
+            const syncLcmChassisSummary = () => {
+                const sEl = cm.querySelector('#mv-lcm-chassis-summary');
+                const ch = getLcmTargetChar();
+                if (!sEl) return;
+                const tagsText = lcmChassisSet.size ? Array.from(lcmChassisSet).join('、') : '未设';
+                sEl.textContent = ch ? `（${ch} · ${tagsText}）` : '';
+            };
+            const bindLcmChassis = () => {
+                if (!cm.querySelector('#mv-lcm-chassis-groups')) return;
+                _bindChassisBoxEvents(cm, {
+                    cfg,
+                    activeSet: lcmChassisSet,
+                    prefix: 'mv-lcm',
+                    onChange: () => {
+                        const ch = getLcmTargetChar();
+                        if (ch) {
+                            setCharChassisTags(cfg, cardId, ch, Array.from(lcmChassisSet));
+                            _saveComfySettings();
+                            renderCastTab();
+                            window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: ch, source: 'libmodal' } }));
+                        }
+                        syncLcmChassisSummary();
+                    },
+                });
+                syncLcmChassisSummary();
+            };
+            bindLcmChassis();
+            if (lcmBindSel) {
+                lcmBindSel.addEventListener('change', () => {
+                    if (boundChar) return;
+                    lcmChassisSet.clear();
+                    getCharChassisTags(cfg, cardId, getLcmTargetChar()).forEach(t => lcmChassisSet.add(t));
+                    bindLcmChassis();
+                });
+            }
             const mainImg = cm.querySelector('#mv-lcm-main-img');
             const refreshModalInPlace = async (nextKeepUrl = '') => {
                 _libItemsCache.delete(_libActiveFolder);
@@ -4486,8 +4554,9 @@ export function mountStudioModal(ctx, settingsHostHtml) {
     _ctx = ctx;
     if (!window.__mvChassisSyncListenerBound) {
         window.__mvChassisSyncListenerBound = true;
-        window.addEventListener('mv-chassis-updated', () => {
+        window.addEventListener('mv-chassis-updated', (e) => {
             try { renderCastTab(); } catch {}
+            try { if (typeof window.__mvSyncImgLabChassis === 'function') window.__mvSyncImgLabChassis(e?.detail || {}); } catch {}
         });
     }
     const existing = document.getElementById(OVERLAY_ID);

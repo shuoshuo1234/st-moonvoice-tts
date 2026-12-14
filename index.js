@@ -3829,6 +3829,14 @@ export function onUpdate() {
 
         const chassisGroupsEl = modal.querySelector('#mv-ci-chassis-groups');
         const chassisCountEl = modal.querySelector('#mv-ci-chassis-count');
+        const syncModalChassisNow = () => {
+            const curRef = (modal.querySelector('#mv-ci-ref')?.value || '').trim();
+            const saveTarget = (curRef || targetChar || '').trim();
+            if (!saveTarget || !modal.querySelector('#mv-ci-save-chassis')?.checked) return;
+            setCharChassisTags(cfg, cardId, saveTarget, Array.from(activeChassisSet));
+            saveSettings();
+            window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: saveTarget, source: 'inline-modal' } }));
+        };
         const bindChassisEvents = () => {
             if (!chassisGroupsEl) return;
             chassisGroupsEl.querySelectorAll('.mv-chassis-pill').forEach(btn => {
@@ -3839,6 +3847,7 @@ export function onUpdate() {
                     else activeChassisSet.add(tag);
                     btn.classList.toggle('is-on', activeChassisSet.has(tag));
                     if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
+                    syncModalChassisNow();
                 };
             });
             chassisGroupsEl.querySelectorAll('.mv-chassis-del').forEach(btn => {
@@ -3852,6 +3861,7 @@ export function onUpdate() {
                     chassisGroupsEl.innerHTML = buildChassisSectionHtml();
                     bindChassisEvents();
                     if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
+                    syncModalChassisNow();
                 };
             });
         };
@@ -3869,6 +3879,7 @@ export function onUpdate() {
             chassisGroupsEl.innerHTML = buildChassisSectionHtml();
             bindChassisEvents();
             if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
+            syncModalChassisNow();
         });
 
         modal.querySelector('#mv-ci-ref')?.addEventListener('change', (e) => {
