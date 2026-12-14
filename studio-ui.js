@@ -3031,9 +3031,14 @@ async function _renderPortraitLibraryView(root) {
             const ts = Date.now();
             const stands = it.stands || [];
             const albums = it.albums || [];
+            const promotedMap = it.album_stands || {};
+            const activeStandIds = new Set(stands.map(s => s.stand_id));
             const allMedia = [];
             stands.forEach(st => allMedia.push({ kind: 'stand', id: st.stand_id, url: `${sidecarOrigin}${st.original_url}?v=${ts}`, active: st.stand_id === it.active_stand }));
-            albums.forEach(al => allMedia.push({ kind: 'album', id: al.album_id, url: `${sidecarOrigin}${al.url}?v=${ts}`, active: false }));
+            albums.forEach(al => {
+                if (promotedMap[al.album_id] && activeStandIds.has(promotedMap[al.album_id])) return;
+                allMedia.push({ kind: 'album', id: al.album_id, url: `${sidecarOrigin}${al.url}?v=${ts}`, active: false });
+            });
             const initialUrl = keepSelectedUrl || (it.promo_url ? `${sidecarOrigin}${it.promo_url}?v=${ts}` : '') || (allMedia[0]?.url || '');
             let selectedMedia = allMedia.find(m => m.url.split('?')[0] === initialUrl.split('?')[0]) || allMedia[0] || { kind: 'stand', id: it.active_stand, url: initialUrl };
             const boundChar = (it.bound_cards && it.bound_cards[cardId]) || '';
@@ -3234,13 +3239,18 @@ async function _renderPortraitLibraryView(root) {
             const boundChar = (it.bound_cards && it.bound_cards[cardId]) || '';
             const stands = it.stands || [];
             const albums = it.albums || [];
+            const promotedMap = it.album_stands || {};
+            const activeStandIds = new Set(stands.map(s => s.stand_id));
             const activeStand = stands.find(s => s.stand_id === it.active_stand) || stands[0];
             const avatarUrl = activeStand?.cutout_url
                 ? `${sidecarOrigin}${activeStand.cutout_url}?w=72&v=${ver}`
                 : (activeStand?.original_url ? `${sidecarOrigin}${activeStand.original_url}?w=72&v=${ver}` : (it.promo_url ? `${sidecarOrigin}${it.promo_url}?w=72&v=${ver}` : ''));
             const miniThumbs = [];
             stands.forEach(st => miniThumbs.push(`${sidecarOrigin}${st.original_url}?w=72&v=${ver}`));
-            albums.forEach(al => miniThumbs.push(`${sidecarOrigin}${al.url}?w=72&v=${ver}`));
+            albums.forEach(al => {
+                if (promotedMap[al.album_id] && activeStandIds.has(promotedMap[al.album_id])) return;
+                miniThumbs.push(`${sidecarOrigin}${al.url}?w=72&v=${ver}`);
+            });
             const uniqueThumbs = maxThumbs > 0 ? [...new Set(miniThumbs)].slice(0, maxThumbs) : [];
             const hasFiveFade = _libCols === 2 && uniqueThumbs.length === 5;
 

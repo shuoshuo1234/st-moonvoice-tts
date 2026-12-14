@@ -2204,6 +2204,18 @@ def _bgm_download_bytes(url: str) -> bytes:
         return resp.read()
 
 
+def _normalize_bgm_url(u: str) -> str:
+    s = str(u or "").strip()
+    if not s:
+        return ""
+    if s.startswith("//"):
+        s = "https:" + s
+    s = re.sub(r"/r/\d+/", "/", s)
+    s = re.sub(r"/pic/crt/[mcs]/", "/pic/crt/l/", s)
+    s = re.sub(r"/pic/photos/character/[mcs]/", "/pic/photos/character/l/", s)
+    return s
+
+
 def _bgm_fetch_album_urls(char_id: int | str) -> list[str]:
     try:
         cid = str(char_id).strip()
@@ -2220,11 +2232,8 @@ def _bgm_fetch_album_urls(char_id: int | str) -> list[str]:
         )
         seen: list[str] = []
         for u in raw_urls:
-            full = ("https:" + u) if u.startswith("//") else u
-            full = re.sub(r"/r/\d+/", "/", full)
-            full = re.sub(r"/pic/crt/[mcs]/", "/pic/crt/l/", full)
-            full = re.sub(r"/pic/photos/character/[mcs]/", "/pic/photos/character/l/", full)
-            if full not in seen:
+            full = _normalize_bgm_url(u)
+            if full and full not in seen:
                 seen.append(full)
             if len(seen) >= 12:
                 break
@@ -2347,8 +2356,9 @@ def _import_single_bgm_item(fdir: Path, it: dict, auto_matting: bool, normalize_
                     continue
 
     urls: list[str] = []
-    if main_url:
-        urls.append(main_url)
+    norm_main = _normalize_bgm_url(main_url)
+    if norm_main:
+        urls.append(norm_main)
     if cid:
         for au in _bgm_fetch_album_urls(cid):
             if au not in urls:
@@ -2359,9 +2369,14 @@ def _import_single_bgm_item(fdir: Path, it: dict, auto_matting: bool, normalize_
         return False
 
     downloaded: list[tuple[str, bytes, float, float]] = []
+    seen_hashes: set[str] = set()
     for u in urls:
         try:
             raw = _bgm_download_bytes(u)
+            digest = hashlib.sha256(raw).hexdigest()
+            if digest in seen_hashes:
+                continue
+            seen_hashes.add(digest)
             ws, ps = _score_portrait_candidate(raw)
             downloaded.append((u, raw, ws, ps))
         except Exception:
@@ -2576,6 +2591,7 @@ def list_library_items(folder: str = "") -> dict:
                 "active_stand": active_sid,
                 "stands": stands,
                 "albums": albums,
+                "album_stands": meta.get("album_stands") if isinstance(meta.get("album_stands"), dict) else {},
                 "bound_cards": meta.get("bound_cards") if isinstance(meta.get("bound_cards"), dict) else {},
             })
     return {"ok": True, "folder_name": fname, "items": items}
