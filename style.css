@@ -8295,6 +8295,22 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     z-index: 4;
 }
 
+.mv-illus-tl-actions {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    z-index: 4;
+}
+
+.mv-inline-illus-delete:hover {
+    background: rgba(185, 42, 55, 0.72);
+    border-color: rgba(255, 130, 140, 0.42);
+    color: #fff;
+}
+
 .mv-illus-overlay-icon {
     width: 26px;
     height: 26px;

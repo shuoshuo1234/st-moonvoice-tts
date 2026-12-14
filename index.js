@@ -684,6 +684,16 @@ export function onUpdate() {
         } catch {}
     }
 
+    async function deleteIllusCache(key) {
+        mvIllusMem.delete(key);
+        const db = await _openIllusDb();
+        if (!db) return;
+        try {
+            const tx = db.transaction('illus', 'readwrite');
+            tx.objectStore('illus').delete(key);
+        } catch {}
+    }
+
     let mvIllusActivePromise = null;
     let mvIllusPendingCards = [];
     let mvIllusDrainRunning = false;
@@ -872,6 +882,9 @@ export function onUpdate() {
         cardEl.innerHTML = `
             <div class="mv-msg-illus-img-wrap">
                 <img class="mv-msg-illus-img" src="${payload.dataUrl}" alt="剧情插画">
+                <div class="mv-illus-tl-actions">
+                    <button type="button" class="mv-illus-overlay-icon mv-inline-illus-delete" title="删除此图">${mvIcon('trash')}</button>
+                </div>
                 <div class="mv-illus-tr-actions">
                     <button type="button" class="mv-illus-overlay-icon mv-inline-illus-tweak" title="微调参数生图">${mvIcon('gear')}</button>
                     <button type="button" class="mv-illus-overlay-icon mv-inline-illus-collapse" title="收起图片"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
@@ -5742,7 +5755,7 @@ export function onUpdate() {
                                     <input type="checkbox" id="breezetts2-master-auto-illus"${settings.comfyui?.autoIllustrate ? ' checked' : ''}>
                                 </div>
                                 <div class="breezetts2-setting-row checkbox-row" style="margin-bottom:0;margin-top:6px;">
-                                    <label for="breezetts2-master-para-illus">手动点击段落生图 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">在非台词正文段落末尾显示相机生图图标，随时点击单段生图；与 AI 自动出图互不冲突。</span></span></label>
+                                    <label for="breezetts2-master-para-illus">手动点击段落生图 <span style="opacity:0.6;font-size:0.86em;">（此功能不稳定）</span> <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">在非台词正文段落末尾显示相机生图图标，随时点击单段生图；与 AI 自动出图互不冲突。</span></span></label>
                                     <input type="checkbox" id="breezetts2-master-para-illus"${settings.comfyui?.manualParaIllustrate !== false ? ' checked' : ''}>
                                 </div>
                                 <div class="breezetts2-setting-row" style="margin-bottom:0;margin-top:6px;">
@@ -9706,7 +9719,15 @@ export function onUpdate() {
                 if (!paraText) return;
                 const knownChars = getMergedCharacterList() || [];
                 const hits = knownChars.filter(c => c?.name && paraText.includes(c.name));
-                if (hits.length === 1) {
+                const isAmbiguousSubject = (charName) => {
+                    const idx = paraText.indexOf(charName);
+                    if (idx < 0) return true;
+                    const before = paraText.slice(0, idx);
+                    if (/(?:^|[，,。！？!?；;：“"「（\s])(?:他|她|它|对方|那人|少年|少女|男子|女子|青年)/.test(before)) return true;
+                    if (/(?:等|向|看|望|对|朝|给|把|被|听|问|跟|和|与|替|帮|叫|让|令|使|离|靠近|抱住|拉住|牵着|望着|看着|盯着|等待|回应)\s*$/.test(before)) return true;
+                    return false;
+                };
+                if (hits.length === 1 && !isAmbiguousSubject(hits[0].name)) {
                     _startParagraphIllustrate(pEl, msgEl, paraText, hits[0].name, hits[0].tag);
                     return;
                 }
@@ -9757,6 +9778,27 @@ export function onUpdate() {
                         prompt: decodeURIComponent(cardEl.dataset.prompt || ''),
                     } : null;
                     openMsgIllustrateModal(msgEl, cardCtx);
+                }
+                return;
+            }
+            const illusDelete = e.target?.closest?.('.mv-inline-illus-delete');
+            if (illusDelete) {
+                e.stopPropagation();
+                const cardEl = illusDelete.closest('.mv-inline-illus-card');
+                if (cardEl) {
+                    const key = cardEl.dataset.illusKey || '';
+                    if (key) {
+                        mvCollapsedIllusKeys.delete(key);
+                        await deleteIllusCache(key);
+                    }
+                    if (key.startsWith('para_')) {
+                        cardEl.remove();
+                    } else {
+                        delete cardEl.dataset.collapsed;
+                        cardEl.classList.remove('has-image', 'is-collapsed');
+                        cardEl._mvPayload = null;
+                        _renderInlineCardPlaceholder(cardEl);
+                    }
                 }
                 return;
             }

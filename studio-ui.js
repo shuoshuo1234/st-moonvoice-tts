@@ -1368,7 +1368,8 @@ function _bindChassisBoxEvents(root, { cfg, activeSet, prefix, onChange }) {
             </div>
         `;
         groupsEl.innerHTML = groupsHtml + customHtml;
-        bindPills();
+        if (groupsEl && !groupsEl.children.length) reRenderGroups();
+    else bindPills();
         updateSummary();
     };
     const bindPills = () => {
@@ -1397,7 +1398,8 @@ function _bindChassisBoxEvents(root, { cfg, activeSet, prefix, onChange }) {
             };
         });
     };
-    bindPills();
+    if (groupsEl && !groupsEl.children.length) reRenderGroups();
+    else bindPills();
     root.querySelector(`#${prefix}-chassis-add`)?.addEventListener('click', () => {
         const inp = root.querySelector(`#${prefix}-chassis-new`);
         const val = (inp?.value || '').trim();
