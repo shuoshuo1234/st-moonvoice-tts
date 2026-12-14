@@ -2322,18 +2322,31 @@ def bgm_inspect(payload: dict) -> dict:
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"获取 Bangumi 角色信息失败: {exc}") from exc
         subject_names: list[str] = []
+        subject_options: list[dict[str, str]] = []
+        seen_opt_folders: set[str] = set()
+        type_labels = {1: "书籍", 2: "动画", 3: "音乐", 4: "游戏", 6: "三次元"}
         try:
             subs = _bgm_json(f"https://api.bgm.tv/v0/characters/{cid}/subjects")
             if isinstance(subs, list):
                 staff_rank = {"主角": 0, "配角": 1, "客串": 2}
                 subs_sorted = sorted(subs, key=lambda x: (staff_rank.get(str(x.get("staff") or ""), 3), 0 if x.get("type") == 2 else 1))
                 for sb in subs_sorted:
-                    wn = (sb.get("name_cn") or sb.get("name") or "").strip()
+                    wn = _safe_lib_folder((sb.get("name_cn") or sb.get("name") or "").strip())
+                    raw_orig = _safe_lib_folder((sb.get("name") or "").strip())
+                    tlabel = type_labels.get(sb.get("type"), "作品")
                     if wn and wn not in subject_names:
                         subject_names.append(wn)
+                    if wn and wn not in seen_opt_folders:
+                        seen_opt_folders.add(wn)
+                        subject_options.append({"folder_name": wn, "label": f"[{tlabel}] {wn}"})
+                    if raw_orig and raw_orig != wn and raw_orig not in seen_opt_folders:
+                        seen_opt_folders.add(raw_orig)
+                        subject_options.append({"folder_name": raw_orig, "label": f"[{tlabel}·原名] {raw_orig}"})
         except Exception:
             pass
         folder_name = _match_existing_lib_folder(subject_names[0] if subject_names else "", subject_names)
+        if folder_name and folder_name not in seen_opt_folders:
+            subject_options.insert(0, {"folder_name": folder_name, "label": f"[已有系列] {folder_name}"})
         imgs = (c.get("images") or {}) if isinstance(c, dict) else {}
         img_url = imgs.get("large") or imgs.get("medium") or ""
         album = _bgm_fetch_album_urls(cid)
@@ -2347,6 +2360,7 @@ def bgm_inspect(payload: dict) -> dict:
             "mode": "character",
             "folder_name": folder_name,
             "subject_names": subject_names[:6],
+            "subject_options": subject_options[:10],
             "items": [{
                 "char_id": c.get("id"),
                 "char_name": cname,
