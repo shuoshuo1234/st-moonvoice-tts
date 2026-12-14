@@ -6447,6 +6447,33 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
+.mv-imglab-controls > .mv-field {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.mv-imglab-collapsed-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+    font-size: 0.74em;
+    color: rgba(235, 239, 248, 0.65);
+}
+
+.mv-imglab-stage.is-typing-collapsed .mv-imglab-preview,
+.mv-imglab-stage.is-typing-collapsed .mv-imglab-bind-bar {
+    display: none !important;
+}
+
+.mv-imglab-stage.is-typing-collapsed .mv-imglab-collapsed-bar {
+    display: flex !important;
+}
+
 @media (max-width: 560px) {
     .mv-imglab-controls {
         grid-template-columns: 1fr;
@@ -7418,8 +7445,9 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
 }
 
 .mv-lib-ftab.is-active {
-    border-color: var(--mv-accent, #5e8bff);
-    background: rgba(94, 139, 255, 0.2);
+    border-color: rgba(255, 255, 255, 0.88);
+    background: transparent;
+    color: #fff;
 }
 
 .mv-lib-fdel {
@@ -7921,9 +7949,9 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
 }
 
 .mv-lib-source-badge.is-active {
-    background: rgba(94, 139, 255, 0.2);
-    border-color: rgba(94, 139, 255, 0.55);
-    color: #eef3ff;
+    background: transparent;
+    border-color: rgba(255, 255, 255, 0.88);
+    color: #fff;
 }
 
 .mv-lib-folder-bar {

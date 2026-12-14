@@ -2460,6 +2460,10 @@ export function renderImageTab() {
                     <button type="button" class="mv-bare-text-btn" id="mv-il-refresh-lora" title="从 ComfyUI 同步 LoRA 列表">刷新 LoRA</button>
                 </div>
             </div>
+            <div class="mv-imglab-collapsed-bar" id="mv-il-collapsed-bar" style="display:none;">
+                <span>已收起预览以腾出输入空间</span>
+                <button type="button" class="mv-bare-text-btn" id="mv-il-restore-stage">恢复图框</button>
+            </div>
             <div class="mv-imglab-preview${_imgLabResultUrl ? ' has-image' : ''}">
                 ${_imgLabResultUrl
                     ? `<img class="mv-imglab-bg-blur" src="${_esc(_imgLabResultUrl)}" alt="" aria-hidden="true">
@@ -2516,7 +2520,7 @@ export function renderImageTab() {
                     <div class="mv-il-style-current" id="mv-il-style-current">
                         <div class="mv-il-style-text-wrap">
                             ${cfg.styleTag
-                                ? `<span class="mv-il-style-name">${_esc(cfg.styleName || cfg.styleTag)}</span><span class="mv-il-style-tag">${_esc(cfg.styleTag)}</span>`
+                                ? `<span class="mv-il-style-name">${_esc(cfg.styleName || cfg.styleTag)}</span>`
                                 : `<span class="mv-il-style-empty">默认（未指定画风标签）</span>`}
                         </div>
                     </div>
@@ -2592,6 +2596,35 @@ export function renderImageTab() {
     });
 
     const promptEl = root.querySelector('#mv-il-prompt');
+    const stageEl = root.querySelector('.mv-imglab-stage');
+    let _typingBlurTimer = 0;
+    const _setTypingCollapsed = (on) => {
+        if (!stageEl) return;
+        stageEl.classList.toggle('is-typing-collapsed', !!on);
+    };
+    root.querySelectorAll('#mv-il-prompt, #mv-il-chassis-new').forEach(inp => {
+        inp.addEventListener('focus', () => {
+            if (_typingBlurTimer) { clearTimeout(_typingBlurTimer); _typingBlurTimer = 0; }
+            if (window.innerWidth <= 900 || 'ontouchstart' in window) {
+                _setTypingCollapsed(true);
+                setTimeout(() => { try { inp.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch {} }, 120);
+            }
+        });
+        inp.addEventListener('blur', () => {
+            if (_typingBlurTimer) clearTimeout(_typingBlurTimer);
+            _typingBlurTimer = setTimeout(() => {
+                const active = document.activeElement;
+                if (!active || !active.matches || !active.matches('#mv-il-prompt, #mv-il-chassis-new')) {
+                    _setTypingCollapsed(false);
+                }
+            }, 180);
+        });
+    });
+    root.querySelector('#mv-il-restore-stage')?.addEventListener('click', () => {
+        if (_typingBlurTimer) { clearTimeout(_typingBlurTimer); _typingBlurTimer = 0; }
+        _setTypingCollapsed(false);
+    });
+    root.querySelector('#mv-il-gen-btn')?.addEventListener('click', () => _setTypingCollapsed(false));
     const activeCharForChassis = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar || '';
     const chassisState = new Set(getCharChassisTags(cfg, cardId, activeCharForChassis));
     const chassisGroupsEl = root.querySelector('#mv-il-chassis-groups');
