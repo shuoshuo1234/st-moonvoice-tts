@@ -8499,7 +8499,12 @@ export function onUpdate() {
                     const decisions = {};
                     modal.querySelectorAll('.mv-pk-dec').forEach(sel => { decisions[sel.dataset.cid] = sel.value; });
 
-                    if (picked.has('voices') || picked.has('charResources') || picked.has('intimate')) {
+                    const hasSidecarAssets = (
+                        (picked.has('voices') && (mods.voices?.assets?.length || 0) > 0)
+                        || (picked.has('charResources') && (mods.charResources?.portraits?.length || 0) > 0)
+                        || (picked.has('intimate') && (mods.intimate?.sfx?.length || 0) > 0)
+                    );
+                    if (hasSidecarAssets) {
                         await importPackAssetsToSidecar(sidecarOrigin, {
                             voices: picked.has('voices') ? (mods.voices?.assets || []) : [],
                             portraits: picked.has('charResources') ? (mods.charResources?.portraits || []) : [],
@@ -8547,8 +8552,10 @@ export function onUpdate() {
                         if (!s.moonAssist || typeof s.moonAssist !== 'object') s.moonAssist = { ...defaultSettings.moonAssist };
                         if (mods.intimate.intimateRulesCipher) {
                             s.moonAssist.intimateRulesCipher = mods.intimate.intimateRulesCipher;
+                            s.moonAssist.intimateEnabled = true;
                         } else if (mods.intimate.intimateRulesPlain) {
                             s.moonAssist.intimateRulesCipher = encodeAssistCipher(mods.intimate.intimateRulesPlain);
+                            s.moonAssist.intimateEnabled = true;
                         }
                         if (Array.isArray(mods.intimate.intimateVfx) && mods.intimate.intimateVfx.length) {
                             const existing = Array.isArray(s.sceneVfxCustom) ? s.sceneVfxCustom : [];
