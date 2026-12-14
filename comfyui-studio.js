@@ -1,0 +1,724 @@
+// Copyright (c) 2026 Thirteen-Moons / shuoshuo1234
+// Licensed under AGPL-3.0; see LICENSE for full terms
+//
+// ComfyUI MOSS + SnapRef-Moss 调度客户端、默认 2 步 API 工作流、立绘与 CPU 抠图接口。
+
+export const IMAGE_FREQ_MODES = [
+    {
+        id: 'restrained',
+        label: '克制（转场/重要登场/爆发时出图）',
+        rule: '1. 独立成行与克制出图：仅在场景明显切换、新重要角色登场、情绪爆发或关键动作转折时，选取 1 个核心瞬间在对应段落后或正文末尾单独另起一行输出；日常纯对话或平淡过渡段落**严禁输出** `[画面|...]`：',
+    },
+    {
+        id: 'low',
+        label: '低频（仅重大转折或高潮出图）',
+        rule: '1. 独立成行与低频出图：保持高度克制，绝大多数日常回合不要输出；仅在重大剧情转折、高潮场景或全新大场景初次展开时，单独另起一行输出 1 次：',
+    },
+    {
+        id: 'every',
+        label: '高频（每轮核心瞬间必出 1 张）',
+        rule: '1. 独立成行：每轮正文推进剧情时，选取 1 个最具画面感的核心瞬间，在对应段落后或正文末尾单独另起一行输出：',
+    },
+    {
+        id: 'rich',
+        label: '丰富（长剧情可出 1~2 张分镜）',
+        rule: '1. 独立成行与分镜出图：每轮正文可根据剧情起伏，在关键节点单独另起一行输出 1~2 次（避免连续两段堆叠）：',
+    },
+    {
+        id: 'off',
+        label: '暂停 AI 出图（仅手动点生图）',
+        rule: '',
+    },
+];
+
+export function buildImageAssistPrompt(customRules = '', freqMode = 'restrained') {
+    const mode = IMAGE_FREQ_MODES.find(m => m.id === freqMode) || IMAGE_FREQ_MODES[0];
+    if (mode.id === 'off') {
+        return '【剧情插画控制】本轮请专注正文叙事，不要输出 `[画面|...]` 插画标签。';
+    }
+    const base = String(customRules || '').trim() || DEFAULT_IMAGE_ASSIST_RULES;
+    // 若用户用的是默认规则或包含第1条，按所选频率档位替换第1条开头规则
+    const lines = base.split('\n');
+    const firstRuleIdx = lines.findIndex(l => /^1\.\s*/.test(l.trim()) && l.includes('独立成行'));
+    if (firstRuleIdx >= 0) {
+        lines[firstRuleIdx] = mode.rule;
+        return lines.join('\n');
+    }
+    return `${mode.rule}\n${base}`;
+}
+
+export const DEFAULT_IMAGE_ASSIST_RULES = `【剧情插画输出规范（MOSS-Image + SnapRef 适配）】
+1. 独立成行：仅在场景明显切换、重要角色登场或关键动作转折时，选取 1 个最具画面感的核心瞬间，在对应段落后或正文末尾单独另起一行输出：
+   [画面|主角名|fidelity=数值]“中文自然语言画面描述”
+   - 严禁与对白语音标签混写，严禁在思维链/规划栏/附页中出现。
+2. 主角名与 fidelity：
+   - 单主角聚焦（含过肩/POV）填该主角名；多人正脸同框或纯空镜填 \`无\`。
+   - 常态不变装写 \`1.0\` 或省略；换装或大幅姿态变化写 \`fidelity=0.55~0.65\`；主角名为 \`无\` 时省略。
+3. 描述约束（适配 2 步模型与参考一致性）：
+   - 严禁画风词（由插件统一前置注入）、严禁人名、严禁英文 Tag 与括号权重。
+   - 单主角参考（主角名不为 \`无\`）时，主语一律用 \`他 / 她\`，严禁写年龄/性别/职业等身份名词，也不重复描写原有发色瞳色与固有服装（全部交给参考图；仅换装时写新衣）。
+   - 只写当前机位直接拍得到的部位与动作，避免镜面倒影与多动作叠加。`;
+
+export const PRESET_CONFLICT_AUDIT_GUIDE = `我将发给你一份我从 SillyTavern 原版导出的预设 JSON（请确认是原版完整导出，避免字段缺失）。
+我已经启用了「月声辅助」插件，由插件统一向你注入【对白语音格式 [角色|性别-年龄段][情感][场景]“台词”】与【剧情插画格式 [画面|主角名|fidelity=数值]“描述”】。
+请你帮我检查这份预设中是否存在会与月声冲突的规则（例如：自带的台词引号规范、自带的其他生图标签如 <bbi_image>、强制禁止方括号输出等），只列出冲突条目的名称、位置和精简修改建议，不要自行省略预设原有的文风与剧情设定。准备好了请向我索要原版预设。`;
+
+export const COMFY_SIZE_PRESETS = [
+    { id: '1024x1024', label: '1:1 方图 (1024×1024)', width: 1024, height: 1024 },
+    { id: '768x1024', label: '3:4 立绘 (768×1024)', width: 768, height: 1024 },
+    { id: '832x1248', label: '2:3 竖图 (832×1248)', width: 832, height: 1248 },
+    { id: '1024x768', label: '4:3 横图 (1024×768)', width: 1024, height: 768 },
+    { id: '1280x720', label: '16:9 横幅 (1280×720)', width: 1280, height: 720 },
+    { id: 'custom', label: '自定义宽高', width: 1024, height: 1024 },
+];
+
+export const CHASSIS_CORPUS_GROUPS = [
+    {
+        id: 'species',
+        label: '种族 / 物种',
+        tags: ['人类', '兽人', '熊猫兽人', '猫耳兽人', '犬狼兽人', '龙族', '精灵', '恶魔', '天使', '鬼魂幽灵', '机械人偶', '史莱姆拟人'],
+    },
+    {
+        id: 'age',
+        label: '年龄区间',
+        tags: ['婴幼儿', '幼年', '少年', '青年', '成年', '中年', '老年'],
+    },
+    {
+        id: 'build',
+        label: '体型轮廓',
+        tags: ['娇小', '纤瘦', '标准体型', '微胖', '圆润肉感', '壮硕肌肉', '高挑'],
+    },
+    {
+        id: 'ratio',
+        label: '头身比例',
+        tags: ['二头身Q版', '三头身萌系', '四头身', '五头身', '六头身', '七头身以上', '头身比1:2', '比例1:1:1'],
+    },
+    {
+        id: 'texture',
+        label: '材质与状态',
+        tags: ['毛绒质感', '蓬松兽毛', '细密鳞片', '半透明灵体', '幽光漂浮', '光滑肌理', '金属机械感', '瓷器光泽', '湿润反光'],
+    },
+];
+
+export function getCharChassisTags(cfg = {}, cardId = 'default', charName = '') {
+    const cleanName = String(charName || '').trim();
+    if (!cleanName) return [];
+    const map = cfg?.charChassisMap?.[cardId || 'default'];
+    if (!map || typeof map !== 'object') return [];
+    let list = map[cleanName];
+    if (!Array.isArray(list)) {
+        const matchedKey = Object.keys(map).find(k => String(k || '').trim() === cleanName);
+        if (matchedKey) list = map[matchedKey];
+    }
+    return Array.isArray(list) ? list.filter(Boolean) : [];
+}
+
+export function setCharChassisTags(cfg = {}, cardId = 'default', charName = '', tags = []) {
+    const cleanName = String(charName || '').trim();
+    if (!cfg || !cleanName) return;
+    if (!cfg.charChassisMap || typeof cfg.charChassisMap !== 'object') cfg.charChassisMap = {};
+    const cid = cardId || 'default';
+    if (!cfg.charChassisMap[cid] || typeof cfg.charChassisMap[cid] !== 'object') cfg.charChassisMap[cid] = {};
+    // 清理可能带有前后空格的旧键，保证读写统一
+    Object.keys(cfg.charChassisMap[cid]).forEach(k => {
+        if (k !== cleanName && String(k || '').trim() === cleanName) {
+            delete cfg.charChassisMap[cid][k];
+        }
+    });
+    const clean = [...new Set((tags || []).map(t => String(t || '').trim()).filter(Boolean))];
+    if (clean.length) cfg.charChassisMap[cid][cleanName] = clean;
+    else delete cfg.charChassisMap[cid][cleanName];
+}
+
+export function mergePromptWithChassis({ prompt = '', styleTag = '', chassisTags = [] } = {}) {
+    const rawPrompt = String(prompt || '').trim();
+    const stylePrefix = String(styleTag || '').trim();
+    const cleanChassis = [...new Set((chassisTags || []).map(t => String(t || '').trim()).filter(Boolean))];
+
+    // 过滤掉正文开头已经出现的重复底盘词，避免双倍堆叠
+    const dedupChassis = cleanChassis.filter(tag => !rawPrompt.startsWith(tag) && !rawPrompt.includes(`${tag}，`) && !rawPrompt.includes(`${tag},`));
+    const headParts = [];
+    if (stylePrefix && !rawPrompt.startsWith(stylePrefix)) headParts.push(stylePrefix);
+    headParts.push(...dedupChassis);
+
+    if (!headParts.length) return rawPrompt;
+    return rawPrompt ? `${headParts.join('，')}，${rawPrompt}` : headParts.join('，');
+}
+
+export const DEFAULT_SLIDER_LORAS = [
+    { id: 'weight', label: '体重', loraName: '', min: -10, max: 10, step: 0.1 },
+    { id: 'muscle', label: '肌肉', loraName: '', min: -10, max: 10, step: 0.1 },
+    { id: 'chest', label: '胸部', loraName: '', min: -10, max: 10, step: 0.1 },
+    { id: 'body_part', label: '特殊部位尺寸', loraName: '', min: -10, max: 10, step: 0.1 },
+];
+
+export function getSliderLoraDefs(cfg = {}) {
+    const custom = Array.isArray(cfg?.sliderLoraDefs) ? cfg.sliderLoraDefs : null;
+    if (!custom || !custom.length) {
+        return DEFAULT_SLIDER_LORAS.map(d => ({ ...d }));
+    }
+    return custom.map(d => ({
+        id: String(d?.id || '').trim() || `slider_${Math.random().toString(36).slice(2, 7)}`,
+        label: String(d?.label || '自定义滑块').trim(),
+        loraName: String(d?.loraName || '').trim(),
+        min: Number.isFinite(Number(d?.min)) ? Number(d.min) : -10,
+        max: Number.isFinite(Number(d?.max)) ? Number(d.max) : 10,
+        step: Number.isFinite(Number(d?.step)) && Number(d.step) > 0 ? Number(d.step) : 0.1,
+        isDefault: Boolean(d?.isDefault),
+    }));
+}
+
+export function getCharSliderLoraValues(cfg = {}, cardId = 'default', charName = '') {
+    if (!charName) return {};
+    const map = cfg?.charSliderLoraMap?.[cardId || 'default'];
+    const obj = map?.[charName];
+    return (obj && typeof obj === 'object') ? { ...obj } : {};
+}
+
+export function setCharSliderLoraValues(cfg = {}, cardId = 'default', charName = '', valuesObj = {}) {
+    if (!cfg || !charName) return;
+    if (!cfg.charSliderLoraMap || typeof cfg.charSliderLoraMap !== 'object') cfg.charSliderLoraMap = {};
+    const cid = cardId || 'default';
+    if (!cfg.charSliderLoraMap[cid] || typeof cfg.charSliderLoraMap[cid] !== 'object') cfg.charSliderLoraMap[cid] = {};
+    const clean = {};
+    for (const [k, v] of Object.entries(valuesObj || {})) {
+        const num = Number(v);
+        if (Number.isFinite(num) && Math.abs(num) > 0.001) {
+            clean[k] = Math.max(-10, Math.min(10, Math.round(num * 100) / 100));
+        }
+    }
+    if (Object.keys(clean).length) cfg.charSliderLoraMap[cid][charName] = clean;
+    else delete cfg.charSliderLoraMap[cid][charName];
+}
+
+export function buildActiveSliderLoraSlots(cfg = {}, valuesObj = {}) {
+    const defs = getSliderLoraDefs(cfg);
+    const slots = [];
+    for (const d of defs) {
+        if (!d.loraName) continue;
+        const val = Number(valuesObj?.[d.id] ?? 0);
+        if (!Number.isFinite(val) || Math.abs(val) <= 0.001) continue;
+        const clamped = Math.max(d.min, Math.min(d.max, val));
+        slots.push({ name: d.loraName, strength: Math.round(clamped * 100) / 100, label: d.label });
+    }
+    return slots;
+}
+
+export function buildChassisCorpusPromptText(cfg = {}, cardId = 'default') {
+    const custom = Array.isArray(cfg?.customChassisTags) ? cfg.customChassisTags.filter(Boolean) : [];
+    const lines = CHASSIS_CORPUS_GROUPS.map(g => `- **${g.label}**：${g.tags.join(' / ')}`);
+    if (custom.length) lines.push(`- **自定义补充**：${custom.join(' / ')}`);
+
+    const boundMap = cfg?.charChassisMap?.[cardId || 'default'];
+    if (boundMap && typeof boundMap === 'object') {
+        const boundEntries = Object.entries(boundMap)
+            .filter(([, arr]) => Array.isArray(arr) && arr.length > 0)
+            .map(([ch, arr]) => `${ch}：${arr.join('，')}`);
+        if (boundEntries.length) {
+            lines.push(`- **当前角色卡已绑定底盘（请直接沿用）**：${boundEntries.join('；')}`);
+        }
+    }
+    return lines.join('\n');
+}
+
+export const DEFAULT_MOSS_2STEP_WORKFLOW = {
+    '1': {
+        inputs: { filename_prefix: 'moonvoice_moss_2step', images: ['2', 0] },
+        class_type: 'SaveImage',
+        _meta: { title: 'Output' },
+    },
+    '2': {
+        inputs: { samples: ['10', 0], vae: ['5', 0] },
+        class_type: 'VAEDecode',
+        _meta: { title: 'Decode (MOSS VAE)' },
+    },
+    '3': {
+        inputs: { width: ['19', 0], height: ['15', 0], batch_size: 1 },
+        class_type: 'EmptyFlux2LatentImage',
+        _meta: { title: 'MOSS latent (size)' },
+    },
+    '4': {
+        inputs: { clip_name: 'qwen3.5_9b_w4a8_gptq.safetensors', type: 'moss_image', device: 'default' },
+        class_type: 'CLIPLoader',
+        _meta: { title: 'Load MOSS text encoder (Qwen3.5 9B)' },
+    },
+    '5': {
+        inputs: { vae_name: 'flux2-vae.safetensors' },
+        class_type: 'VAELoader',
+        _meta: { title: 'Load MOSS VAE (FLUX.2, small decoder)' },
+    },
+    '6': {
+        inputs: { sigmas: '1.0, 0.91, 0.0' },
+        class_type: 'ManualSigmas',
+        _meta: { title: '2-step schedule' },
+    },
+    '7': {
+        inputs: {
+            adapter: 'snapref_moss_v1_pre1.safetensors',
+            reference_1: 'none',
+            strength: 1,
+            fidelity: 1,
+            weight_1: 1,
+            reference_2: 'none',
+            weight_2: 1,
+            reference_3: 'none',
+            weight_3: 1,
+            reference_4: 'none',
+            weight_4: 1,
+            model: ['8', 0],
+            vae: ['5', 0],
+        },
+        class_type: 'SnapRefMoss',
+        _meta: { title: 'SnapRef Moss' },
+    },
+    '8': {
+        inputs: {
+            lora_name: 'moss\\加速\\sft\\moss_sft_2step_rank_64_lora_comfyui.safetensors',
+            strength_model: 1,
+            model: ['17', 0],
+        },
+        class_type: 'LoraLoaderModelOnly',
+        _meta: { title: '2-step LoRA (strength 1.0, keep it)' },
+    },
+    '9': {
+        inputs: { sampler_name: 'euler' },
+        class_type: 'KSamplerSelect',
+        _meta: { title: 'Sampler: euler' },
+    },
+    '10': {
+        inputs: {
+            noise: ['12', 0],
+            guider: ['14', 0],
+            sampler: ['9', 0],
+            sigmas: ['6', 0],
+            latent_image: ['3', 0],
+        },
+        class_type: 'SamplerCustomAdvanced',
+        _meta: { title: 'MOSS · 2 steps' },
+    },
+    '11': {
+        inputs: { value: '' },
+        class_type: 'PrimitiveStringMultiline',
+        _meta: { title: 'Prompt' },
+    },
+    '12': {
+        inputs: { noise_seed: 4242 },
+        class_type: 'RandomNoise',
+        _meta: { title: 'Seed' },
+    },
+    '14': {
+        inputs: { model: ['7', 0], conditioning: ['18', 0] },
+        class_type: 'BasicGuider',
+        _meta: { title: 'CFG 1: no negative pass' },
+    },
+    '15': {
+        inputs: { value: 1024 },
+        class_type: 'PrimitiveInt',
+        _meta: { title: 'Height (multiple of 16)' },
+    },
+    '17': {
+        inputs: { unet_name: 'moss\\moss_image_sft_int8_convrot.safetensors', weight_dtype: 'default' },
+        class_type: 'UNETLoader',
+        _meta: { title: 'Load MOSS-Image SFT' },
+    },
+    '18': {
+        inputs: { text: ['11', 0], clip: ['4', 0] },
+        class_type: 'CLIPTextEncode',
+        _meta: { title: 'Prompt → MOSS conditioning' },
+    },
+    '19': {
+        inputs: { value: 1024 },
+        class_type: 'PrimitiveInt',
+        _meta: { title: 'Width (multiple of 16)' },
+    },
+};
+
+export function alignDim16(val, fallback = 1024) {
+    const n = Math.round(Number(val) || fallback);
+    const clamped = Math.max(256, Math.min(2048, n));
+    return Math.round(clamped / 16) * 16;
+}
+
+export function resolveSeedValue(cfg = {}) {
+    const mode = cfg.seedMode || 'random';
+    if (mode === 'fixed') {
+        const n = Number(cfg.fixedSeed);
+        if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+    }
+    if (mode === 'lock') {
+        const n = Number(cfg.lastSeed);
+        if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+    }
+    return Math.floor(Math.random() * 900000000000000) + 100000;
+}
+
+/**
+ * 解析剧情文本或画面标签里的换装参数覆盖（如 fidelity=0.65 / [换装:0.6] / 换装）。
+ */
+export function parseComfyPromptOverrides(rawText, defaultFidelity = 1.0) {
+    const text = String(rawText || '');
+    let fidelity = Number.isFinite(Number(defaultFidelity)) ? Number(defaultFidelity) : 1.0;
+    const fidMatch = text.match(/(?:fidelity\s*[=:]\s*|换装\s*[:：]\s*)([01](?:\.\d+)?)/i);
+    if (fidMatch) {
+        const parsed = parseFloat(fidMatch[1]);
+        if (Number.isFinite(parsed)) fidelity = Math.max(0, Math.min(1, parsed));
+    } else if (/\[?\s*换装\s*\]?/.test(text)) {
+        fidelity = Math.min(fidelity, 0.65);
+    }
+    const cleanPrompt = text
+        .replace(/\[?\s*(?:fidelity\s*[=:]\s*[01](?:\.\d+)?|换装(?:\s*[:：]\s*[01](?:\.\d+)?)?)\s*\]?/gi, '')
+        .trim();
+    return { prompt: cleanPrompt, fidelity };
+}
+
+/**
+ * 从正文中提取 [画面|主角名|fidelity=数值]“画面描述” 指令（兼容中英文双引号与 HTML &quot;）。
+ */
+export function extractImageDirectives(rawText) {
+    const text = String(rawText || '');
+    const re = /\[画面\|([^\]|<\n]+?)(?:\|fidelity\s*=\s*([01](?:\.\d+)?))?\]\s*(?:<q[^>]*>\s*)?(?:“([^”<\n]+)”|"([^"<\n]+)"|&quot;([^&<\n]+)&quot;)(?:\s*<\/q>)?/gi;
+    const list = [];
+    let m;
+    let idx = 0;
+    while ((m = re.exec(text)) !== null) {
+        const rawChar = (m[1] || '').trim();
+        const charName = (!rawChar || rawChar === '无' || rawChar === '风景') ? '' : rawChar;
+        const fidRaw = m[2] !== undefined ? parseFloat(m[2]) : null;
+        const fidelity = fidRaw !== null && Number.isFinite(fidRaw) ? Math.max(0, Math.min(1, fidRaw)) : null;
+        const prompt = (m[3] || m[4] || m[5] || '').trim();
+        if (!prompt) continue;
+        list.push({
+            index: idx++,
+            fullMatch: m[0],
+            charName,
+            fidelity,
+            prompt,
+        });
+    }
+    return list;
+}
+
+/**
+ * 构建提交给 ComfyUI 的 API 工作流字典，支持默认 2 步工作流与用户导入自定义工作流。
+ */
+export function buildComfyWorkflow(cfg = {}, overrides = {}) {
+    let base = DEFAULT_MOSS_2STEP_WORKFLOW;
+    if (cfg.workflowMode === 'custom' && cfg.customWorkflowJson) {
+        try {
+            const parsed = typeof cfg.customWorkflowJson === 'string'
+                ? JSON.parse(cfg.customWorkflowJson)
+                : cfg.customWorkflowJson;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                base = parsed;
+            }
+        } catch {}
+    }
+
+    const wf = JSON.parse(JSON.stringify(base));
+    const width = alignDim16(overrides.width ?? cfg.width ?? 1024, 1024);
+    const height = alignDim16(overrides.height ?? cfg.height ?? 1024, 1024);
+    const seed = overrides.seed !== undefined ? Number(overrides.seed) : resolveSeedValue(cfg);
+    const strength = Math.max(0, Math.min(2, Number(overrides.strength ?? cfg.strength ?? 1.0)));
+    const fidelity = Math.max(0, Math.min(1, Number(overrides.fidelity ?? cfg.fidelity ?? 1.0)));
+    const rawPrompt = String(overrides.prompt ?? '').trim();
+    const stylePrefix = String(overrides.styleTag ?? cfg.styleTag ?? '').trim();
+    const chassisTags = Array.isArray(overrides.chassisTags) ? overrides.chassisTags : [];
+    const promptText = mergePromptWithChassis({ prompt: rawPrompt, styleTag: stylePrefix, chassisTags });
+
+    let promptInjected = false;
+    for (const node of Object.values(wf)) {
+        if (!node || typeof node !== 'object' || !node.inputs) continue;
+        const ct = node.class_type || '';
+        const title = String(node._meta?.title || '').toLowerCase();
+
+        if (ct === 'PrimitiveStringMultiline' && (title.includes('prompt') || !promptInjected)) {
+            node.inputs.value = promptText;
+            promptInjected = true;
+        } else if (ct === 'PrimitiveInt') {
+            if (title.includes('width')) node.inputs.value = width;
+            else if (title.includes('height')) node.inputs.value = height;
+        } else if (ct === 'EmptyFlux2LatentImage' || ct === 'EmptyLatentImage') {
+            if (typeof node.inputs.width === 'number') node.inputs.width = width;
+            if (typeof node.inputs.height === 'number') node.inputs.height = height;
+        } else if (ct === 'RandomNoise') {
+            node.inputs.noise_seed = seed;
+        } else if (ct === 'KSampler' || ct === 'KSamplerAdvanced') {
+            if ('seed' in node.inputs) node.inputs.seed = seed;
+            if ('noise_seed' in node.inputs) node.inputs.noise_seed = seed;
+        } else if (ct === 'SnapRefMoss') {
+            node.inputs.strength = overrides.disableReference ? 0 : strength;
+            node.inputs.fidelity = fidelity;
+            if (overrides.disableReference) node.inputs.reference_1 = 'none';
+        }
+    }
+
+    if (!promptInjected) {
+        for (const node of Object.values(wf)) {
+            if (node?.class_type === 'CLIPTextEncode' && typeof node.inputs?.text === 'string') {
+                node.inputs.text = promptText;
+                break;
+            }
+        }
+    }
+
+    // 若用户开启了额外风格/角色 LoRA（最多 2 个），或配置了正负体型滑块 LoRA（-10~10），依次串联在 SnapRefMoss（或 BasicGuider）上游，不覆盖原有的 2 步加速 LoRA
+    const loraSlots = [];
+    const lora1 = String(overrides.extraLora ?? (cfg.loraEnabled ? cfg.extraLora : '') ?? '').trim();
+    const lora2 = String(overrides.extraLora2 ?? (cfg.loraEnabled ? cfg.extraLora2 : '') ?? '').trim();
+    if (lora1) loraSlots.push({ name: lora1, strength: Math.max(0, Math.min(2, Number(overrides.loraStrength ?? cfg.loraStrength ?? 0.85))) });
+    if (lora2) loraSlots.push({ name: lora2, strength: Math.max(0, Math.min(2, Number(overrides.loraStrength2 ?? cfg.loraStrength2 ?? 0.85))) });
+    const sliderSlots = Array.isArray(overrides.sliderLoraSlots)
+        ? overrides.sliderLoraSlots
+        : (overrides.sliderValues ? buildActiveSliderLoraSlots(cfg, overrides.sliderValues) : []);
+    for (const s of sliderSlots) {
+        if (s?.name && Number.isFinite(Number(s.strength)) && Math.abs(Number(s.strength)) > 0.001) {
+            loraSlots.push({ name: s.name, strength: Math.max(-10, Math.min(10, Number(s.strength))) });
+        }
+    }
+
+    if (loraSlots.length) {
+        let maxId = 100;
+        for (const k of Object.keys(wf)) {
+            const n = parseInt(k, 10);
+            if (Number.isFinite(n) && n >= maxId) maxId = n + 1;
+        }
+        let targetNode = null;
+        for (const node of Object.values(wf)) {
+            if (node?.class_type === 'SnapRefMoss' && Array.isArray(node.inputs?.model)) {
+                targetNode = node;
+                break;
+            }
+        }
+        if (!targetNode) {
+            for (const node of Object.values(wf)) {
+                if (node?.class_type === 'BasicGuider' && Array.isArray(node.inputs?.model)) {
+                    targetNode = node;
+                    break;
+                }
+            }
+        }
+        if (!targetNode) {
+            for (const node of Object.values(wf)) {
+                if ((node?.class_type === 'KSampler' || node?.class_type === 'KSamplerAdvanced') && Array.isArray(node.inputs?.model)) {
+                    targetNode = node;
+                    break;
+                }
+            }
+        }
+        if (targetNode) {
+            for (const slot of loraSlots) {
+                const newId = String(maxId++);
+                wf[newId] = {
+                    inputs: { lora_name: slot.name, strength_model: slot.strength, model: targetNode.inputs.model },
+                    class_type: 'LoraLoaderModelOnly',
+                    _meta: { title: 'MoonVoice Extra LoRA' },
+                };
+                targetNode.inputs.model = [newId, 0];
+            }
+        }
+    }
+
+    return { workflow: wf, seed, width, height, strength, fidelity };
+}
+
+async function _sidecarJson(sidecarOrigin, path, options = {}) {
+    const resp = await fetch(`${sidecarOrigin.replace(/\/+$/, '')}${path}`, options);
+    const text = await resp.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch {}
+    if (!resp.ok) {
+        throw new Error(data?.detail || `HTTP ${resp.status}: ${text.slice(0, 180)}`);
+    }
+    return data;
+}
+
+export async function fetchComfyStatus(sidecarOrigin, comfyOrigin) {
+    const q = comfyOrigin ? `?origin=${encodeURIComponent(comfyOrigin)}` : '';
+    return _sidecarJson(sidecarOrigin, `/comfyui/status${q}`);
+}
+
+export async function fetchComfyLoras(sidecarOrigin, comfyOrigin) {
+    const q = comfyOrigin ? `?origin=${encodeURIComponent(comfyOrigin)}` : '';
+    return _sidecarJson(sidecarOrigin, `/comfyui/loras${q}`);
+}
+
+export async function generateComfyImage(sidecarOrigin, payload) {
+    return _sidecarJson(sidecarOrigin, '/comfyui/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function resumeTtsBackend(sidecarOrigin, comfyOrigin) {
+    return _sidecarJson(sidecarOrigin, '/comfyui/resume_tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ comfyui_origin: comfyOrigin || '' }),
+    });
+}
+
+export async function fetchCardPortraits(sidecarOrigin, cardId) {
+    return _sidecarJson(sidecarOrigin, `/portraits/${encodeURIComponent(cardId || 'default')}`);
+}
+
+export async function saveCardPortrait(sidecarOrigin, { cardId, charName, imageB64, autoMatting = true }) {
+    return _sidecarJson(sidecarOrigin, '/portraits/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            card_id: cardId || 'default',
+            char_name: charName,
+            image_b64: imageB64,
+            auto_matting: autoMatting,
+        }),
+    });
+}
+
+export async function matteCardPortrait(sidecarOrigin, { cardId, charName }) {
+    return _sidecarJson(sidecarOrigin, '/portraits/matting', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ card_id: cardId || 'default', char_name: charName }),
+    });
+}
+
+export async function deleteCardPortrait(sidecarOrigin, cardId, charName) {
+    return _sidecarJson(
+        sidecarOrigin,
+        `/portraits/${encodeURIComponent(cardId || 'default')}/${encodeURIComponent(charName)}`,
+        { method: 'DELETE' }
+    );
+}
+
+export async function fetchPortraitHistory(sidecarOrigin, cardId, charName) {
+    return _sidecarJson(
+        sidecarOrigin,
+        `/portraits/${encodeURIComponent(cardId || 'default')}/${encodeURIComponent(charName)}/history`
+    );
+}
+
+export async function activatePortraitHistory(sidecarOrigin, { cardId, charName, versionId }) {
+    return _sidecarJson(sidecarOrigin, '/portraits/history/activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            card_id: cardId || 'default',
+            char_name: charName,
+            version_id: versionId,
+        }),
+    });
+}
+
+export async function deletePortraitHistory(sidecarOrigin, cardId, charName, versionId) {
+    return _sidecarJson(
+        sidecarOrigin,
+        `/portraits/${encodeURIComponent(cardId || 'default')}/${encodeURIComponent(charName)}/history/${encodeURIComponent(versionId)}`,
+        { method: 'DELETE' }
+    );
+}
+
+export async function fetchStyleCatalog(sidecarOrigin, q = '', category = '') {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (category) params.set('category', category);
+    const qs = params.toString();
+    return _sidecarJson(sidecarOrigin, `/styles${qs ? `?${qs}` : ''}`);
+}
+
+export async function addCustomStyleItem(sidecarOrigin, { name, tags, prompt }) {
+    return _sidecarJson(sidecarOrigin, '/styles/custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, tags, prompt: prompt || tags }),
+    });
+}
+
+export async function bgmInspect(sidecarOrigin, queryOrUrl) {
+    return _sidecarJson(sidecarOrigin, '/library/bangumi/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query_or_url: queryOrUrl }),
+    });
+}
+
+export async function bgmImport(sidecarOrigin, payload) {
+    return _sidecarJson(sidecarOrigin, '/library/bangumi/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function bgmImportStart(sidecarOrigin, payload) {
+    return _sidecarJson(sidecarOrigin, '/library/bangumi/import_start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function bgmImportStatus(sidecarOrigin) {
+    return _sidecarJson(sidecarOrigin, '/library/bangumi/status');
+}
+
+export async function bgmImportCancel(sidecarOrigin) {
+    return _sidecarJson(sidecarOrigin, '/library/bangumi/cancel', { method: 'POST' });
+}
+
+export async function setLibraryItemFromAlbum(sidecarOrigin, payload) {
+    return _sidecarJson(sidecarOrigin, '/library/items/set-from-album', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function fetchLibraryFolders(sidecarOrigin) {
+    return _sidecarJson(sidecarOrigin, '/library/folders');
+}
+
+export async function createLibraryFolder(sidecarOrigin, folderName) {
+    return _sidecarJson(sidecarOrigin, '/library/folders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder_name: folderName }),
+    });
+}
+
+export async function deleteLibraryFolder(sidecarOrigin, folderName) {
+    return _sidecarJson(sidecarOrigin, `/library/folders/${encodeURIComponent(folderName)}`, { method: 'DELETE' });
+}
+
+export async function fetchLibraryItems(sidecarOrigin, folderName) {
+    return _sidecarJson(sidecarOrigin, `/library/items?folder=${encodeURIComponent(folderName || '')}`);
+}
+
+export async function saveLibraryItem(sidecarOrigin, payload) {
+    return _sidecarJson(sidecarOrigin, '/library/items/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function activateLibraryStand(sidecarOrigin, payload) {
+    return _sidecarJson(sidecarOrigin, '/library/items/activate-stand', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function deleteLibraryItem(sidecarOrigin, folderName, charKey, standId = '') {
+    const qs = standId ? `?stand_id=${encodeURIComponent(standId)}` : '';
+    return _sidecarJson(sidecarOrigin, `/library/items/${encodeURIComponent(folderName)}/${encodeURIComponent(charKey)}${qs}`, { method: 'DELETE' });
+}
+
+export async function bindLibraryItemToCard(sidecarOrigin, payload) {
+    return _sidecarJson(sidecarOrigin, '/library/items/bind-to-card', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+}

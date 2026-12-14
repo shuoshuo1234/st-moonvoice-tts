@@ -19,10 +19,11 @@
   否则运行时报 ModuleNotFoundError 而不是构建时报错 —— 属于最难排查的一类。
 """
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 # libsndfile_x64.dll + COPYING
 datas = collect_data_files("_soundfile_data")
+binaries = []
 
 # 随代码分发的页面
 datas += [
@@ -45,13 +46,21 @@ hiddenimports = [
     "uvicorn.lifespan.on",
     "anyio",
     "anyio._backends._asyncio",
+    "PIL",
+    "PIL.Image",
+    "breeze_api",
+    "html.parser",
 ]
 hiddenimports += collect_submodules("uvicorn")
+_ort_datas, _ort_bins, _ort_hidden = collect_all("onnxruntime")
+datas += _ort_datas
+binaries += _ort_bins
+hiddenimports += _ort_hidden
 
 a = Analysis(
-    ["breeze_api.py"],
-    pathex=[],
-    binaries=[],
+    ["sidecar_boot.py"],
+    pathex=["."],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -68,7 +77,6 @@ a = Analysis(
         "sklearn",
         "pandas",
         "matplotlib",
-        "onnxruntime",
         "transformers",
         "tokenizers",
         "tkinter",

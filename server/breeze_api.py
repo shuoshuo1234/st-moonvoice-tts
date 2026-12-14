@@ -16,11 +16,14 @@ Run:  <breeze-venv>\\Scripts\\python.exe breeze_api.py [--data-dir <voices 与 p
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -100,6 +103,10 @@ VOICES_DIR = DATA_DIR / "voices"
 # 列表里、也不该被 NPC 自动分配挑中。按内容哈希命名：ASCII 安全、同内容天然去重。
 # 整个目录随时可以删，不影响音色库与场景音效。
 REFS_DIR = DATA_DIR / "refs"
+# 角色立绘母图与透明展示抠图目录（按 card_id 分组，不混入 voices/ 音色库）
+PORTRAITS_DIR = DATA_DIR / "portraits"
+# 离线风格图鉴目录（styles.json + thumbs/*.webp）
+STYLES_DIR = DATA_DIR / "styles"
 # 场景音效目录。插件按「场景标签名」找 <名字>.<后缀>，所以文件名必须与提示词里的
 # 场景标签完全一致（含大小写）。原版 IndexTTS 的 api.py 也是放在脚本旁边的 pjy/。
 SCENE_AUDIO_DIR = DATA_DIR / "pjy"
@@ -124,6 +131,7 @@ SCENE_TRACKS = {
     "event1": EVENT1_SUBDIR,
 }
 DEFAULT_BACKEND = "http://127.0.0.1:7870"
+DEFAULT_COMFYUI = "http://127.0.0.1:8188"
 DEFAULT_MODEL = "breeze-tts-2"
 
 # --------------------------------------------------------------------------- 署名
@@ -136,6 +144,7 @@ DEFAULT_MODEL = "breeze-tts-2"
 # 版本号与仓库根目录 manifest.json 保持一致，改版本时两处一起改。
 SOFTWARE_NAME = "月声 MoonVoice"
 SOFTWARE_VERSION = "1.2.7-moonvoice.6"
+SIDECAR_API_LEVEL = 2
 SOFTWARE_AUTHOR = "古木兆月"
 SOFTWARE_REPO = "https://github.com/yukarysat/st-moonvoice-tts"
 SOFTWARE_UPSTREAM = "Breeze TTS 2（breezeblue-ai/breeze-tts）· audio.cpp 运行时"
@@ -152,8 +161,11 @@ REF_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".oga", ".opus", ".aiff", ".aif", "
 MAX_REF_BYTES = 40 * 1024 * 1024
 
 _BACKEND = DEFAULT_BACKEND
+_COMFYUI = DEFAULT_COMFYUI
+_BACKEND_DIR: Path | None = None
+_BACKEND_PROC: subprocess.Popen | None = None
 _MODEL = DEFAULT_MODEL
-_LOCK = threading.Lock()  # Breeze is single-concurrency; serialise every request
+_LOCK = threading.Lock()  # Breeze & ComfyUI share GPU; serialise every heavy task
 
 # NPC 音色标签。子文件夹用这些名字命名，音色即被归入该标签。
 VOICE_TAGS = [
@@ -598,14 +610,16 @@ def get_scene_audios() -> dict:
     audio_extensions = (".wav", ".mp3", ".flac", ".m4a", ".ogg", ".aac")
 
     def scan(subdir: str) -> list[tuple[str, str]]:
-        """返回 [(文件名, 相对 pjy 的路径)]，按文件名排序。"""
+        """返回 [(文件名, 相对 pjy 的路径)]，按文件名排序（子目录支持一层/多层递归，根目录仅扫顶层）。"""
         d = SCENE_AUDIO_DIR / subdir if subdir else SCENE_AUDIO_DIR
         if not d.is_dir():
             return []
         out = []
-        for f in sorted(d.iterdir(), key=lambda p: p.name):
+        iterator = d.rglob("*") if subdir else d.iterdir()
+        for f in sorted(iterator, key=lambda p: p.name):
             if f.is_file() and f.suffix.lower() in audio_extensions:
-                rel = f"{subdir}/{f.name}" if subdir else f.name
+                rel_sub = f.relative_to(d).as_posix()
+                rel = f"{subdir}/{rel_sub}" if subdir else rel_sub
                 out.append((f.name, rel))
         return out
 
@@ -632,6 +646,7 @@ def get_scene_audios() -> dict:
         # ---- 新字段 ----
         "tracks": tracks,                                  # 轨道 id -> { 名字: 相对路径 }
         "track_counts": {k: len(v) for k, v in tracks.items()},
+        "defaults": sorted(DEFAULT_SCENE_AUDIO_FILES),
         # ---- 旧字段（老插件继续可用）----
         "scenes": sorted({n for tid in ("ambient", "ambient1") for n in tracks[tid]}),
         "events": sorted({n for tid in ("event", "event1") for n in tracks[tid]}),
@@ -640,6 +655,43 @@ def get_scene_audios() -> dict:
         "event_dir": EVENT_SUBDIR,
         "count": len(paths),
     }
+
+
+DEFAULT_SCENE_AUDIO_FILES = frozenset({
+    # 默认环境音效
+    "乡村_傍晚.ogg", "人群.mp3", "公园.mp3", "办公室.mp3", "医院.mp3",
+    "咖啡厅.mp3", "商场.mp3", "图书馆.mp3", "夜晚.mp3", "小雨.mp3",
+    "市场.mp3", "微风.mp3", "房间.mp3", "暴雪.mp3", "校园.mp3",
+    "森林.ogg", "森林_清晨.ogg", "森林_起风.ogg", "沙滩_海浪.ogg",
+    "海浪.mp3", "溪流.mp3", "瀑布.ogg", "狂风.mp3", "篝火.mp3",
+    "虫鸣.mp3", "蛙鸣.mp3", "街道.mp3", "酒吧.mp3", "雨声.ogg",
+    "雨声_室内.ogg", "雷雨.mp3", "餐厅.mp3", "鸟鸣.mp3",
+    # 默认常规事件音效
+    "倒水.mp3", "刀剑.mp3", "喝水.mp3", "喝水日常.ogg", "开瓶.mp3",
+    "微信.mp3", "房间_开门.ogg", "打火机.mp3", "拍照.mp3", "敲门.mp3",
+    "枪声.mp3", "爆炸.mp3", "短信.mp3", "碎裂.mp3", "碰杯.mp3",
+    "笑声.mp3", "翻书.mp3", "脚步.mp3", "门铃.mp3", "雷声.mp3",
+})
+
+
+@app.delete("/api/v1/scene_audios")
+def delete_scene_audio(rel: str = "") -> JSONResponse:
+    """删除用户自行添加的非默认音效文件（默认内置音效禁止删除）。"""
+    clean_rel = str(rel or "").strip().lstrip("/\\")
+    if not clean_rel:
+        raise HTTPException(status_code=400, detail="缺少 rel 相对路径")
+    base = SCENE_AUDIO_DIR.resolve()
+    target = (SCENE_AUDIO_DIR / clean_rel).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="非法音效路径") from exc
+    if target.name in DEFAULT_SCENE_AUDIO_FILES:
+        raise HTTPException(status_code=403, detail=f"默认音效「{target.name}」不允许删除")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="未找到该音效文件")
+    target.unlink()
+    return JSONResponse({"ok": True, "deleted": clean_rel})
 
 
 @app.get("/health")
@@ -652,6 +704,10 @@ def health() -> JSONResponse:
         "backend_detail": b,
         "voices": len(list_voices()),
         "loud_rms_dbfs": LOUD_RMS_DBFS,
+        "api_level": SIDECAR_API_LEVEL,
+        "external_script": bool(_is_frozen() and (_exe_dir() / "breeze_api.py").is_file()),
+        "isnetis_ready": _find_isnetis_onnx() is not None,
+        "data_dir": str(DATA_DIR),
         # 署名：谁做的、基于什么、源码在哪。给人和别的程序一个「这包从哪来」的答案。
         "about": {
             "name": SOFTWARE_NAME,
@@ -662,6 +718,107 @@ def health() -> JSONResponse:
             "license": SOFTWARE_LICENSE,
         },
     })
+
+
+DEFAULT_SCRIPT_UPDATE_URL = "https://raw.githubusercontent.com/shuoshuo1234/st-moonvoice-tts/dev/server/breeze_api.py"
+
+
+def _fetch_remote_script_text(url: str) -> str:
+    target = (url or "").strip() or DEFAULT_SCRIPT_UPDATE_URL
+    parsed = urlsplit(target)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("仅支持 http/https 更新地址")
+    req = urllib.request.Request(target, headers={"User-Agent": f"MoonVoice/{SOFTWARE_VERSION}"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        raw = resp.read(2 * 1024 * 1024 + 1)
+    if len(raw) > 2 * 1024 * 1024:
+        raise ValueError("脚本体积异常（超过 2 MB）")
+    return raw.decode("utf-8")
+
+
+@app.get("/sidecar/check_update")
+def sidecar_check_update(url: str = "") -> JSONResponse:
+    """检查远程 breeze_api.py 是否有新版本，只读比对不落盘。"""
+    target = (url or "").strip() or DEFAULT_SCRIPT_UPDATE_URL
+    try:
+        text = _fetch_remote_script_text(target)
+        m_ver = re.search(r'^\s*SOFTWARE_VERSION\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
+        m_lvl = re.search(r'^\s*SIDECAR_API_LEVEL\s*=\s*(\d+)', text, re.MULTILINE)
+        remote_ver = m_ver.group(1) if m_ver else ""
+        remote_lvl = int(m_lvl.group(1)) if m_lvl else 0
+        has_update = bool(
+            (remote_ver and remote_ver != SOFTWARE_VERSION)
+            or (remote_lvl > SIDECAR_API_LEVEL)
+        )
+        return JSONResponse({
+            "ok": True,
+            "local_version": SOFTWARE_VERSION,
+            "local_api_level": SIDECAR_API_LEVEL,
+            "remote_version": remote_ver or "unknown",
+            "remote_api_level": remote_lvl,
+            "has_update": has_update,
+            "url": target,
+        })
+    except Exception as exc:
+        return JSONResponse({
+            "ok": False,
+            "local_version": SOFTWARE_VERSION,
+            "local_api_level": SIDECAR_API_LEVEL,
+            "has_update": False,
+            "error": str(exc),
+        })
+
+
+@app.post("/sidecar/update_script")
+async def sidecar_update_script(req: Request) -> JSONResponse:
+    """下载并校验远程 breeze_api.py，写入 exe 同级目录实现热更新（需重启侧车生效）。"""
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    target = str((body or {}).get("url") or "").strip() or DEFAULT_SCRIPT_UPDATE_URL
+    try:
+        text = _fetch_remote_script_text(target)
+        if "FastAPI(" not in text or "def main(" not in text:
+            raise HTTPException(status_code=400, detail="下载内容不是有效的 breeze_api.py 脚本")
+        compile(text, "breeze_api.py", "exec")
+        dest = _exe_dir() / "breeze_api.py"
+        tmp = dest.with_suffix(".py.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(dest)
+        m_ver = re.search(r'^\s*SOFTWARE_VERSION\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
+        return JSONResponse({
+            "ok": True,
+            "version": m_ver.group(1) if m_ver else "updated",
+            "path": str(dest),
+            "needs_restart": True,
+        })
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"脚本更新失败: {exc}") from exc
+
+
+@app.post("/sidecar/open_dir")
+async def sidecar_open_dir(req: Request) -> JSONResponse:
+    """在系统文件管理器中打开数据目录或侧车目录，方便放置模型文件。"""
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    target = str((body or {}).get("target") or "data").strip().lower()
+    folder = _exe_dir() if target == "sidecar" else DATA_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        if os.name == "nt":
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+        return JSONResponse({"ok": True, "path": str(folder)})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "path": str(folder), "error": str(exc)})
 
 
 @app.get("/voices")
@@ -922,6 +1079,7 @@ def tts(payload: dict) -> Response:
     started = time.perf_counter()
     # Serialise: Breeze handles one request at a time.
     with _LOCK:
+        ensure_tts_backend_ready()
         try:
             wav = synth_wav(voice, text, instruction, guidance_scale, seed, model)
         except urllib.error.HTTPError as exc:
@@ -982,6 +1140,7 @@ async def tts_ref(file: UploadFile = File(...),
 
     started = time.perf_counter()
     with _LOCK:
+        ensure_tts_backend_ready()
         try:
             wav = synth_wav_ref(target, ref_text, text, instruction, guidance_scale, seed)
         except urllib.error.HTTPError as exc:
@@ -1013,6 +1172,1700 @@ def _wav_response(wav: bytes, elapsed: float, label: str,
     return Response(content=wav, media_type="audio/wav", headers=headers)
 
 
+# ==================== GPU 显存总控 · ComfyUI 调度 · 立绘与 CPU 抠图 ====================
+
+def _resolve_backend_dir() -> Path | None:
+    if _BACKEND_DIR and (_BACKEND_DIR / "runtime" / "audiocpp_server.exe").is_file():
+        return _BACKEND_DIR
+    env = os.environ.get("BREEZE_BACKEND_DIR")
+    if env:
+        p = Path(env).expanduser().resolve()
+        if (p / "runtime" / "audiocpp_server.exe").is_file():
+            return p
+    for base in (_exe_dir().parent, DATA_DIR.parent, Path(__file__).resolve().parent.parent):
+        cand = base / "backend"
+        if (cand / "runtime" / "audiocpp_server.exe").is_file():
+            return cand
+    return None
+
+
+def _is_tts_backend_alive() -> bool:
+    try:
+        req = urllib.request.Request(f"{_BACKEND}/health", method="GET")
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            return 200 <= resp.status < 500
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(f"{_BACKEND}/v1/models", method="GET")
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            return 200 <= resp.status < 500
+    except Exception:
+        return False
+
+
+def stop_tts_backend_for_gpu(wait_s: float = 6.0) -> bool:
+    """Stop audiocpp_server.exe to free ~5-8GB VRAM for ComfyUI."""
+    global _BACKEND_PROC
+    if _BACKEND_PROC is not None:
+        try:
+            if _BACKEND_PROC.poll() is None:
+                _BACKEND_PROC.terminate()
+                _BACKEND_PROC.wait(timeout=3.0)
+        except Exception:
+            try:
+                _BACKEND_PROC.kill()
+            except Exception:
+                pass
+        _BACKEND_PROC = None
+
+    if os.name == "nt" and _is_tts_backend_alive():
+        try:
+            subprocess.run(
+                ["taskkill", "/IM", "audiocpp_server.exe", "/T", "/F"],
+                capture_output=True,
+                timeout=4.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception:
+            pass
+
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if not _is_tts_backend_alive():
+            return True
+        time.sleep(0.25)
+    return not _is_tts_backend_alive()
+
+
+def ensure_tts_backend_ready(timeout_s: float = 45.0) -> bool:
+    """Start audiocpp_server.exe on demand if managed backend exists and is stopped."""
+    global _BACKEND_PROC
+    if _is_tts_backend_alive():
+        return True
+    bdir = _resolve_backend_dir()
+    if not bdir:
+        return False
+    exe = bdir / "runtime" / "audiocpp_server.exe"
+    cfg = bdir / "server.json"
+    if not exe.is_file() or not cfg.is_file():
+        return False
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    _BACKEND_PROC = subprocess.Popen(
+        [str(exe), "--config", "server.json"],
+        cwd=str(bdir),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=creationflags,
+    )
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if _is_tts_backend_alive():
+            return True
+        if _BACKEND_PROC and _BACKEND_PROC.poll() is not None:
+            break
+        time.sleep(0.4)
+    return _is_tts_backend_alive()
+
+
+def _comfy_request(origin: str, path: str, method: str = "GET", json_body: dict | None = None, timeout: float = 15.0) -> bytes:
+    url = f"{origin.rstrip('/')}{path}"
+    data = None
+    headers: dict[str, str] = {}
+    if json_body is not None:
+        data = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _comfy_upload_image(origin: str, img_bytes: bytes, filename: str = "mv_ref.png") -> str:
+    boundary = f"----MoonVoice{uuid.uuid4().hex}"
+    part_head = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="image"; filename="{filename}"\r\n'
+        f"Content-Type: image/png\r\n\r\n"
+    ).encode("utf-8")
+    part_tail = (
+        f"\r\n--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue\r\n'
+        f"--{boundary}--\r\n"
+    ).encode("utf-8")
+    body = part_head + img_bytes + part_tail
+    url = f"{origin.rstrip('/')}/upload/image"
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20.0) as resp:
+        info = json.loads(resp.read().decode("utf-8"))
+    sub = info.get("subfolder") or ""
+    name = info.get("name") or filename
+    return f"{sub}/{name}" if sub else name
+
+
+def _inject_snapref_reference(workflow: dict, ref_name: str) -> None:
+    if not isinstance(workflow, dict):
+        return
+    for node in workflow.values():
+        if not isinstance(node, dict):
+            continue
+        if node.get("class_type") == "SnapRefMoss":
+            inputs = node.setdefault("inputs", {})
+            inputs["reference_1"] = ref_name or "none"
+
+
+def _comfy_free_vram(origin: str) -> bool:
+    try:
+        _comfy_request(origin, "/free", method="POST", json_body={"unload_models": True, "free_memory": True}, timeout=10.0)
+        return True
+    except Exception:
+        return False
+
+
+def _find_isnetis_onnx() -> Path | None:
+    candidates = [
+        DATA_DIR / "isnetis.onnx",
+        _exe_dir() / "isnetis.onnx",
+        _exe_dir().parent / "isnetis.onnx",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c
+    # Also scan ComfyUI local snapref_moss folder if on same machine
+    for drive in ("E:", "D:", "C:"):
+        root = Path(f"{drive}/")
+        if not root.exists():
+            continue
+        for p in root.glob("*/comfyui/models/snapref_moss/isnetis.onnx"):
+            if p.is_file():
+                return p
+    return None
+
+
+_ISNET_SESS = None
+
+
+def _run_cpu_matting(img_bytes: bytes) -> bytes:
+    """Run lightweight CPU matting via isnetis.onnx + onnxruntime (0 VRAM)."""
+    global _ISNET_SESS
+    try:
+        import onnxruntime as ort  # type: ignore
+        from PIL import Image  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(f"侧车缺少依赖（需 onnxruntime 与 Pillow）: {exc}") from exc
+
+    model_path = _find_isnetis_onnx()
+    if model_path is None:
+        raise RuntimeError("未找到 isnetis.onnx（可放入 MoonVoice/data/isnetis.onnx 或 ComfyUI/models/snapref_moss/isnetis.onnx）")
+
+    if _ISNET_SESS is None:
+        _ISNET_SESS = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+
+    src = Image.open(io.BytesIO(img_bytes)).convert("RGBA")
+    w, h = src.size
+    rgb = src.convert("RGB").resize((1024, 1024), Image.BILINEAR)
+    arr = np.asarray(rgb, dtype=np.float32) / 255.0
+    arr = (arr - 0.5) / 1.0
+    inp = np.transpose(arr, (2, 0, 1))[None, ...]
+
+    in_name = _ISNET_SESS.get_inputs()[0].name
+    out = _ISNET_SESS.run(None, {in_name: inp})[0]
+    mask = np.squeeze(out)
+    m_min, m_max = float(mask.min()), float(mask.max())
+    if m_max > m_min:
+        mask = (mask - m_min) / (m_max - m_min)
+    else:
+        mask = np.ones_like(mask)
+    mask_img = Image.fromarray((np.clip(mask, 0.0, 1.0) * 255.0).astype(np.uint8), mode="L").resize((w, h), Image.BILINEAR)
+
+    r, g, b, _ = src.split()
+    out_img = Image.merge("RGBA", (r, g, b, mask_img))
+    buf = io.BytesIO()
+    out_img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _safe_portrait_key(card_id: str, char_name: str) -> tuple[Path, str]:
+    safe_card = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (card_id or "default"))[:64] or "default"
+    char_hash = hashlib.sha1((char_name or "char").encode("utf-8")).hexdigest()[:16]
+    cdir = PORTRAITS_DIR / safe_card
+    cdir.mkdir(parents=True, exist_ok=True)
+    return cdir, char_hash
+
+
+@app.get("/comfyui/loras")
+def comfyui_loras(origin: str = "") -> dict:
+    target = (origin or _COMFYUI).rstrip("/")
+    loras: list[str] = []
+    for node_name in ("LoraLoaderModelOnly", "LoraLoader"):
+        try:
+            raw = _comfy_request(target, f"/object_info/{node_name}", timeout=3.0)
+            data = json.loads(raw.decode("utf-8"))
+            node_info = data.get(node_name) or {}
+            req = (node_info.get("input") or {}).get("required") or {}
+            lora_entry = req.get("lora_name")
+            if isinstance(lora_entry, list) and lora_entry and isinstance(lora_entry[0], list):
+                loras = [str(x) for x in lora_entry[0] if x]
+                break
+        except Exception:
+            continue
+    return {"ok": True, "loras": loras}
+
+
+@app.get("/comfyui/status")
+def comfyui_status(origin: str = "") -> dict:
+    target = (origin or _COMFYUI).rstrip("/")
+    comfy_ok = False
+    try:
+        _comfy_request(target, "/system_stats", timeout=2.0)
+        comfy_ok = True
+    except Exception:
+        comfy_ok = False
+    return {
+        "ok": True,
+        "comfyui_origin": target,
+        "comfyui_reachable": comfy_ok,
+        "tts_alive": _is_tts_backend_alive(),
+        "can_manage_tts": _resolve_backend_dir() is not None,
+        "isnetis_ready": _find_isnetis_onnx() is not None,
+    }
+
+
+@app.post("/comfyui/free")
+def comfyui_free(payload: dict | None = None) -> dict:
+    origin = ((payload or {}).get("comfyui_origin") or _COMFYUI).rstrip("/")
+    return {"ok": _comfy_free_vram(origin)}
+
+
+@app.post("/comfyui/resume_tts")
+def comfyui_resume_tts(payload: dict | None = None) -> dict:
+    origin = ((payload or {}).get("comfyui_origin") or _COMFYUI).rstrip("/")
+    with _LOCK:
+        _comfy_free_vram(origin)
+        ok = ensure_tts_backend_ready()
+    return {"ok": ok, "tts_alive": _is_tts_backend_alive()}
+
+
+@app.post("/comfyui/generate")
+def comfyui_generate(payload: dict) -> dict:
+    origin = (payload.get("comfyui_origin") or _COMFYUI).rstrip("/")
+    workflow = payload.get("workflow")
+    if not isinstance(workflow, dict) or not workflow:
+        raise HTTPException(status_code=400, detail="workflow 不能为空")
+
+    ref_b64 = (payload.get("reference_image_b64") or "").strip()
+    card_id = (payload.get("card_id") or "").strip()
+    char_name = (payload.get("char_name") or "").strip()
+    free_after = payload.get("free_after", True)
+
+    with _LOCK:
+        # 1. Stop Breeze audiocpp_server.exe to vacate ~5-8GB VRAM
+        stop_tts_backend_for_gpu()
+
+        # 2. Resolve reference portrait image if requested
+        ref_bytes: bytes | None = None
+        if ref_b64:
+            if "," in ref_b64:
+                ref_b64 = ref_b64.split(",", 1)[1]
+            try:
+                ref_bytes = base64.b64decode(ref_b64)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"reference_image_b64 无效: {exc}") from exc
+        elif card_id and char_name:
+            cdir, chash = _safe_portrait_key(card_id, char_name)
+            p_orig = cdir / f"{chash}.png"
+            if p_orig.is_file():
+                ref_bytes = p_orig.read_bytes()
+
+        if ref_bytes:
+            try:
+                uploaded_name = _comfy_upload_image(origin, ref_bytes, f"mv_{uuid.uuid4().hex[:8]}.png")
+                _inject_snapref_reference(workflow, uploaded_name)
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"上传参考立绘到 ComfyUI 失败: {exc}") from exc
+        else:
+            _inject_snapref_reference(workflow, "none")
+
+        # 3. Queue prompt
+        client_id = f"mv_{uuid.uuid4().hex[:8]}"
+        try:
+            q_raw = _comfy_request(origin, "/prompt", method="POST", json_body={"prompt": workflow, "client_id": client_id}, timeout=20.0)
+            q_data = json.loads(q_raw.decode("utf-8"))
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"提交 ComfyUI 生图失败: {exc}") from exc
+
+        prompt_id = q_data.get("prompt_id")
+        if not prompt_id:
+            raise HTTPException(status_code=502, detail=f"ComfyUI 未返回 prompt_id: {q_data}")
+
+        # 4. Poll history until image output is ready
+        deadline = time.monotonic() + 180.0
+        output_img_meta = None
+        while time.monotonic() < deadline:
+            time.sleep(0.6)
+            try:
+                h_raw = _comfy_request(origin, f"/history/{quote(prompt_id)}", timeout=10.0)
+                h_data = json.loads(h_raw.decode("utf-8"))
+            except Exception:
+                continue
+            item = h_data.get(prompt_id)
+            if not isinstance(item, dict):
+                continue
+            status_obj = item.get("status") or {}
+            if status_obj.get("status_str") == "error":
+                if free_after:
+                    _comfy_free_vram(origin)
+                raise HTTPException(status_code=502, detail=f"ComfyUI 执行出错: {status_obj}")
+            outputs = item.get("outputs") or {}
+            for node_out in outputs.values():
+                imgs = node_out.get("images") or []
+                if imgs:
+                    output_img_meta = imgs[0]
+                    break
+            if output_img_meta:
+                break
+
+        if not output_img_meta:
+            if free_after:
+                _comfy_free_vram(origin)
+            raise HTTPException(status_code=504, detail="ComfyUI 生图超时")
+
+        # 5. Fetch generated image bytes
+        fname = output_img_meta.get("filename", "")
+        sub = output_img_meta.get("subfolder", "")
+        itype = output_img_meta.get("type", "output")
+        view_q = f"/view?filename={quote(fname)}&subfolder={quote(sub)}&type={quote(itype)}"
+        try:
+            img_bytes = _comfy_request(origin, view_q, timeout=20.0)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"拉取 ComfyUI 生成图片失败: {exc}") from exc
+
+        # 6. Immediately free ComfyUI VRAM after fetching image
+        if free_after:
+            _comfy_free_vram(origin)
+
+    return {
+        "ok": True,
+        "prompt_id": prompt_id,
+        "filename": fname,
+        "mime": "image/png",
+        "image_b64": base64.b64encode(img_bytes).decode("ascii"),
+    }
+
+
+@app.get("/portraits/{card_id}")
+def list_portraits(card_id: str) -> dict:
+    safe_card = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (card_id or "default"))[:64] or "default"
+    cdir = PORTRAITS_DIR / safe_card
+    items: list[dict] = []
+    if cdir.is_dir():
+        for meta_file in sorted(cdir.glob("*.json")):
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                chash = meta_file.stem
+                orig = cdir / f"{chash}.png"
+                cutout = cdir / f"{chash}.cutout.png"
+                if orig.is_file():
+                    items.append({
+                        "char_name": meta.get("char_name", ""),
+                        "char_key": chash,
+                        "has_original": True,
+                        "has_cutout": cutout.is_file(),
+                        "original_url": f"/portraits/{quote(safe_card)}/{quote(chash)}/image?kind=original",
+                        "cutout_url": f"/portraits/{quote(safe_card)}/{quote(chash)}/image?kind=cutout" if cutout.is_file() else "",
+                        "updated_at": meta.get("updated_at", 0),
+                    })
+            except Exception:
+                continue
+    return {"ok": True, "card_id": safe_card, "items": items}
+
+
+@app.get("/portraits/{card_id}/{char_key}/image")
+def get_portrait_image(card_id: str, char_key: str, kind: str = "original") -> FileResponse:
+    safe_card = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (card_id or "default"))[:64] or "default"
+    safe_key = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in char_key)[:64]
+    cdir = PORTRAITS_DIR / safe_card
+    target = cdir / (f"{safe_key}.cutout.png" if kind == "cutout" else f"{safe_key}.png")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="立绘不存在")
+    return FileResponse(target, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/portraits/save")
+async def save_portrait(payload: dict) -> dict:
+    card_id = (payload.get("card_id") or "default").strip()
+    char_name = (payload.get("char_name") or "").strip()
+    img_b64 = (payload.get("image_b64") or "").strip()
+    auto_matting = bool(payload.get("auto_matting", True))
+    if not char_name or not img_b64:
+        raise HTTPException(status_code=400, detail="char_name 与 image_b64 不能为空")
+    if "," in img_b64:
+        img_b64 = img_b64.split(",", 1)[1]
+    try:
+        raw_bytes = base64.b64decode(img_b64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"image_b64 无效: {exc}") from exc
+
+    cdir, chash = _safe_portrait_key(card_id, char_name)
+    hdir = cdir / f"{chash}_history"
+    hdir.mkdir(parents=True, exist_ok=True)
+    orig_path = cdir / f"{chash}.png"
+    cutout_path = cdir / f"{chash}.cutout.png"
+    meta_path = cdir / f"{chash}.json"
+
+    # Preserve legacy active portrait into history before overwriting if it wasn't archived yet
+    old_meta = {}
+    if meta_path.is_file():
+        try:
+            old_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            old_meta = {}
+    if orig_path.is_file() and not old_meta.get("active_version"):
+        legacy_ver = f"{int(old_meta.get('updated_at') or time.time()) * 1000}_legacy"
+        (hdir / f"{legacy_ver}.png").write_bytes(orig_path.read_bytes())
+        if cutout_path.is_file():
+            (hdir / f"{legacy_ver}.cutout.png").write_bytes(cutout_path.read_bytes())
+
+    ver_id = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+    h_orig = hdir / f"{ver_id}.png"
+    h_cut = hdir / f"{ver_id}.cutout.png"
+
+    orig_path.write_bytes(raw_bytes)
+    h_orig.write_bytes(raw_bytes)
+    matting_note = ""
+    if auto_matting:
+        try:
+            cut_bytes = _run_cpu_matting(raw_bytes)
+            cutout_path.write_bytes(cut_bytes)
+            h_cut.write_bytes(cut_bytes)
+        except Exception as exc:
+            matting_note = str(exc)
+            if cutout_path.is_file():
+                cutout_path.unlink(missing_ok=True)
+    elif cutout_path.is_file():
+        cutout_path.unlink(missing_ok=True)
+
+    meta_path.write_text(
+        json.dumps({"char_name": char_name, "updated_at": int(time.time()), "active_version": ver_id}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    safe_card = cdir.name
+    return {
+        "ok": True,
+        "char_name": char_name,
+        "char_key": chash,
+        "version_id": ver_id,
+        "has_original": True,
+        "has_cutout": cutout_path.is_file(),
+        "original_url": f"/portraits/{quote(safe_card)}/{quote(chash)}/image?kind=original",
+        "cutout_url": f"/portraits/{quote(safe_card)}/{quote(chash)}/image?kind=cutout" if cutout_path.is_file() else "",
+        "matting_note": matting_note,
+    }
+
+
+@app.post("/portraits/matting")
+def matte_portrait(payload: dict) -> dict:
+    card_id = (payload.get("card_id") or "default").strip()
+    char_name = (payload.get("char_name") or "").strip()
+    if not char_name:
+        raise HTTPException(status_code=400, detail="char_name 不能为空")
+    cdir, chash = _safe_portrait_key(card_id, char_name)
+    orig_path = cdir / f"{chash}.png"
+    if not orig_path.is_file():
+        raise HTTPException(status_code=404, detail="请先上传或生成该角色的原立绘")
+    try:
+        cut_bytes = _run_cpu_matting(orig_path.read_bytes())
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    cutout_path = cdir / f"{chash}.cutout.png"
+    cutout_path.write_bytes(cut_bytes)
+    meta_path = cdir / f"{chash}.json"
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            ver_id = meta.get("active_version")
+            if ver_id:
+                hdir = cdir / f"{chash}_history"
+                if hdir.is_dir():
+                    (hdir / f"{ver_id}.cutout.png").write_bytes(cut_bytes)
+        except Exception:
+            pass
+    return {
+        "ok": True,
+        "has_cutout": True,
+        "cutout_url": f"/portraits/{quote(cdir.name)}/{quote(chash)}/image?kind=cutout",
+    }
+
+
+@app.get("/portraits/{card_id}/{char_name}/history")
+def list_portrait_history(card_id: str, char_name: str) -> dict:
+    cdir, chash = _safe_portrait_key(card_id, char_name)
+    hdir = cdir / f"{chash}_history"
+    meta_path = cdir / f"{chash}.json"
+    active_ver = ""
+    if meta_path.is_file():
+        try:
+            active_ver = json.loads(meta_path.read_text(encoding="utf-8")).get("active_version", "")
+        except Exception:
+            active_ver = ""
+    # Auto-seed history if an active portrait exists without history dir
+    orig_path = cdir / f"{chash}.png"
+    cutout_path = cdir / f"{chash}.cutout.png"
+    if orig_path.is_file() and (not hdir.is_dir() or not any(hdir.glob("*.png"))):
+        hdir.mkdir(parents=True, exist_ok=True)
+        seed_ver = active_ver or f"{int(time.time() * 1000)}_init"
+        (hdir / f"{seed_ver}.png").write_bytes(orig_path.read_bytes())
+        if cutout_path.is_file():
+            (hdir / f"{seed_ver}.cutout.png").write_bytes(cutout_path.read_bytes())
+        active_ver = seed_ver
+        meta_path.write_text(
+            json.dumps({"char_name": char_name, "updated_at": int(time.time()), "active_version": seed_ver}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    items: list[dict] = []
+    if hdir.is_dir():
+        for p in sorted(hdir.glob("*.png"), key=lambda x: x.stat().st_mtime, reverse=True):
+            if p.name.endswith(".cutout.png"):
+                continue
+            ver_id = p.stem
+            cut = hdir / f"{ver_id}.cutout.png"
+            items.append({
+                "version_id": ver_id,
+                "is_active": ver_id == active_ver,
+                "has_original": True,
+                "has_cutout": cut.is_file(),
+                "original_url": f"/portraits/{quote(cdir.name)}/{quote(chash)}/history/{quote(ver_id)}/image?kind=original",
+                "cutout_url": f"/portraits/{quote(cdir.name)}/{quote(chash)}/history/{quote(ver_id)}/image?kind=cutout" if cut.is_file() else "",
+                "created_at": int(p.stat().st_mtime),
+            })
+    return {"ok": True, "card_id": cdir.name, "char_name": char_name, "active_version": active_ver, "items": items}
+
+
+@app.get("/portraits/{card_id}/{char_key}/history/{version_id}/image")
+def get_portrait_history_image(card_id: str, char_key: str, version_id: str, kind: str = "original") -> FileResponse:
+    safe_card = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (card_id or "default"))[:64] or "default"
+    safe_key = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in char_key)[:64]
+    safe_ver = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in version_id)[:80]
+    hdir = PORTRAITS_DIR / safe_card / f"{safe_key}_history"
+    target = hdir / (f"{safe_ver}.cutout.png" if kind == "cutout" else f"{safe_ver}.png")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="历史立绘不存在")
+    return FileResponse(target, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/portraits/history/activate")
+def activate_portrait_history(payload: dict) -> dict:
+    card_id = (payload.get("card_id") or "default").strip()
+    char_name = (payload.get("char_name") or "").strip()
+    version_id = (payload.get("version_id") or "").strip()
+    if not char_name or not version_id:
+        raise HTTPException(status_code=400, detail="char_name 与 version_id 不能为空")
+    safe_ver = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in version_id)[:80]
+    cdir, chash = _safe_portrait_key(card_id, char_name)
+    hdir = cdir / f"{chash}_history"
+    h_orig = hdir / f"{safe_ver}.png"
+    if not h_orig.is_file():
+        raise HTTPException(status_code=404, detail="该历史立绘文件不存在")
+    orig_path = cdir / f"{chash}.png"
+    cutout_path = cdir / f"{chash}.cutout.png"
+    meta_path = cdir / f"{chash}.json"
+    raw_bytes = h_orig.read_bytes()
+    orig_path.write_bytes(raw_bytes)
+    h_cut = hdir / f"{safe_ver}.cutout.png"
+    if h_cut.is_file():
+        cutout_path.write_bytes(h_cut.read_bytes())
+    else:
+        try:
+            cut_bytes = _run_cpu_matting(raw_bytes)
+            cutout_path.write_bytes(cut_bytes)
+            h_cut.write_bytes(cut_bytes)
+        except Exception:
+            cutout_path.unlink(missing_ok=True)
+    meta_path.write_text(
+        json.dumps({"char_name": char_name, "updated_at": int(time.time()), "active_version": safe_ver}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return {
+        "ok": True,
+        "char_name": char_name,
+        "version_id": safe_ver,
+        "has_cutout": cutout_path.is_file(),
+    }
+
+
+@app.delete("/portraits/{card_id}/{char_name}/history/{version_id}")
+def delete_portrait_history(card_id: str, char_name: str, version_id: str) -> dict:
+    safe_ver = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in version_id)[:80]
+    cdir, chash = _safe_portrait_key(card_id, char_name)
+    hdir = cdir / f"{chash}_history"
+    (hdir / f"{safe_ver}.png").unlink(missing_ok=True)
+    (hdir / f"{safe_ver}.cutout.png").unlink(missing_ok=True)
+    meta_path = cdir / f"{chash}.json"
+    was_active = False
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("active_version") == safe_ver:
+                was_active = True
+                (cdir / f"{chash}.png").unlink(missing_ok=True)
+                (cdir / f"{chash}.cutout.png").unlink(missing_ok=True)
+                meta_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return {"ok": True, "was_active": was_active}
+
+
+def _find_all_sfx_files() -> dict[str, list[Path]]:
+    """返回 {文件名: [Path, ...]}，用于全局检测与清理重名音效。"""
+    audio_extensions = (".wav", ".mp3", ".flac", ".m4a", ".ogg", ".aac")
+    found: dict[str, list[Path]] = {}
+    if not SCENE_AUDIO_DIR.is_dir():
+        return found
+    for f in SCENE_AUDIO_DIR.rglob("*"):
+        if f.is_file() and f.suffix.lower() in audio_extensions:
+            found.setdefault(f.name, []).append(f)
+    return found
+
+
+@app.post("/pack/export-assets")
+def export_pack_assets(payload: dict) -> dict:
+    inc_voices = bool(payload.get("include_voices", False))
+    inc_portraits = bool(payload.get("include_portraits", False))
+    inc_sfx = bool(payload.get("include_sfx", False))
+    sfx_scope = (payload.get("sfx_scope") or "intimate").strip()  # 'intimate' | 'all'
+
+    voices_out: list[dict] = []
+    if inc_voices and VOICES_DIR.is_dir():
+        for wf in sorted(VOICES_DIR.glob("*.wav")):
+            stem = wf.stem
+            item = {
+                "filename": wf.name,
+                "wav_b64": base64.b64encode(wf.read_bytes()).decode("ascii"),
+                "meta_json": None,
+                "avatar_b64": "",
+                "avatar_ext": "",
+            }
+            mf = VOICES_DIR / f"{stem}.json"
+            if mf.is_file():
+                try:
+                    item["meta_json"] = json.loads(mf.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+            for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                af = VOICES_DIR / f"{stem}{ext}"
+                if af.is_file():
+                    item["avatar_b64"] = base64.b64encode(af.read_bytes()).decode("ascii")
+                    item["avatar_ext"] = ext
+                    break
+            voices_out.append(item)
+
+    portraits_out: list[dict] = []
+    if inc_portraits and PORTRAITS_DIR.is_dir():
+        for cdir in sorted(PORTRAITS_DIR.iterdir()):
+            if not cdir.is_dir():
+                continue
+            for mf in sorted(cdir.glob("*.json")):
+                chash = mf.stem
+                orig = cdir / f"{chash}.png"
+                if not orig.is_file():
+                    continue
+                try:
+                    meta = json.loads(mf.read_text(encoding="utf-8"))
+                except Exception:
+                    meta = {}
+                cut = cdir / f"{chash}.cutout.png"
+                hist_items = []
+                hdir = cdir / f"{chash}_history"
+                if hdir.is_dir():
+                    for hp in sorted(hdir.glob("*.png")):
+                        if hp.name.endswith(".cutout.png"):
+                            continue
+                        ver_id = hp.stem
+                        hcut = hdir / f"{ver_id}.cutout.png"
+                        hist_items.append({
+                            "version_id": ver_id,
+                            "original_b64": base64.b64encode(hp.read_bytes()).decode("ascii"),
+                            "cutout_b64": base64.b64encode(hcut.read_bytes()).decode("ascii") if hcut.is_file() else "",
+                        })
+                portraits_out.append({
+                    "card_id": cdir.name,
+                    "char_name": meta.get("char_name", ""),
+                    "char_key": chash,
+                    "meta_json": meta,
+                    "original_b64": base64.b64encode(orig.read_bytes()).decode("ascii"),
+                    "cutout_b64": base64.b64encode(cut.read_bytes()).decode("ascii") if cut.is_file() else "",
+                    "history": hist_items,
+                })
+
+    sfx_out: list[dict] = []
+    if inc_sfx and SCENE_AUDIO_DIR.is_dir():
+        audio_extensions = (".wav", ".mp3", ".flac", ".m4a", ".ogg", ".aac")
+        for f in sorted(SCENE_AUDIO_DIR.rglob("*"), key=lambda p: p.as_posix()):
+            if not f.is_file() or f.suffix.lower() not in audio_extensions:
+                continue
+            rel = f.relative_to(SCENE_AUDIO_DIR).as_posix()
+            parts = rel.split("/")
+            if sfx_scope == "intimate" and "亲密" not in parts:
+                continue
+            sfx_out.append({
+                "rel_path": rel,
+                "filename": f.name,
+                "audio_b64": base64.b64encode(f.read_bytes()).decode("ascii"),
+            })
+
+    return {"ok": True, "voices": voices_out, "portraits": portraits_out, "sfx": sfx_out}
+
+
+@app.post("/pack/check-conflicts")
+def check_pack_conflicts(payload: dict) -> dict:
+    sfx_names = [str(x or "").strip() for x in (payload.get("sfx_names") or []) if str(x or "").strip()]
+    voice_names = [str(x or "").strip() for x in (payload.get("voice_filenames") or []) if str(x or "").strip()]
+    portrait_keys = payload.get("portrait_keys") or []
+
+    all_sfx = _find_all_sfx_files()
+    sfx_conflicts = []
+    for name in sfx_names:
+        if name in all_sfx:
+            existing_rels = [p.relative_to(SCENE_AUDIO_DIR).as_posix() for p in all_sfx[name]]
+            sfx_conflicts.append({"name": name, "existing": existing_rels})
+
+    voice_conflicts = []
+    if VOICES_DIR.is_dir():
+        for vf in voice_names:
+            safe_vf = Path(vf).name
+            if (VOICES_DIR / safe_vf).is_file():
+                voice_conflicts.append({"name": safe_vf})
+
+    portrait_conflicts = []
+    for pk in portrait_keys:
+        cid = str((pk or {}).get("card_id") or "default")
+        cname = str((pk or {}).get("char_name") or "")
+        if not cname:
+            continue
+        cdir, chash = _safe_portrait_key(cid, cname)
+        if (cdir / f"{chash}.png").is_file():
+            portrait_conflicts.append({"card_id": cid, "char_name": cname})
+
+    return {
+        "ok": True,
+        "sfx_conflicts": sfx_conflicts,
+        "voice_conflicts": voice_conflicts,
+        "portrait_conflicts": portrait_conflicts,
+    }
+
+
+@app.post("/pack/import-assets")
+def import_pack_assets(payload: dict) -> dict:
+    voices = payload.get("voices") or []
+    portraits = payload.get("portraits") or []
+    sfx = payload.get("sfx") or []
+    default_mode = (payload.get("conflict_mode") or "skip").strip()  # 'overwrite' | 'skip'
+    decisions = payload.get("item_decisions") or {}
+
+    imported = {"voices": 0, "portraits": 0, "sfx": 0}
+    skipped = {"voices": 0, "portraits": 0, "sfx": 0}
+
+    # 1. Import voices
+    VOICES_DIR.mkdir(parents=True, exist_ok=True)
+    for v in voices:
+        fname = Path(str(v.get("filename") or "")).name
+        wav_b64 = v.get("wav_b64") or ""
+        if not fname or not wav_b64:
+            continue
+        target = VOICES_DIR / fname
+        dec = decisions.get(f"voice:{fname}", default_mode)
+        if target.is_file() and dec == "skip":
+            skipped["voices"] += 1
+            continue
+        target.write_bytes(base64.b64decode(wav_b64))
+        stem = target.stem
+        if isinstance(v.get("meta_json"), dict):
+            (VOICES_DIR / f"{stem}.json").write_text(json.dumps(v["meta_json"], ensure_ascii=False, indent=2), encoding="utf-8")
+        if v.get("avatar_b64"):
+            ext = v.get("avatar_ext") or ".png"
+            if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+                ext = ".png"
+            (VOICES_DIR / f"{stem}{ext}").write_bytes(base64.b64decode(v["avatar_b64"]))
+        imported["voices"] += 1
+
+    # 2. Import portraits
+    for p in portraits:
+        cid = str(p.get("card_id") or "default")
+        cname = str(p.get("char_name") or "").strip()
+        orig_b64 = p.get("original_b64") or ""
+        if not cname or not orig_b64:
+            continue
+        cdir, chash = _safe_portrait_key(cid, cname)
+        orig_path = cdir / f"{chash}.png"
+        dec = decisions.get(f"portrait:{cid}:{cname}", default_mode)
+        if orig_path.is_file() and dec == "skip":
+            skipped["portraits"] += 1
+            continue
+        orig_path.write_bytes(base64.b64decode(orig_b64))
+        cut_path = cdir / f"{chash}.cutout.png"
+        if p.get("cutout_b64"):
+            cut_path.write_bytes(base64.b64decode(p["cutout_b64"]))
+        elif cut_path.is_file():
+            cut_path.unlink(missing_ok=True)
+        meta = p.get("meta_json") if isinstance(p.get("meta_json"), dict) else {"char_name": cname, "updated_at": int(time.time())}
+        (cdir / f"{chash}.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        hist = p.get("history") or []
+        if hist:
+            hdir = cdir / f"{chash}_history"
+            hdir.mkdir(parents=True, exist_ok=True)
+            for h in hist:
+                ver_id = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(h.get("version_id") or ""))[:80]
+                if not ver_id or not h.get("original_b64"):
+                    continue
+                (hdir / f"{ver_id}.png").write_bytes(base64.b64decode(h["original_b64"]))
+                if h.get("cutout_b64"):
+                    (hdir / f"{ver_id}.cutout.png").write_bytes(base64.b64decode(h["cutout_b64"]))
+        imported["portraits"] += 1
+
+    # 3. Import SFX (enforce global unique filename across all pjy/ folders)
+    all_sfx = _find_all_sfx_files()
+    for s in sfx:
+        fname = Path(str(s.get("filename") or "")).name
+        rel_raw = str(s.get("rel_path") or "").replace("\\", "/").strip("/")
+        audio_b64 = s.get("audio_b64") or ""
+        if not fname or not audio_b64:
+            continue
+        dec = decisions.get(f"sfx:{fname}", default_mode)
+        existing = all_sfx.get(fname, [])
+        if existing and dec == "skip":
+            skipped["sfx"] += 1
+            continue
+        for old_p in existing:
+            old_p.unlink(missing_ok=True)
+        rel_parts = [pt for pt in rel_raw.split("/") if pt and pt not in (".", "..")]
+        target = (SCENE_AUDIO_DIR / "/".join(rel_parts)) if rel_parts else (SCENE_AUDIO_DIR / AMBIENT_SUBDIR / "亲密" / fname)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(base64.b64decode(audio_b64))
+        all_sfx[fname] = [target]
+        imported["sfx"] += 1
+
+    return {"ok": True, "imported": imported, "skipped": skipped}
+
+
+# ==================== 分类立绘库 & Bangumi 智能采集 ====================
+PORTRAIT_LIB_DIR = DATA_DIR / "portrait_library"
+_BGM_HEADERS = {"User-Agent": "MoonVoice/1.0 (https://github.com/shuoshuo1234/st-moonvoice-tts)"}
+
+
+def _safe_lib_folder(name: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", (name or "默认分类").strip()).strip(". ")
+    return cleaned[:48] or "默认分类"
+
+
+def _lib_char_key(char_name: str) -> str:
+    return hashlib.sha1((char_name or "char").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _normalize_portrait_3_4(raw_bytes: bytes) -> bytes:
+    """裁掉过大空白边缘（放大主体），再在窄边直接补纯白/背景色成标准 3:4 比例。"""
+    from PIL import Image  # type: ignore
+
+    with Image.open(io.BytesIO(raw_bytes)) as im:
+        if im.mode in ("RGBA", "LA") or ("transparency" in im.info):
+            rgba = im.convert("RGBA")
+            bg_canvas = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            img = Image.alpha_composite(bg_canvas, rgba).convert("RGB")
+        else:
+            img = im.convert("RGB")
+
+    w, h = img.size
+    if w < 16 or h < 16:
+        return raw_bytes
+
+    px = img.load()
+    corners = []
+    for cx, cy in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+        corners.append(px[cx, cy])
+    bg_r = sum(c[0] for c in corners) // 4
+    bg_g = sum(c[1] for c in corners) // 4
+    bg_b = sum(c[2] for c in corners) // 4
+    if bg_r >= 242 and bg_g >= 242 and bg_b >= 242:
+        bg_color = (255, 255, 255)
+    else:
+        bg_color = (bg_r, bg_g, bg_b)
+
+    # 扫描非背景包围盒，防止主体太小、白边过大
+    step = max(1, min(w, h) // 256)
+    min_x, min_y, max_x, max_y = w, h, -1, -1
+    for y in range(0, h, step):
+        for x in range(0, w, step):
+            r, g, b = px[x, y]
+            if abs(r - bg_color[0]) + abs(g - bg_color[1]) + abs(b - bg_color[2]) > 42:
+                if x < min_x: min_x = x
+                if y < min_y: min_y = y
+                if x > max_x: max_x = x
+                if y > max_y: max_y = y
+
+    if max_x > min_x and max_y > min_y:
+        bw = max_x - min_x + 1
+        bh = max_y - min_y + 1
+        if bw < w * 0.78 or bh < h * 0.85:
+            pad_x = max(4, int(bw * 0.03))
+            pad_y = max(4, int(bh * 0.03))
+            img = img.crop((max(0, min_x - pad_x), max(0, min_y - pad_y), min(w, max_x + pad_x + 1), min(h, max_y + pad_y + 1)))
+
+    cw, ch = img.size
+    target_ratio = 3.0 / 4.0
+    cur_ratio = cw / max(1, ch)
+    if cur_ratio < target_ratio:
+        new_w = int(round(ch * target_ratio))
+        new_h = ch
+    elif cur_ratio > target_ratio:
+        new_w = cw
+        new_h = int(round(cw / target_ratio))
+    else:
+        new_w, new_h = cw, ch
+
+    if new_w != cw or new_h != ch:
+        canvas = Image.new("RGB", (new_w, new_h), bg_color)
+        canvas.paste(img, ((new_w - cw) // 2, (new_h - ch) // 2))
+        img = canvas
+
+    if img.height > 1024 or img.height < 512:
+        img = img.resize((768, 1024), Image.Resampling.LANCZOS)
+
+    out = io.BytesIO()
+    img.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _score_portrait_candidate(raw_bytes: bytes) -> tuple[float, float]:
+    """返回 (white_bg_score, promo_score)，用于自动区分白底立绘与宣传展示图。"""
+    from PIL import Image  # type: ignore
+
+    with Image.open(io.BytesIO(raw_bytes)) as im:
+        img = im.convert("RGB")
+        w, h = img.size
+        small = img.resize((64, 64), Image.Resampling.BILINEAR)
+        px = small.load()
+
+    border_white = 0
+    border_total = 0
+    vivid_cnt = 0
+    total = 64 * 64
+    for y in range(64):
+        for x in range(64):
+            r, g, b = px[x, y]
+            is_border = x < 4 or x >= 60 or y < 4 or y >= 60
+            if is_border:
+                border_total += 1
+                if r >= 235 and g >= 235 and b >= 235:
+                    border_white += 1
+            if max(r, g, b) - min(r, g, b) > 35:
+                vivid_cnt += 1
+
+    white_ratio = border_white / max(1, border_total)
+    aspect_bonus = 0.18 if h >= w else -0.10
+    white_score = white_ratio + aspect_bonus
+    promo_score = (1.0 - white_ratio) * 0.65 + (vivid_cnt / total) * 0.35
+    return white_score, promo_score
+
+
+def _bgm_json(url: str, method: str = "GET", json_body: dict | None = None) -> dict | list:
+    import gzip
+
+    data = json.dumps(json_body).encode("utf-8") if json_body is not None else None
+    headers = dict(_BGM_HEADERS)
+    headers["Accept"] = "application/json"
+    headers["Accept-Encoding"] = "gzip"
+    if json_body is not None:
+        headers["Content-Type"] = "application/json"
+
+    last_exc: Exception | None = None
+    for _attempt in range(2):
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            with urllib.request.urlopen(req, timeout=30.0) as resp:
+                raw = resp.read()
+                if (resp.headers.get("Content-Encoding") or "").lower() == "gzip" or raw[:2] == b"\x1f\x8b":
+                    raw = gzip.decompress(raw)
+                return json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            last_exc = exc
+            time.sleep(0.6)
+    assert last_exc is not None
+    raise last_exc
+
+
+def _bgm_download_bytes(url: str) -> bytes:
+    req = urllib.request.Request(url, headers=_BGM_HEADERS, method="GET")
+    with urllib.request.urlopen(req, timeout=25.0) as resp:
+        return resp.read()
+
+
+def _bgm_fetch_album_urls(char_id: int | str) -> list[str]:
+    try:
+        cid = str(char_id).strip()
+        req = urllib.request.Request(f"https://bangumi.tv/character/{cid}", headers=_BGM_HEADERS, method="GET")
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        # 严格截断在「关联角色」之前，绝不把关联角色（如无限等）的图混入当前角色
+        cut = html.find("关联角色")
+        head = html[:cut] if cut != -1 else html
+        raw_urls = re.findall(
+            rf"(?:https?:)?//lain\.bgm\.tv/(?:r/\d+/)?pic/(?:crt/[lmcs]|photos/character/[lmcs])/[0-9a-f/]+/{re.escape(cid)}_[a-zA-Z0-9_.-]+\.(?:jpg|jpeg|png|webp)",
+            head,
+            flags=re.IGNORECASE,
+        )
+        seen: list[str] = []
+        for u in raw_urls:
+            full = ("https:" + u) if u.startswith("//") else u
+            full = re.sub(r"/r/\d+/", "/", full)
+            full = re.sub(r"/pic/crt/[mcs]/", "/pic/crt/l/", full)
+            full = re.sub(r"/pic/photos/character/[mcs]/", "/pic/photos/character/l/", full)
+            if full not in seen:
+                seen.append(full)
+            if len(seen) >= 12:
+                break
+        return seen
+    except Exception:
+        return []
+
+
+@app.post("/library/bangumi/inspect")
+def bgm_inspect(payload: dict) -> dict:
+    q = (payload.get("query_or_url") or "").strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="请输入 Bangumi 链接或作品关键词")
+
+    m_sub = re.search(r"(?:bangumi\.tv|bgm\.tv|chii\.in)/subject/(\d+)", q)
+    if m_sub:
+        sid = m_sub.group(1)
+        try:
+            sub = _bgm_json(f"https://api.bgm.tv/v0/subjects/{sid}")
+            chars = _bgm_json(f"https://api.bgm.tv/v0/subjects/{sid}/characters")
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"获取 Bangumi 作品信息失败: {exc}") from exc
+        folder_name = _safe_lib_folder((sub.get("name_cn") or sub.get("name") or f"subject_{sid}") if isinstance(sub, dict) else f"subject_{sid}")
+        items = []
+        for c in (chars if isinstance(chars, list) else []):
+            imgs = c.get("images") or {}
+            img_url = imgs.get("large") or imgs.get("medium") or imgs.get("grid") or ""
+            items.append({
+                "char_id": c.get("id"),
+                "char_name": (c.get("name") or "").strip(),
+                "role_name": c.get("relation") or "",
+                "image_url": img_url,
+            })
+        return {"ok": True, "mode": "subject", "subject_id": sid, "folder_name": folder_name, "items": items}
+
+    m_char = re.search(r"(?:bangumi\.tv|bgm\.tv|chii\.in)/character/(\d+)", q)
+    if m_char:
+        cid = m_char.group(1)
+        try:
+            c = _bgm_json(f"https://api.bgm.tv/v0/characters/{cid}")
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"获取 Bangumi 角色信息失败: {exc}") from exc
+        imgs = (c.get("images") or {}) if isinstance(c, dict) else {}
+        img_url = imgs.get("large") or imgs.get("medium") or ""
+        album = _bgm_fetch_album_urls(cid)
+        if img_url and img_url not in album:
+            album.insert(0, img_url)
+        return {
+            "ok": True,
+            "mode": "character",
+            "folder_name": "",
+            "items": [{
+                "char_id": c.get("id"),
+                "char_name": (c.get("name") or "").strip(),
+                "role_name": "单角色",
+                "image_url": img_url or (album[0] if album else ""),
+                "album_urls": album,
+            }],
+        }
+
+    try:
+        res = _bgm_json("https://api.bgm.tv/v0/search/subjects?limit=12", method="POST", json_body={"keyword": q, "filter": {"type": [2, 1, 4]}})
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"搜索 Bangumi 失败: {exc}") from exc
+    subjects = []
+    for s in (res.get("data") or [] if isinstance(res, dict) else []):
+        imgs = s.get("images") or {}
+        subjects.append({
+            "id": s.get("id"),
+            "name": s.get("name") or "",
+            "name_cn": s.get("name_cn") or s.get("name") or "",
+            "image_url": imgs.get("medium") or imgs.get("common") or "",
+        })
+    return {"ok": True, "mode": "search", "subjects": subjects}
+
+
+_BGM_JOB_LOCK = threading.Lock()
+_BGM_JOB: dict = {
+    "running": False,
+    "cancelled": False,
+    "folder_name": "",
+    "total": 0,
+    "done": 0,
+    "saved": 0,
+    "current_char": "",
+    "error": "",
+}
+
+
+def _import_single_bgm_item(fdir: Path, it: dict, auto_matting: bool, normalize_3_4: bool) -> bool:
+    cname = str(it.get("char_name") or "").strip()
+    cid = it.get("char_id")
+    main_url = str(it.get("image_url") or "").strip()
+    if not cname:
+        return False
+
+    ckey = _lib_char_key(cname)
+    cdir = fdir / ckey
+    # 1. 如果目标系列文件夹中已存在该角色，直接跳过重复下载
+    if (cdir / "meta.json").is_file():
+        return True
+
+    # 2. 如果之前单人采集过（存在于其他分类文件夹且 bangumi_id 或 ckey 相同），直接归类移动过来并跳过下载
+    if PORTRAIT_LIB_DIR.is_dir():
+        for other_f in PORTRAIT_LIB_DIR.iterdir():
+            if not other_f.is_dir() or other_f == fdir:
+                continue
+            for other_c in other_f.iterdir():
+                mf = other_c / "meta.json"
+                if not other_c.is_dir() or not mf.is_file():
+                    continue
+                try:
+                    ometa = json.loads(mf.read_text(encoding="utf-8"))
+                    same_id = cid is not None and ometa.get("bangumi_id") is not None and str(ometa.get("bangumi_id")) == str(cid)
+                    same_key = other_c.name == ckey
+                    if same_id or same_key:
+                        shutil.move(str(other_c), str(cdir))
+                        return True
+                except Exception:
+                    continue
+
+    urls: list[str] = []
+    if main_url:
+        urls.append(main_url)
+    if cid:
+        for au in _bgm_fetch_album_urls(cid):
+            if au not in urls:
+                urls.append(au)
+            if len(urls) >= 10:
+                break
+    if not urls:
+        return False
+
+    downloaded: list[tuple[str, bytes, float, float]] = []
+    for u in urls:
+        try:
+            raw = _bgm_download_bytes(u)
+            ws, ps = _score_portrait_candidate(raw)
+            downloaded.append((u, raw, ws, ps))
+        except Exception:
+            continue
+    if not downloaded:
+        return False
+
+    best_white_idx = max(range(len(downloaded)), key=lambda i: downloaded[i][2])
+    best_white = downloaded[best_white_idx]
+    best_promo = max(downloaded, key=lambda x: x[3])
+    cdir.mkdir(parents=True, exist_ok=True)
+
+    # 保存全部相册候选图（用于图库切换大图展示及手动改选白底）
+    album_ids: list[str] = []
+    for idx, (_u, raw, _ws, _ps) in enumerate(downloaded):
+        aid = f"album_{idx}"
+        (cdir / f"{aid}.png").write_bytes(raw)
+        album_ids.append(aid)
+
+    # 自动保存封面宣传图与 3:4 白底立绘
+    (cdir / "promo.png").write_bytes(best_promo[1])
+    stand_bytes = _normalize_portrait_3_4(best_white[1]) if normalize_3_4 else best_white[1]
+    stand_id = f"bgm_{int(time.time() * 1000)}_{uuid.uuid4().hex[:5]}"
+    (cdir / f"{stand_id}.png").write_bytes(stand_bytes)
+    if auto_matting:
+        try:
+            (cdir / f"{stand_id}.cutout.png").write_bytes(_run_cpu_matting(stand_bytes))
+        except Exception:
+            pass
+
+    meta_path = cdir / "meta.json"
+    meta = {
+        "char_name": cname,
+        "bangumi_id": cid,
+        "active_stand": stand_id,
+        "stands": [stand_id],
+        "albums": album_ids,
+        "album_stands": {f"album_{best_white_idx}": stand_id},
+        "updated_at": int(time.time()),
+    }
+    if meta_path.is_file():
+        try:
+            old = json.loads(meta_path.read_text(encoding="utf-8"))
+            old_stands = old.get("stands") if isinstance(old.get("stands"), list) else []
+            meta["stands"] = [stand_id] + [s for s in old_stands if s != stand_id]
+        except Exception:
+            pass
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return True
+
+
+@app.post("/library/bangumi/import_start")
+def bgm_import_start(payload: dict) -> dict:
+    with _BGM_JOB_LOCK:
+        if _BGM_JOB.get("running"):
+            return {"ok": True, "already_running": True, "job": dict(_BGM_JOB)}
+        folder = _safe_lib_folder(payload.get("folder_name") or "Bangumi采集")
+        items = list(payload.get("items") or [])
+        auto_matting = bool(payload.get("auto_matting", True))
+        normalize_3_4 = bool(payload.get("normalize_3_4", True))
+        _BGM_JOB.update({
+            "running": True,
+            "cancelled": False,
+            "folder_name": folder,
+            "total": len(items),
+            "done": 0,
+            "saved": 0,
+            "current_char": "",
+            "error": "",
+        })
+
+    def _worker() -> None:
+        fdir = PORTRAIT_LIB_DIR / folder
+        fdir.mkdir(parents=True, exist_ok=True)
+        try:
+            for it in items:
+                with _BGM_JOB_LOCK:
+                    if _BGM_JOB.get("cancelled"):
+                        break
+                    _BGM_JOB["current_char"] = str(it.get("char_name") or "")
+                ok = False
+                try:
+                    ok = _import_single_bgm_item(fdir, it, auto_matting, normalize_3_4)
+                except Exception:
+                    ok = False
+                with _BGM_JOB_LOCK:
+                    _BGM_JOB["done"] += 1
+                    if ok:
+                        _BGM_JOB["saved"] += 1
+        except Exception as exc:
+            with _BGM_JOB_LOCK:
+                _BGM_JOB["error"] = str(exc)
+        finally:
+            with _BGM_JOB_LOCK:
+                _BGM_JOB["running"] = False
+                _BGM_JOB["current_char"] = ""
+
+    threading.Thread(target=_worker, daemon=True).start()
+    with _BGM_JOB_LOCK:
+        return {"ok": True, "job": dict(_BGM_JOB)}
+
+
+@app.get("/library/bangumi/status")
+def bgm_import_status() -> dict:
+    with _BGM_JOB_LOCK:
+        return {"ok": True, "job": dict(_BGM_JOB)}
+
+
+@app.post("/library/bangumi/cancel")
+def bgm_import_cancel() -> dict:
+    with _BGM_JOB_LOCK:
+        _BGM_JOB["cancelled"] = True
+        return {"ok": True, "job": dict(_BGM_JOB)}
+
+
+@app.post("/library/bangumi/import")
+def bgm_import(payload: dict) -> dict:
+    folder = _safe_lib_folder(payload.get("folder_name") or "Bangumi采集")
+    items = payload.get("items") or []
+    auto_matting = bool(payload.get("auto_matting", True))
+    normalize_3_4 = bool(payload.get("normalize_3_4", True))
+    fdir = PORTRAIT_LIB_DIR / folder
+    fdir.mkdir(parents=True, exist_ok=True)
+
+    saved = 0
+    for it in items:
+        if _import_single_bgm_item(fdir, it, auto_matting, normalize_3_4):
+            saved += 1
+
+    return {"ok": True, "folder_name": folder, "saved": saved}
+
+
+@app.get("/library/folders")
+def list_library_folders() -> dict:
+    PORTRAIT_LIB_DIR.mkdir(parents=True, exist_ok=True)
+    folders = []
+    for d in sorted(PORTRAIT_LIB_DIR.iterdir()):
+        if not d.is_dir():
+            continue
+        cnt = sum(1 for sub in d.iterdir() if sub.is_dir() and (sub / "meta.json").is_file())
+        folders.append({"name": d.name, "count": cnt})
+    return {"ok": True, "folders": folders}
+
+
+@app.post("/library/folders")
+def create_library_folder(payload: dict) -> dict:
+    folder = _safe_lib_folder(payload.get("folder_name") or "")
+    (PORTRAIT_LIB_DIR / folder).mkdir(parents=True, exist_ok=True)
+    return {"ok": True, "folder_name": folder}
+
+
+@app.delete("/library/folders/{folder_name}")
+def delete_library_folder(folder_name: str) -> dict:
+    folder = _safe_lib_folder(folder_name)
+    target = PORTRAIT_LIB_DIR / folder
+    if target.is_dir():
+        shutil.rmtree(target, ignore_errors=True)
+    return {"ok": True}
+
+
+@app.get("/library/items")
+def list_library_items(folder: str = "") -> dict:
+    fname = _safe_lib_folder(folder)
+    fdir = PORTRAIT_LIB_DIR / fname
+    items = []
+    if fdir.is_dir():
+        for cdir in sorted(fdir.iterdir()):
+            mf = cdir / "meta.json"
+            if not cdir.is_dir() or not mf.is_file():
+                continue
+            try:
+                meta = json.loads(mf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            ckey = cdir.name
+            stands = []
+            for sid in (meta.get("stands") or []):
+                if (cdir / f"{sid}.png").is_file():
+                    has_cut = (cdir / f"{sid}.cutout.png").is_file()
+                    stands.append({
+                        "stand_id": sid,
+                        "original_url": f"/library/image/{quote(fname)}/{quote(ckey)}/{quote(sid + '.png')}",
+                        "cutout_url": f"/library/image/{quote(fname)}/{quote(ckey)}/{quote(sid + '.cutout.png')}" if has_cut else "",
+                    })
+            active_sid = meta.get("active_stand") or (stands[0]["stand_id"] if stands else "")
+            promo_file = cdir / "promo.png"
+            albums = []
+            for aid in (meta.get("albums") or []):
+                if (cdir / f"{aid}.png").is_file():
+                    albums.append({
+                        "album_id": aid,
+                        "url": f"/library/image/{quote(fname)}/{quote(ckey)}/{quote(aid + '.png')}",
+                    })
+            items.append({
+                "char_key": ckey,
+                "char_name": meta.get("char_name", ckey),
+                "bangumi_id": meta.get("bangumi_id"),
+                "promo_url": f"/library/image/{quote(fname)}/{quote(ckey)}/promo.png" if promo_file.is_file() else (stands[0]["original_url"] if stands else ""),
+                "active_stand": active_sid,
+                "stands": stands,
+                "albums": albums,
+                "bound_cards": meta.get("bound_cards") if isinstance(meta.get("bound_cards"), dict) else {},
+            })
+    return {"ok": True, "folder_name": fname, "items": items}
+
+
+@app.get("/library/image/{folder_name}/{char_key}/{filename}")
+def get_library_image(folder_name: str, char_key: str, filename: str) -> FileResponse:
+    fname = _safe_lib_folder(folder_name)
+    safe_ck = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in char_key)[:64]
+    safe_fn = Path(filename).name
+    target = PORTRAIT_LIB_DIR / fname / safe_ck / safe_fn
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="图片不存在")
+    return FileResponse(target, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/library/items/save")
+def save_library_item(payload: dict) -> dict:
+    folder = _safe_lib_folder(payload.get("folder_name") or "默认分类")
+    cname = str(payload.get("char_name") or "").strip()
+    img_b64 = str(payload.get("image_b64") or "").strip()
+    if not cname or not img_b64:
+        raise HTTPException(status_code=400, detail="char_name 与 image_b64 不能为空")
+    if "," in img_b64:
+        img_b64 = img_b64.split(",", 1)[1]
+    raw_bytes = base64.b64decode(img_b64)
+    normalize_3_4 = bool(payload.get("normalize_3_4", True))
+    auto_matting = bool(payload.get("auto_matting", True))
+
+    ckey = _lib_char_key(cname)
+    cdir = PORTRAIT_LIB_DIR / folder / ckey
+    cdir.mkdir(parents=True, exist_ok=True)
+    if not (cdir / "promo.png").is_file() or bool(payload.get("as_promo", False)):
+        (cdir / "promo.png").write_bytes(raw_bytes)
+
+    stand_bytes = _normalize_portrait_3_4(raw_bytes) if normalize_3_4 else raw_bytes
+    stand_id = f"lib_{int(time.time() * 1000)}_{uuid.uuid4().hex[:5]}"
+    (cdir / f"{stand_id}.png").write_bytes(stand_bytes)
+    if auto_matting:
+        try:
+            (cdir / f"{stand_id}.cutout.png").write_bytes(_run_cpu_matting(stand_bytes))
+        except Exception:
+            pass
+
+    mf = cdir / "meta.json"
+    meta = {"char_name": cname, "active_stand": stand_id, "stands": [stand_id], "updated_at": int(time.time())}
+    if mf.is_file():
+        try:
+            old = json.loads(mf.read_text(encoding="utf-8"))
+            old_stands = old.get("stands") if isinstance(old.get("stands"), list) else []
+            meta["bangumi_id"] = old.get("bangumi_id")
+            meta["stands"] = [stand_id] + [s for s in old_stands if s != stand_id]
+        except Exception:
+            pass
+    mf.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return {"ok": True, "folder_name": folder, "char_key": ckey, "stand_id": stand_id}
+
+
+@app.post("/library/items/activate-stand")
+def activate_library_stand(payload: dict) -> dict:
+    folder = _safe_lib_folder(payload.get("folder_name") or "")
+    ckey = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(payload.get("char_key") or ""))[:64]
+    sid = str(payload.get("stand_id") or "").strip()
+    mf = PORTRAIT_LIB_DIR / folder / ckey / "meta.json"
+    if not mf.is_file():
+        raise HTTPException(status_code=404, detail="角色不存在")
+    meta = json.loads(mf.read_text(encoding="utf-8"))
+    if sid in (meta.get("stands") or []):
+        meta["active_stand"] = sid
+        mf.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return {"ok": True, "active_stand": meta.get("active_stand")}
+
+
+@app.post("/library/items/set-from-album")
+def set_library_from_album(payload: dict) -> dict:
+    folder = _safe_lib_folder(payload.get("folder_name") or "")
+    ckey = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(payload.get("char_key") or ""))[:64]
+    aid = Path(str(payload.get("album_id") or "")).name
+    role = (payload.get("role") or "stand").strip()  # 'stand' | 'promo'
+    normalize_3_4 = bool(payload.get("normalize_3_4", True))
+    auto_matting = bool(payload.get("auto_matting", True))
+
+    cdir = PORTRAIT_LIB_DIR / folder / ckey
+    mf = cdir / "meta.json"
+    src = cdir / f"{aid}.png"
+    if not mf.is_file() or not src.is_file():
+        raise HTTPException(status_code=404, detail="相册图片不存在")
+
+    raw_bytes = src.read_bytes()
+    meta = json.loads(mf.read_text(encoding="utf-8"))
+    if role == "promo":
+        (cdir / "promo.png").write_bytes(raw_bytes)
+        return {"ok": True, "role": "promo"}
+
+    album_stands = meta.get("album_stands") if isinstance(meta.get("album_stands"), dict) else {}
+    existing_sid = album_stands.get(aid)
+    if existing_sid and (cdir / f"{existing_sid}.png").is_file():
+        meta["active_stand"] = existing_sid
+        mf.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True, "role": "stand", "stand_id": existing_sid, "already_exists": True}
+
+    stand_bytes = _normalize_portrait_3_4(raw_bytes) if normalize_3_4 else raw_bytes
+    stand_id = f"bgm_{int(time.time() * 1000)}_{uuid.uuid4().hex[:5]}"
+    (cdir / f"{stand_id}.png").write_bytes(stand_bytes)
+    if auto_matting:
+        try:
+            (cdir / f"{stand_id}.cutout.png").write_bytes(_run_cpu_matting(stand_bytes))
+        except Exception:
+            pass
+    stands = meta.get("stands") if isinstance(meta.get("stands"), list) else []
+    meta["stands"] = [stand_id] + [s for s in stands if s != stand_id]
+    meta["active_stand"] = stand_id
+    album_stands[aid] = stand_id
+    meta["album_stands"] = album_stands
+    mf.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return {"ok": True, "role": "stand", "stand_id": stand_id, "already_exists": False}
+
+
+@app.delete("/library/items/{folder_name}/{char_key}")
+def delete_library_item(folder_name: str, char_key: str, stand_id: str = "") -> dict:
+    folder = _safe_lib_folder(folder_name)
+    ckey = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in char_key)[:64]
+    cdir = PORTRAIT_LIB_DIR / folder / ckey
+    if not cdir.is_dir():
+        return {"ok": True}
+    if stand_id:
+        safe_sid = Path(stand_id).name
+        (cdir / f"{safe_sid}.png").unlink(missing_ok=True)
+        (cdir / f"{safe_sid}.cutout.png").unlink(missing_ok=True)
+        mf = cdir / "meta.json"
+        if mf.is_file():
+            meta = json.loads(mf.read_text(encoding="utf-8"))
+            meta["stands"] = [s for s in (meta.get("stands") or []) if s != safe_sid]
+            if isinstance(meta.get("album_stands"), dict):
+                meta["album_stands"] = {k: v for k, v in meta["album_stands"].items() if v != safe_sid}
+            if meta.get("active_stand") == safe_sid:
+                meta["active_stand"] = meta["stands"][0] if meta["stands"] else ""
+            mf.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    else:
+        shutil.rmtree(cdir, ignore_errors=True)
+    return {"ok": True}
+
+
+@app.post("/library/items/bind-to-card")
+def bind_library_item_to_card(payload: dict) -> dict:
+    folder = _safe_lib_folder(payload.get("folder_name") or "")
+    ckey = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(payload.get("char_key") or ""))[:64]
+    card_id = (payload.get("card_id") or "default").strip()
+    target_char = (payload.get("target_char_name") or "").strip()
+    stand_id = (payload.get("stand_id") or "").strip()
+    auto_matting = bool(payload.get("auto_matting", True))
+
+    libdir = PORTRAIT_LIB_DIR / folder / ckey
+    mf = libdir / "meta.json"
+    if not mf.is_file() or not target_char:
+        raise HTTPException(status_code=400, detail="角色库条目或目标角色名无效")
+    meta = json.loads(mf.read_text(encoding="utf-8"))
+    sid = stand_id or meta.get("active_stand") or ((meta.get("stands") or [""])[0])
+    src_orig = libdir / f"{sid}.png"
+    if not src_orig.is_file():
+        raise HTTPException(status_code=404, detail="立绘文件不存在")
+
+    raw_bytes = src_orig.read_bytes()
+    src_cut = libdir / f"{sid}.cutout.png"
+    cut_bytes = src_cut.read_bytes() if (auto_matting and src_cut.is_file()) else None
+    if auto_matting and cut_bytes is None:
+        try:
+            cut_bytes = _run_cpu_matting(raw_bytes)
+            src_cut.write_bytes(cut_bytes)
+        except Exception:
+            cut_bytes = None
+
+    cdir, chash = _safe_portrait_key(card_id, target_char)
+    hdir = cdir / f"{chash}_history"
+    hdir.mkdir(parents=True, exist_ok=True)
+    ver_id = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+    (cdir / f"{chash}.png").write_bytes(raw_bytes)
+    (hdir / f"{ver_id}.png").write_bytes(raw_bytes)
+    cut_path = cdir / f"{chash}.cutout.png"
+    if cut_bytes:
+        cut_path.write_bytes(cut_bytes)
+        (hdir / f"{ver_id}.cutout.png").write_bytes(cut_bytes)
+    elif cut_path.is_file():
+        cut_path.unlink(missing_ok=True)
+
+    (cdir / f"{chash}.json").write_text(
+        json.dumps({"char_name": target_char, "updated_at": int(time.time()), "active_version": ver_id}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    # Record bound_cards in library item meta.json for gallery badge display
+    bound_cards = meta.get("bound_cards") if isinstance(meta.get("bound_cards"), dict) else {}
+    bound_cards[card_id] = target_char
+    meta["bound_cards"] = bound_cards
+    mf.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return {"ok": True, "char_name": target_char, "has_cutout": cut_path.is_file()}
+
+
+@app.delete("/portraits/{card_id}/{char_name_or_key}")
+def delete_portrait(card_id: str, char_name_or_key: str) -> dict:
+    cdir, chash = _safe_portrait_key(card_id, char_name_or_key)
+    for target in (cdir / f"{chash}.png", cdir / f"{chash}.cutout.png", cdir / f"{chash}.json"):
+        target.unlink(missing_ok=True)
+    # Also support direct key deletion
+    safe_key = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in char_name_or_key)[:64]
+    if safe_key and safe_key != chash:
+        for target in (cdir / f"{safe_key}.png", cdir / f"{safe_key}.cutout.png", cdir / f"{safe_key}.json"):
+            target.unlink(missing_ok=True)
+    return {"ok": True}
+
+
+@app.get("/styles")
+def list_styles(q: str = "", category: str = "") -> dict:
+    styles_file = STYLES_DIR / "styles.json"
+    if not styles_file.is_file():
+        return {"ok": True, "items": [], "categories": []}
+    try:
+        raw = json.loads(styles_file.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            raw = []
+    except Exception:
+        raw = []
+
+    thumbs_dir = STYLES_DIR / "thumbs"
+    cats: dict[str, int] = {}
+    items: list[dict] = []
+    ql = q.strip().lower()
+    cat_f = category.strip()
+
+    for it in raw:
+        if not isinstance(it, dict):
+            continue
+        sid = str(it.get("id") or "").strip()
+        name = str(it.get("name") or "").strip()
+        tags = str(it.get("tags") or "").strip()
+        prompt = str(it.get("prompt") or "").strip()
+        cat = str(it.get("category") or "Style").strip()
+        thumb_name = str(it.get("thumb") or "").strip()
+        if cat:
+            cats[cat] = cats.get(cat, 0) + 1
+        if cat_f and cat != cat_f:
+            continue
+        if ql and ql not in name.lower() and ql not in tags.lower() and ql not in cat.lower():
+            continue
+        has_thumb = bool(thumb_name and (thumbs_dir / thumb_name).is_file())
+        items.append({
+            "id": sid,
+            "name": name,
+            "tags": tags,
+            "prompt": prompt,
+            "category": cat,
+            "thumb_url": f"/styles/thumb/{quote(thumb_name)}" if has_thumb else "",
+        })
+
+    sorted_cats = sorted(cats.keys(), key=lambda c: (-cats[c], c))
+    return {"ok": True, "total": len(raw), "items": items, "categories": sorted_cats}
+
+
+@app.get("/styles/thumb/{thumb_name}")
+def get_style_thumb(thumb_name: str) -> FileResponse:
+    safe_name = Path(thumb_name).name
+    target = (STYLES_DIR / "thumbs" / safe_name).resolve()
+    thumbs_root = (STYLES_DIR / "thumbs").resolve()
+    try:
+        target.relative_to(thumbs_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="非法路径") from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="缩略图不存在")
+    ext = target.suffix.lower()
+    media = "image/webp" if ext == ".webp" else ("image/png" if ext == ".png" else "image/jpeg")
+    return FileResponse(target, media_type=media, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.post("/styles/custom")
+def add_custom_style(payload: dict) -> dict:
+    name = (payload.get("name") or "").strip()
+    tags = (payload.get("tags") or "").strip()
+    prompt = (payload.get("prompt") or "").strip()
+    if not name or not (tags or prompt):
+        raise HTTPException(status_code=400, detail="风格名称与标签不能同时为空")
+    STYLES_DIR.mkdir(parents=True, exist_ok=True)
+    styles_file = STYLES_DIR / "styles.json"
+    items: list[dict] = []
+    if styles_file.is_file():
+        try:
+            loaded = json.loads(styles_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                items = loaded
+        except Exception:
+            pass
+    new_item = {
+        "id": f"custom_{uuid.uuid4().hex[:10]}",
+        "name": name,
+        "tags": tags or prompt,
+        "prompt": prompt or tags,
+        "category": "自定义",
+        "thumb": "",
+    }
+    items.insert(0, new_item)
+    styles_file.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"ok": True, "item": new_item}
+
+
 @app.get("/", response_class=HTMLResponse)
 def webui_page() -> str:
     page = HERE / "webui.html"
@@ -1034,11 +2887,13 @@ def _manage_page() -> str:
 
 
 def main() -> None:
-    global _BACKEND, _MODEL, _origin_guard
+    global _BACKEND, _COMFYUI, _BACKEND_DIR, _MODEL, _origin_guard
     parser = argparse.ArgumentParser(description="Breeze TTS 2 sidecar")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=7881)
     parser.add_argument("--backend", default=os.environ.get("BREEZE_BACKEND", DEFAULT_BACKEND))
+    parser.add_argument("--comfyui", default=os.environ.get("MOONVOICE_COMFYUI", DEFAULT_COMFYUI))
+    parser.add_argument("--backend-dir", default=os.environ.get("BREEZE_BACKEND_DIR", ""))
     parser.add_argument("--model", default=os.environ.get("BREEZE_MODEL", DEFAULT_MODEL))
     parser.add_argument("--data-dir", default=str(DATA_DIR),
                         help="voices/ 与 pjy/ 的父目录。默认与脚本同级；"
@@ -1054,6 +2909,9 @@ def main() -> None:
     args = parser.parse_args()
 
     _BACKEND = args.backend.rstrip("/")
+    _COMFYUI = args.comfyui.rstrip("/")
+    if args.backend_dir:
+        _BACKEND_DIR = Path(args.backend_dir).expanduser().resolve()
     _MODEL = args.model
     _origin_guard = args.origin_guard
     for o in args.allow_origin:

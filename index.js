@@ -11,6 +11,40 @@ import { TRACK_RULES, createMixState, planScene, isEventName,
 import { mvIcon } from './icons.js';
 import { mountStudioModal, injectMagicWandMenu, openStudioModal, triggerVfxPreviewPeek, syncAllRangeFills, syncRangeFill } from './studio-ui.js';
 import {
+    COMFY_SIZE_PRESETS,
+    alignDim16,
+    parseComfyPromptOverrides,
+    extractImageDirectives,
+    buildComfyWorkflow,
+    CHASSIS_CORPUS_GROUPS,
+    getCharChassisTags,
+    setCharChassisTags,
+    buildChassisCorpusPromptText,
+    DEFAULT_SLIDER_LORAS,
+    getSliderLoraDefs,
+    getCharSliderLoraValues,
+    setCharSliderLoraValues,
+    DEFAULT_IMAGE_ASSIST_RULES,
+    IMAGE_FREQ_MODES,
+    buildImageAssistPrompt,
+    PRESET_CONFLICT_AUDIT_GUIDE,
+    fetchComfyStatus,
+    generateComfyImage,
+    resumeTtsBackend,
+    fetchCardPortraits,
+    saveCardPortrait,
+    matteCardPortrait,
+    deleteCardPortrait,
+} from './comfyui-studio.js';
+import {
+    encodeMvPack,
+    decodeMvPack,
+    encodeAssistCipher,
+    exportPackAssetsFromSidecar,
+    checkPackConflictsOnSidecar,
+    importPackAssetsToSidecar,
+} from './pack-manager.js';
+import {
          DEFAULT_PATTERN,
          DEFAULT_FLAGS,
          PATTERN_PRESETS,
@@ -184,9 +218,46 @@ export function onUpdate() {
             enabled: true,
             keep: 1,
         },
+        ttsEnabled: true,
         regexFilter: {
             enabled: false,
             pattern: ''
+        },
+        comfyui: {
+            enabled: true,
+            autoIllustrate: false,
+            imageFreqMode: 'restrained',
+            autoScheduleMode: 'image_first',
+            origin: 'http://127.0.0.1:8188',
+            workflowMode: 'moss2step',
+            customWorkflowJson: '',
+            sizePreset: '768x1024',
+            width: 768,
+            height: 1024,
+            seedMode: 'random',
+            fixedSeed: 4242,
+            lastSeed: 4242,
+            strength: 1.0,
+            fidelity: 1.0,
+            styleId: 'c3bead11ff0f5a71aff50391744dc0d4',
+            styleName: 'Anime Style（日系二次元）',
+            styleTag: 'Anime Style',
+            portraitTemplate: '全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头',
+            charChassisMap: {},
+            customChassisTags: [],
+            syncCorpusToPrompt: true,
+            sliderLoraDefs: DEFAULT_SLIDER_LORAS.map(d => ({ ...d, isDefault: true })),
+            charSliderLoraMap: {},
+            imgLabSliderValues: {},
+        },
+        moonAssist: {
+            enabled: true,
+            voiceRules: true,
+            imageRules: false,
+            imageCorpus: true,
+            imageRulesBody: '',
+            intimateEnabled: false,
+            intimateRulesCipher: '',
         }
     };
 
@@ -356,6 +427,11 @@ export function onUpdate() {
         if (!active.charArchivedMap || typeof active.charArchivedMap !== 'object') active.charArchivedMap = {};
         if (!active.regexFilter || typeof active.regexFilter !== 'object') {
             active.regexFilter = { enabled: false, pattern: '' };
+        }
+        if (!active.comfyui || typeof active.comfyui !== 'object') {
+            active.comfyui = { ...defaultSettings.comfyui };
+        } else {
+            active.comfyui = { ...defaultSettings.comfyui, ...active.comfyui };
         }
         return active;
     }
@@ -544,6 +620,359 @@ export function onUpdate() {
         const cardId = getCardId();
         if (!root.charArchivedMap[cardId]) root.charArchivedMap[cardId] = {};
         return root.charArchivedMap[cardId];
+    }
+
+    function getComfyConfig() {
+        const s = getSettings();
+        if (!s.comfyui || typeof s.comfyui !== 'object') {
+            s.comfyui = { ...defaultSettings.comfyui };
+        }
+        return s.comfyui;
+    }
+
+    // ==================== 正文插画 IndexedDB 持久缓存与行内解析 ====================
+    const mvIllusMem = new Map();
+    const mvIllusAutoTriggered = new Set();
+    let _mvIllusDbPromise = null;
+
+    function _openIllusDb() {
+        if (_mvIllusDbPromise) return _mvIllusDbPromise;
+        _mvIllusDbPromise = new Promise((resolve) => {
+            try {
+                const req = indexedDB.open('MoonVoiceIllusDB', 1);
+                req.onupgradeneeded = () => {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains('illus')) db.createObjectStore('illus');
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            } catch {
+                resolve(null);
+            }
+        });
+        return _mvIllusDbPromise;
+    }
+
+    async function getIllusCache(key) {
+        if (mvIllusMem.has(key)) return mvIllusMem.get(key);
+        const db = await _openIllusDb();
+        if (!db) return null;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction('illus', 'readonly');
+                const req = tx.objectStore('illus').get(key);
+                req.onsuccess = () => {
+                    if (req.result) mvIllusMem.set(key, req.result);
+                    resolve(req.result || null);
+                };
+                req.onerror = () => resolve(null);
+            } catch {
+                resolve(null);
+            }
+        });
+    }
+
+    async function setIllusCache(key, val) {
+        mvIllusMem.set(key, val);
+        const db = await _openIllusDb();
+        if (!db) return;
+        try {
+            const tx = db.transaction('illus', 'readwrite');
+            tx.objectStore('illus').put(val, key);
+        } catch {}
+    }
+
+    let mvIllusActivePromise = null;
+    let mvIllusPendingCards = [];
+    let mvIllusDrainRunning = false;
+    let mvUserVoicePreempted = false;
+    let mvAutoTtsWaiters = [];
+
+    function _notifyIllusDrained() {
+        if (mvIllusActivePromise || mvIllusPendingCards.length) return;
+        const waiters = mvAutoTtsWaiters.splice(0, mvAutoTtsWaiters.length);
+        waiters.forEach(fn => { try { fn(); } catch {} });
+    }
+
+    function waitForIllusDrain(timeoutMs = 180000) {
+        if (!mvIllusActivePromise && !mvIllusPendingCards.length) return Promise.resolve();
+        return new Promise(resolve => {
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                resolve();
+            };
+            mvAutoTtsWaiters.push(finish);
+            setTimeout(finish, timeoutMs);
+        });
+    }
+
+    async function preemptIllusForUserVoice() {
+        mvUserVoicePreempted = true;
+        if (mvIllusPendingCards.length) {
+            const dropped = mvIllusPendingCards.splice(0, mvIllusPendingCards.length);
+            dropped.forEach(c => {
+                const st = c?.querySelector?.('.mv-ic-status');
+                if (st) st.textContent = '已让位给语音（可手动点生成）';
+            });
+        }
+        if (mvIllusActivePromise) {
+            try { await mvIllusActivePromise; } catch {}
+        }
+        _notifyIllusDrained();
+    }
+
+    async function _drainAutoIllustrateQueue() {
+        if (mvIllusDrainRunning) return;
+        mvIllusDrainRunning = true;
+        try {
+            while (mvIllusPendingCards.length) {
+                if (mvUserVoicePreempted) {
+                    const dropped = mvIllusPendingCards.splice(0, mvIllusPendingCards.length);
+                    dropped.forEach(c => {
+                        const st = c?.querySelector?.('.mv-ic-status');
+                        if (st) st.textContent = '已让位给语音（可手动点生成）';
+                    });
+                    break;
+                }
+                const cardEl = mvIllusPendingCards.shift();
+                if (!cardEl || !document.body.contains(cardEl)) continue;
+                await runInlineCardGeneration(cardEl);
+            }
+        } finally {
+            mvIllusDrainRunning = false;
+            _notifyIllusDrained();
+        }
+    }
+
+    function enqueueAutoIllustrateCard(cardEl) {
+        if (!cardEl || mvUserVoicePreempted) return;
+        if (mvIllusPendingCards.includes(cardEl)) return;
+        const st = cardEl.querySelector('.mv-ic-status');
+        if (st && !cardEl.dataset.busy) st.textContent = '排队等待自动生图（图优先，语音冷却中）...';
+        mvIllusPendingCards.push(cardEl);
+        _drainAutoIllustrateQueue();
+    }
+
+    async function runInlineCardGeneration(cardEl) {
+        if (!cardEl || cardEl.dataset.busy === '1') return;
+        cardEl.dataset.busy = '1';
+        cardEl.classList.add('is-generating');
+        let _resolveActive = null;
+        const prevActive = mvIllusActivePromise;
+        mvIllusActivePromise = new Promise(r => { _resolveActive = r; });
+        if (prevActive) {
+            try { await prevActive; } catch {}
+        }
+        const cfg = getComfyConfig();
+        if (cfg.enabled === false) {
+            delete cardEl.dataset.busy;
+            cardEl.classList.remove('is-generating');
+            if (typeof toastr !== 'undefined') toastr.info('生图功能已在总控中关闭');
+            return;
+        }
+        const sidecarOrigin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+        const cardId = getCardId();
+        const key = cardEl.dataset.illusKey || '';
+        const refChar = decodeURIComponent(cardEl.dataset.char || '').trim();
+        const fidStr = cardEl.dataset.fidelity || '';
+        const promptText = decodeURIComponent(cardEl.dataset.prompt || '');
+        if (!promptText) {
+            delete cardEl.dataset.busy;
+            cardEl.classList.remove('is-generating');
+            return;
+        }
+
+        const statusEl = cardEl.querySelector('.mv-ic-status');
+        const barTitleEl = cardEl.querySelector('.mv-msg-illus-bar > span');
+        const prevBarTitle = barTitleEl ? barTitleEl.textContent : '';
+        const actionBtns = cardEl.querySelectorAll('.mv-inline-illus-gen, .mv-inline-illus-regen, .mv-inline-illus-tweak');
+        actionBtns.forEach(b => { b.disabled = true; });
+        if (statusEl) statusEl.textContent = 'ComfyUI 生图中（独立绘图通道，非语音）...';
+        if (barTitleEl) barTitleEl.textContent = 'ComfyUI 重绘中...';
+
+        let hasPortrait = false;
+        let matchedCharName = '';
+        if (refChar) {
+            try {
+                const pRes = await fetchCardPortraits(sidecarOrigin, cardId);
+                const items = Array.isArray(pRes?.items) ? pRes.items : [];
+                const hit = items.find(p => p.char_name === refChar) || items.find(p => String(p.char_name || '').trim() === refChar);
+                if (hit) {
+                    hasPortrait = true;
+                    matchedCharName = hit.char_name;
+                }
+            } catch (e) {
+                console.warn('[MoonVoice Illus] 获取立绘列表失败:', e);
+            }
+        }
+        const chassisTags = (matchedCharName && hasPortrait)
+            ? getCharChassisTags(cfg, cardId, matchedCharName)
+            : (refChar ? getCharChassisTags(cfg, cardId, refChar) : []);
+        const sliderValues = (matchedCharName && hasPortrait)
+            ? getCharSliderLoraValues(cfg, cardId, matchedCharName)
+            : (refChar ? getCharSliderLoraValues(cfg, cardId, refChar) : {});
+        console.log('[MoonVoice Illus] 生图参数:', { cardId, refChar, matchedCharName, hasPortrait, chassisTags, sliderValues, strength: cfg.strength, fidelity: fidStr || cfg.fidelity, styleTag: cfg.styleTag || '' });
+
+        try {
+            const built = buildComfyWorkflow(cfg, {
+                prompt: promptText,
+                chassisTags,
+                sliderValues,
+                fidelity: fidStr ? parseFloat(fidStr) : cfg.fidelity,
+                disableReference: !(matchedCharName && hasPortrait),
+            });
+            cfg.lastSeed = built.seed;
+            saveSettings();
+
+            const res = await generateComfyImage(sidecarOrigin, {
+                comfyui_origin: cfg.origin || 'http://127.0.0.1:8188',
+                workflow: built.workflow,
+                card_id: (matchedCharName && hasPortrait) ? cardId : '',
+                char_name: (matchedCharName && hasPortrait) ? matchedCharName : '',
+                free_after: true,
+            });
+            const dataUrl = `data:${res.mime || 'image/png'};base64,${res.image_b64}`;
+            const payload = {
+                dataUrl,
+                seed: built.seed,
+                refUsed: (matchedCharName && hasPortrait) ? matchedCharName : '',
+                refMissing: Boolean(refChar && !hasPortrait),
+                targetChar: refChar,
+            };
+            if (key) await setIllusCache(key, payload);
+            _renderInlineCardImage(cardEl, payload);
+        } catch (err) {
+            if (statusEl) statusEl.textContent = `ComfyUI 生图失败: ${err.message}`;
+            if (barTitleEl && prevBarTitle) barTitleEl.textContent = prevBarTitle;
+            actionBtns.forEach(b => { b.disabled = false; });
+            if (typeof toastr !== 'undefined') toastr.error(`生图失败: ${err.message}`);
+        } finally {
+            cardEl.classList.remove('is-generating');
+            delete cardEl.dataset.busy;
+            if (typeof _resolveActive === 'function') _resolveActive();
+            mvIllusActivePromise = null;
+            _notifyIllusDrained();
+        }
+    }
+
+    function _renderInlineCardImage(cardEl, payload) {
+        if (!cardEl || !payload?.dataUrl) return;
+        const refChar = decodeURIComponent(cardEl.dataset.char || '').trim();
+        let refLabel = '无参考';
+        if (payload.refUsed) refLabel = `参考:${escapeHtmlAttrText(payload.refUsed)}`;
+        else if (payload.refMissing && refChar) refLabel = `未绑立绘(${escapeHtmlAttrText(refChar)})`;
+        else if (refChar) refLabel = escapeHtmlAttrText(refChar);
+        const label = `月声插画 · ${refLabel} · Seed ${payload.seed}`;
+        cardEl.classList.add('has-image');
+        cardEl.innerHTML = `
+            <div class="mv-msg-illus-bar">
+                <span>${label}</span>
+                <div class="mv-msg-illus-actions">
+                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-inline-illus-regen" title="重新生图">${mvIcon('refresh')} 重绘</button>
+                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-inline-illus-tweak" title="微调参数生图">${mvIcon('gear')}</button>
+                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-inline-illus-hide" title="收起为占位">${mvIcon('close')}</button>
+                </div>
+            </div>
+            <div class="mv-msg-illus-img-wrap">
+                <img class="mv-msg-illus-img" src="${payload.dataUrl}" alt="剧情插画">
+            </div>
+        `;
+    }
+
+    function _renderInlineCardPlaceholder(cardEl) {
+        if (!cardEl) return;
+        const refChar = decodeURIComponent(cardEl.dataset.char || '');
+        const fidStr = cardEl.dataset.fidelity || '';
+        const promptText = decodeURIComponent(cardEl.dataset.prompt || '');
+        const metaTag = refChar ? `${escapeHtmlAttrText(refChar)}${fidStr ? ` · F=${fidStr}` : ''}` : '无参考';
+        cardEl.classList.remove('has-image');
+        cardEl.innerHTML = `
+            <div class="mv-ic-placeholder">
+                <div class="mv-ic-head">
+                    <span class="mv-ic-badge">${mvIcon('camera')} 剧情插画 · ${metaTag}</span>
+                    <div class="mv-ic-btns">
+                        <button type="button" class="mv-pill-btn mv-pill-ghost mv-inline-illus-tweak" title="微调参数">微调</button>
+                        <button type="button" class="mv-pill-btn mv-pill-primary mv-inline-illus-gen">${mvIcon('sparkle')} 生成插画</button>
+                    </div>
+                </div>
+                <div class="mv-ic-status">${escapeHtmlAttrText(promptText.slice(0, 72))}${promptText.length > 72 ? '...' : ''}</div>
+                <div class="mv-ic-progress" aria-hidden="true"></div>
+            </div>
+        `;
+    }
+
+    function _buildInlineCardHtml(key, normChar, fidRaw, promptText) {
+        const fidAttr = fidRaw !== null && fidRaw !== undefined && fidRaw !== '' ? ` data-fidelity="${escapeHtmlAttrText(String(fidRaw))}"` : '';
+        return `<div class="mv-inline-illus-card" data-illus-key="${escapeHtmlAttrText(key)}" data-char="${encodeURIComponent(normChar || '')}"${fidAttr} data-prompt="${encodeURIComponent(promptText)}"></div>`;
+    }
+
+    function processInlineImageDirectives(msg, mesText) {
+        if (!msg || !mesText) return;
+        const cfg = getComfyConfig();
+        if (cfg.enabled === false) return;
+        const mesId = getMessageId(msg);
+        const cardId = getCardId();
+        let html = mesText.innerHTML;
+        let replaced = false;
+        let idx = 0;
+
+        // 1. 优先直接替换 DOM 中仍保留完整 [画面|...] 的指令
+        if (html.includes('[画面|')) {
+            const re = /\[画面\|([^\]|<\n]+?)(?:\|fidelity\s*=\s*([01](?:\.\d+)?))?\]\s*(?:<q[^>]*>\s*)?(?:“([^”<\n]+)”|"([^"<\n]+)"|&quot;([^&<\n]+)&quot;)(?:\s*<\/q>)?/gi;
+            html = html.replace(re, (full, rawChar, fidRaw, q1, q2, q3) => {
+                const cName = String(rawChar || '').trim();
+                const normChar = (!cName || cName === '无' || cName === '风景') ? '' : cName;
+                const promptText = String(q1 || q2 || q3 || '').trim();
+                if (!promptText) return full;
+                replaced = true;
+                const key = `${cardId}::${mesId || 'x'}::${idx++}`;
+                return _buildInlineCardHtml(key, normChar, fidRaw, promptText);
+            });
+        }
+
+        // 2. 兼容酒馆「隐藏方括号标签」正则：正则可能已先剥离了 [画面|...]，DOM 中仅剩带引号的画面描述
+        const ctx = getContext();
+        const rawMes = mesId ? ctx?.chat?.[parseInt(mesId)]?.mes : '';
+        const rawDirectives = rawMes ? extractImageDirectives(rawMes) : [];
+        if (rawDirectives.length > 0) {
+            for (const dir of rawDirectives) {
+                const key = `${cardId}::${mesId || 'x'}::${dir.index}`;
+                if (html.includes(`data-illus-key="${escapeHtmlAttrText(key)}"`)) continue;
+                const escPrompt = dir.prompt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const quoteOnlyRe = new RegExp(`(?:<q[^>]*>\\s*)?(?:“|&quot;|")?${escPrompt}(?:”|&quot;|")?(?:\\s*<\\/q>)?`);
+                const cardHtml = _buildInlineCardHtml(key, dir.charName, dir.fidelity, dir.prompt);
+                if (quoteOnlyRe.test(html)) {
+                    html = html.replace(quoteOnlyRe, cardHtml);
+                    replaced = true;
+                } else {
+                    html += cardHtml;
+                    replaced = true;
+                }
+            }
+        }
+
+        if (replaced) {
+            mesText.innerHTML = html;
+        }
+
+        mesText.querySelectorAll('.mv-inline-illus-card').forEach(cardEl => {
+            if (!cardEl.innerHTML.trim()) _renderInlineCardPlaceholder(cardEl);
+            const key = cardEl.dataset.illusKey || '';
+            if (!key) return;
+            getIllusCache(key).then(cached => {
+                if (cached?.dataUrl) {
+                    _renderInlineCardImage(cardEl, cached);
+                } else if (cfg.autoIllustrate && !mvIllusAutoTriggered.has(key)) {
+                    mvIllusAutoTriggered.add(key);
+                    mvUserVoicePreempted = false;
+                    if ((cfg.autoScheduleMode || 'image_first') !== 'interleave') {
+                        enqueueAutoIllustrateCard(cardEl);
+                    }
+                }
+            });
+        });
     }
 
     // 单楼角色增量缓存：mesId -> Set<charName>，避免上百层对话时重复全篇扫描
@@ -1923,6 +2352,8 @@ export function onUpdate() {
             if (mode !== 'gal') return null;
             const trimmed = (text || '').trim().replace(/\s+/g, ' ').trim();
             if (!trimmed) return null;
+            // 生图指令 [画面|...] 绝不作为语音台词解析，避免误触发 TTS 与角色提取
+            if (/^\s*\[画面(?:\||\]|\s|$)/i.test(trimmed)) return null;
             let emotion = null;
             // Breeze：第二对方括号里是自然语言的情感描述（由大模型生成），
             // 原样透传为合成指令，不再查表映射成 8 维向量。
@@ -3146,24 +3577,375 @@ export function onUpdate() {
         if (!btns) return;
         const group = document.createElement('div');
         group.className = 'breezetts2-msg-btns mes_button_row';
+        const settings = getSettings();
+        const ttsOn = settings.ttsEnabled !== false;
+        const comfyOn = settings.comfyui?.enabled !== false;
         group.innerHTML = `
-            <div class="mes_button breezetts2-play" title="播放整楼层">${mvIcon('speaker')}</div>
-            <div class="mes_button breezetts2-infer" title="先推理后播放">${mvIcon('sparkle')}</div>
+            <div class="mes_button breezetts2-play" title="播放整楼层" style="${ttsOn ? '' : 'display:none;'}">${mvIcon('speaker')}</div>
+            <div class="mes_button breezetts2-infer" title="先推理后播放" style="${ttsOn ? '' : 'display:none;'}">${mvIcon('sparkle')}</div>
+            <div class="mes_button breezetts2-illustrate" title="用 ComfyUI 为本楼生图" style="${comfyOn ? '' : 'display:none;'}">${mvIcon('camera')}</div>
             <div class="mes_button breezetts2-cfg" title="配置">${mvIcon('gear')}</div>
         `;
         const playBtn = group.querySelector('.breezetts2-play');
         const inferBtn = group.querySelector('.breezetts2-infer');
-        if (playBtn) { playBtn.onclick = e => { e.stopPropagation(); playMessageQueue(msg, playBtn); }; }
-        if (inferBtn) { inferBtn.onclick = e => { e.stopPropagation(); inferMessageAudios(msg, inferBtn); }; }
+        const illusBtn = group.querySelector('.breezetts2-illustrate');
+        if (playBtn) { playBtn.onclick = async e => { e.stopPropagation(); await preemptIllusForUserVoice(); playMessageQueue(msg, playBtn); }; }
+        if (inferBtn) { inferBtn.onclick = async e => { e.stopPropagation(); await preemptIllusForUserVoice(); inferMessageAudios(msg, inferBtn); }; }
+        if (illusBtn) { illusBtn.onclick = e => { e.stopPropagation(); openMsgIllustrateModal(msg); }; }
         group.querySelector('.breezetts2-cfg').onclick = e => { e.stopPropagation(); showConfigPopup(); };
         btns.appendChild(group);
     }
 
+    function _extractMsgSceneSummary(msg) {
+        const mesId = getMessageId(msg);
+        const ctx = getContext();
+        const chatItem = mesId ? ctx?.chat?.[parseInt(mesId, 10)] : null;
+        const raw = chatItem?.mes || msg.querySelector('.mes_text')?.innerText || '';
+        const chars = extractCharsFromText(raw).map(c => c.name);
+        const uniqChars = [...new Set(chars)];
+        // 清理方括号前导标签保留可读画面内容，供用户微调
+        const cleanLines = String(raw).split('\n').map(l => l.replace(/^\[[^\]]*\](\[[^\]]*\]){0,2}/g, '').trim()).filter(Boolean);
+        return {
+            chars: uniqChars,
+            rawText: raw,
+            sceneText: cleanLines.slice(-4).join(' ').slice(0, 260),
+        };
+    }
+
+    async function openMsgIllustrateModal(msg, cardCtx = null) {
+        const cfg = getComfyConfig();
+        if (cfg.enabled === false) {
+            if (typeof toastr !== 'undefined') toastr.info('请先在月声设置中开启 ComfyUI 生图');
+            return;
+        }
+        const sidecarOrigin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+        const cardId = getCardId();
+        const info = cardCtx ? null : _extractMsgSceneSummary(msg);
+        const overrideParsed = cardCtx ? null : parseComfyPromptOverrides(info.rawText, cfg.fidelity);
+
+        let portraits = [];
+        try {
+            const pRes = await fetchCardPortraits(sidecarOrigin, cardId);
+            portraits = Array.isArray(pRes?.items) ? pRes.items : [];
+        } catch {}
+
+        const existing = document.getElementById('mv-comfy-illus-modal');
+        if (existing) existing.remove();
+
+        const targetChar = cardCtx
+            ? (cardCtx.charName || '')
+            : (info.chars.length === 1 ? info.chars[0] : '');
+        const hasTargetPortrait = Boolean(targetChar && portraits.some(p => p.char_name === targetChar));
+        const defaultRefChar = hasTargetPortrait ? targetChar : '';
+        const initialPrompt = cardCtx ? (cardCtx.prompt || '') : (overrideParsed.prompt || info.sceneText);
+        const initialFidelity = cardCtx && Number.isFinite(cardCtx.fidelity)
+            ? cardCtx.fidelity
+            : (overrideParsed ? overrideParsed.fidelity : Number(cfg.fidelity ?? 0.65));
+
+        const autoRefNote = hasTargetPortrait
+            ? `已自动匹配「${escapeHtmlAttrText(defaultRefChar)}」的正常立绘（不使用声线透明抠图）`
+            : (targetChar
+                ? `角色「${escapeHtmlAttrText(targetChar)}」尚未绑定立绘，将自动跳过参考生图`
+                : '当前为风景或无指定角色，将自动跳过参考生图');
+
+        const charOpts = `<option value="">无参考（纯文生图 / 多人 / 风景）</option>` + portraits.map(p =>
+            `<option value="${escapeHtmlAttrText(p.char_name)}"${p.char_name === defaultRefChar ? ' selected' : ''}>参考立绘 · ${escapeHtmlAttrText(p.char_name)}</option>`
+        ).join('');
+
+        const sizeOpts = COMFY_SIZE_PRESETS.map(p =>
+            `<option value="${p.id}"${p.id === (cfg.sizePreset || '768x1024') ? ' selected' : ''}>${p.label}</option>`
+        ).join('');
+
+        const activeChassisSet = new Set(getCharChassisTags(cfg, cardId, defaultRefChar || targetChar));
+        const buildChassisSectionHtml = () => {
+            const customList = Array.isArray(cfg.customChassisTags) ? cfg.customChassisTags : [];
+            const groupsHtml = CHASSIS_CORPUS_GROUPS.map(g => `
+                <div class="mv-chassis-group">
+                    <span class="mv-chassis-glabel">${g.label}</span>
+                    <div class="mv-chassis-pills">
+                        ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeChassisSet.has(t) ? ' is-on' : ''}" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button>`).join('')}
+                    </div>
+                </div>
+            `).join('');
+            const customHtml = `
+                <div class="mv-chassis-group">
+                    <span class="mv-chassis-glabel">自定义词条</span>
+                    <div class="mv-chassis-pills">
+                        ${customList.map(t => `<span class="mv-chassis-custom-wrap"><button type="button" class="mv-chassis-pill${activeChassisSet.has(t) ? ' is-on' : ''}" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button><button type="button" class="mv-chassis-del" data-del-tag="${escapeHtmlAttrText(t)}" title="删除自定义词">×</button></span>`).join('')}
+                    </div>
+                </div>
+            `;
+            return groupsHtml + customHtml;
+        };
+
+        const modal = document.createElement('div');
+        modal.id = 'mv-comfy-illus-modal';
+        modal.className = 'mv-comfy-modal-backdrop';
+        modal.innerHTML = `
+            <div class="mv-comfy-modal">
+                <div class="mv-comfy-modal-head">
+                    <span>ComfyUI ${cardCtx ? '当前插画微调' : '本楼插画'}（自动腾出 TTS 显存）</span>
+                    <button type="button" class="mv-circle-btn" id="mv-ci-close">${mvIcon('close')}</button>
+                </div>
+                <div class="mv-comfy-modal-body">
+                    <div class="mv-field">
+                        <label>参考角色立绘（SnapRef 单角色参考）</label>
+                        <select id="mv-ci-ref" class="mv-studio-select">${charOpts}</select>
+                        <div class="mv-hint" style="margin-top:4px;font-size:0.76em;opacity:0.72;">${autoRefNote}</div>
+                    </div>
+                    <details class="mv-chassis-box">
+                        <summary>角色底盘语料库（种族 / 年龄 / 体型 / 头身比 / 材质状态）<span id="mv-ci-chassis-count">${activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : ''}</span></summary>
+                        <div class="mv-chassis-body">
+                            <div id="mv-ci-chassis-groups">${buildChassisSectionHtml()}</div>
+                            <div class="mv-chassis-add-row">
+                                <input type="text" id="mv-ci-chassis-new" class="mv-studio-input" placeholder="添加自定义底盘词（如：九尾狐、二头身、透明幽灵）">
+                                <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-ci-chassis-add">+ 添加</button>
+                            </div>
+                            <div class="mv-chassis-opts-row">
+                                <label><input type="checkbox" id="mv-ci-save-chassis" checked> 同步保存为当前参考角色的默认底盘</label>
+                            </div>
+                        </div>
+                    </details>
+                    <div class="mv-field">
+                        <label>画面 / 场景提示词（仅当前画面描述）</label>
+                        <textarea id="mv-ci-prompt" class="mv-studio-textarea" rows="3">${escapeHtmlAttrText(initialPrompt)}</textarea>
+                        ${cardCtx ? `<label style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:0.76em;opacity:0.78;"><input type="checkbox" id="mv-ci-sync-mes"> 同时更新本楼 [画面|...] 标签源码（不改小说正文与台词，不影响记忆插件）</label>` : ''}
+                    </div>
+                    <div class="mv-comfy-row-2">
+                        <div class="mv-field">
+                            <label>尺寸预设</label>
+                            <select id="mv-ci-size" class="mv-studio-select">${sizeOpts}</select>
+                        </div>
+                        <div class="mv-field">
+                            <label>随机种子</label>
+                            <select id="mv-ci-seed-mode" class="mv-studio-select">
+                                <option value="random"${cfg.seedMode === 'random' ? ' selected' : ''}>每次随机</option>
+                                <option value="lock"${cfg.seedMode === 'lock' ? ' selected' : ''}>锁定上一个 (${cfg.lastSeed || 4242})</option>
+                                <option value="fixed"${cfg.seedMode === 'fixed' ? ' selected' : ''}>指定数字</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="mv-comfy-row-2" id="mv-ci-custom-dims" style="${(cfg.sizePreset || '768x1024') === 'custom' ? '' : 'display:none;'}">
+                        <div class="mv-field"><label>宽 (16倍数)</label><input type="number" id="mv-ci-w" class="mv-studio-input" step="16" min="256" max="2048" value="${cfg.width || 768}"></div>
+                        <div class="mv-field"><label>高 (16倍数)</label><input type="number" id="mv-ci-h" class="mv-studio-input" step="16" min="256" max="2048" value="${cfg.height || 1024}"></div>
+                    </div>
+                    <div class="mv-field" id="mv-ci-fixed-seed-row" style="${cfg.seedMode === 'fixed' ? '' : 'display:none;'}">
+                        <label>固定 Seed 数值</label>
+                        <input type="number" id="mv-ci-seed-num" class="mv-studio-input" value="${cfg.fixedSeed || 4242}">
+                    </div>
+                    <div class="mv-comfy-row-2">
+                        <div class="mv-field">
+                            <label>参考强度 Strength: <b id="mv-ci-str-val">${Number(cfg.strength ?? 1).toFixed(2)}</b></label>
+                            <input type="range" id="mv-ci-str" min="0" max="2" step="0.05" value="${cfg.strength ?? 1}">
+                        </div>
+                        <div class="mv-field">
+                            <label>保真度 Fidelity（换装可降到 0.5~0.75）: <b id="mv-ci-fid-val">${initialFidelity.toFixed(2)}</b></label>
+                            <input type="range" id="mv-ci-fid" min="0" max="1" step="0.05" value="${initialFidelity}">
+                        </div>
+                    </div>
+                </div>
+                <div class="mv-comfy-modal-foot">
+                    <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-ci-cancel">取消</button>
+                    <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-ci-go">${mvIcon('sparkle')} 开始生图</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        const close = () => modal.remove();
+        modal.querySelector('#mv-ci-close').onclick = close;
+        modal.querySelector('#mv-ci-cancel').onclick = close;
+        modal.addEventListener('click', e => { if (e.target === modal) close(); });
+
+        const sizeSel = modal.querySelector('#mv-ci-size');
+        const customDims = modal.querySelector('#mv-ci-custom-dims');
+        sizeSel.onchange = () => {
+            customDims.style.display = sizeSel.value === 'custom' ? '' : 'none';
+            const preset = COMFY_SIZE_PRESETS.find(p => p.id === sizeSel.value);
+            if (preset && preset.id !== 'custom') {
+                modal.querySelector('#mv-ci-w').value = preset.width;
+                modal.querySelector('#mv-ci-h').value = preset.height;
+            }
+        };
+        const seedSel = modal.querySelector('#mv-ci-seed-mode');
+        const fixedRow = modal.querySelector('#mv-ci-fixed-seed-row');
+        seedSel.onchange = () => { fixedRow.style.display = seedSel.value === 'fixed' ? '' : 'none'; };
+
+        const strIn = modal.querySelector('#mv-ci-str');
+        const fidIn = modal.querySelector('#mv-ci-fid');
+        strIn.oninput = () => { modal.querySelector('#mv-ci-str-val').textContent = parseFloat(strIn.value).toFixed(2); };
+        fidIn.oninput = () => { modal.querySelector('#mv-ci-fid-val').textContent = parseFloat(fidIn.value).toFixed(2); };
+
+        const chassisGroupsEl = modal.querySelector('#mv-ci-chassis-groups');
+        const chassisCountEl = modal.querySelector('#mv-ci-chassis-count');
+        const bindChassisEvents = () => {
+            if (!chassisGroupsEl) return;
+            chassisGroupsEl.querySelectorAll('.mv-chassis-pill').forEach(btn => {
+                btn.onclick = () => {
+                    const tag = btn.dataset.tag || '';
+                    if (!tag) return;
+                    if (activeChassisSet.has(tag)) activeChassisSet.delete(tag);
+                    else activeChassisSet.add(tag);
+                    btn.classList.toggle('is-on', activeChassisSet.has(tag));
+                    if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
+                };
+            });
+            chassisGroupsEl.querySelectorAll('.mv-chassis-del').forEach(btn => {
+                btn.onclick = (e) => {
+                    e.stopPropagation();
+                    const tag = btn.dataset.delTag || '';
+                    if (!tag) return;
+                    cfg.customChassisTags = (cfg.customChassisTags || []).filter(t => t !== tag);
+                    activeChassisSet.delete(tag);
+                    saveSettings();
+                    chassisGroupsEl.innerHTML = buildChassisSectionHtml();
+                    bindChassisEvents();
+                    if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
+                };
+            });
+        };
+        bindChassisEvents();
+
+        modal.querySelector('#mv-ci-chassis-add')?.addEventListener('click', () => {
+            const inp = modal.querySelector('#mv-ci-chassis-new');
+            const val = (inp?.value || '').trim();
+            if (!val) return;
+            if (!Array.isArray(cfg.customChassisTags)) cfg.customChassisTags = [];
+            if (!cfg.customChassisTags.includes(val)) cfg.customChassisTags.push(val);
+            activeChassisSet.add(val);
+            saveSettings();
+            if (inp) inp.value = '';
+            chassisGroupsEl.innerHTML = buildChassisSectionHtml();
+            bindChassisEvents();
+            if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
+        });
+
+        modal.querySelector('#mv-ci-ref')?.addEventListener('change', (e) => {
+            const ch = e.target.value;
+            activeChassisSet.clear();
+            getCharChassisTags(cfg, cardId, ch).forEach(t => activeChassisSet.add(t));
+            chassisGroupsEl.innerHTML = buildChassisSectionHtml();
+            bindChassisEvents();
+            if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
+        });
+
+        modal.querySelector('#mv-ci-go').onclick = async () => {
+            const goBtn = modal.querySelector('#mv-ci-go');
+            goBtn.disabled = true;
+            goBtn.textContent = '显存切换并生图中...';
+            try {
+                const refChar = modal.querySelector('#mv-ci-ref').value;
+                const promptText = modal.querySelector('#mv-ci-prompt').value.trim();
+                const w = alignDim16(modal.querySelector('#mv-ci-w').value, 768);
+                const h = alignDim16(modal.querySelector('#mv-ci-h').value, 1024);
+                const sMode = seedSel.value;
+                const fSeed = parseInt(modal.querySelector('#mv-ci-seed-num').value, 10) || 4242;
+                const selectedChassis = Array.from(activeChassisSet);
+
+                const saveTargetChar = (refChar || targetChar || '').trim();
+                if (modal.querySelector('#mv-ci-save-chassis')?.checked && saveTargetChar) {
+                    setCharChassisTags(cfg, cardId, saveTargetChar, selectedChassis);
+                    saveSettings();
+                    window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: saveTargetChar } }));
+                }
+                if (cardCtx?.cardEl && modal.querySelector('#mv-ci-sync-mes')?.checked && promptText) {
+                    const mesId = getMessageId(msg);
+                    const ctx = getContext();
+                    const chatItem = mesId ? ctx?.chat?.[parseInt(mesId, 10)] : null;
+                    if (chatItem && typeof chatItem.mes === 'string') {
+                        const oldPrompt = cardCtx.prompt || '';
+                        const escOld = oldPrompt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                        const tagLineRe = new RegExp(`(\\[画面\\|[^\\]\\n]+\\]\\s*[“"])${escOld}([”"])`);
+                        if (oldPrompt && tagLineRe.test(chatItem.mes)) {
+                            chatItem.mes = chatItem.mes.replace(tagLineRe, `$1${promptText}$2`);
+                            cardCtx.cardEl.dataset.prompt = encodeURIComponent(promptText);
+                            cardCtx.prompt = promptText;
+                            if (typeof ctx.saveChatConditional === 'function') ctx.saveChatConditional();
+                        }
+                    }
+                }
+
+                cfg.sizePreset = sizeSel.value;
+                cfg.width = w;
+                cfg.height = h;
+                cfg.seedMode = sMode;
+                cfg.fixedSeed = fSeed;
+                cfg.strength = parseFloat(strIn.value);
+
+                const built = buildComfyWorkflow(cfg, {
+                    prompt: promptText,
+                    chassisTags: selectedChassis,
+                    sliderValues: getCharSliderLoraValues(cfg, cardId, refChar),
+                    width: w,
+                    height: h,
+                    strength: parseFloat(strIn.value),
+                    fidelity: parseFloat(fidIn.value),
+                    disableReference: !refChar,
+                });
+                cfg.lastSeed = built.seed;
+                saveSettings();
+
+                const res = await generateComfyImage(sidecarOrigin, {
+                    comfyui_origin: cfg.origin || 'http://127.0.0.1:8188',
+                    workflow: built.workflow,
+                    card_id: refChar ? cardId : '',
+                    char_name: refChar || '',
+                    free_after: true,
+                });
+                const dataUrl = `data:${res.mime || 'image/png'};base64,${res.image_b64}`;
+                const payload = {
+                    dataUrl,
+                    seed: built.seed,
+                    refUsed: refChar || '',
+                    refMissing: false,
+                };
+                if (cardCtx?.cardEl) {
+                    if (cardCtx.key) await setIllusCache(cardCtx.key, payload);
+                    _renderInlineCardImage(cardCtx.cardEl, payload);
+                } else {
+                    _renderMsgIllustration(msg, dataUrl, built.seed);
+                }
+                close();
+                if (typeof toastr !== 'undefined') toastr.success('插画生成完成（已自动卸载 ComfyUI 显存）');
+            } catch (err) {
+                if (typeof toastr !== 'undefined') toastr.error(`生图失败: ${err.message}`);
+                goBtn.disabled = false;
+                goBtn.innerHTML = `${mvIcon('sparkle')} 开始生图`;
+            }
+        };
+    }
+
+    function _renderMsgIllustration(msg, dataUrl, seed) {
+        const mesText = msg.querySelector('.mes_text');
+        if (!mesText) return;
+        let wrap = msg.querySelector('.mv-msg-illus-wrap');
+        if (!wrap) {
+            wrap = document.createElement('div');
+            wrap.className = 'mv-msg-illus-wrap';
+            mesText.after(wrap);
+        }
+        wrap.innerHTML = `
+            <div class="mv-msg-illus-bar">
+                <span>月声插画 · Seed ${seed}</span>
+                <div class="mv-msg-illus-actions">
+                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-mi-regen" title="重新生图">${mvIcon('refresh')} 重绘</button>
+                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-mi-hide" title="收起">${mvIcon('close')}</button>
+                </div>
+            </div>
+            <img class="mv-msg-illus-img" src="${dataUrl}" alt="剧情插画">
+        `;
+        wrap.querySelector('.mv-mi-regen').onclick = () => openMsgIllustrateModal(msg);
+        wrap.querySelector('.mv-mi-hide').onclick = () => wrap.remove();
+    }
+
     function injectInlineButtons(msg, force = false) {
+        if (msg.querySelector('.edit_textarea')) return;
         const mesText = msg.querySelector('.mes_text');
         if (!mesText) return;
         const settings = getSettings();
-        if (settings.enableInline === false) { mesText.dataset.breezetts2Injected = 'true'; return; }
+        // 先处理正文中的 [画面|...] 生图指令（即使关闭语音或听书模式也照常渲染）
+        processInlineImageDirectives(msg, mesText);
+        if (settings.ttsEnabled === false || settings.enableInline === false) { mesText.dataset.breezetts2Injected = 'true'; return; }
 
         const mode = settings.parsingMode || 'gal';
         // 听书模式和RP模式不注入行内按钮
@@ -4375,7 +5157,7 @@ export function onUpdate() {
     }
 
     function playMessageQueue(msg, triggerBtn) {
-        if (!msg) return;
+        if (!msg || getSettings().ttsEnabled === false) return;
         SceneVfx.resumeAudio();
         const mesId = getMessageId(msg);
         if (!mesId) return;
@@ -4771,6 +5553,13 @@ export function onUpdate() {
             parsedHost = u.hostname || '127.0.0.1';
             parsedPort = u.port || (u.protocol === 'https:' ? '443' : '80');
         } catch (e) { }
+        let parsedComfyHost = parsedHost;
+        let parsedComfyPort = '8188';
+        try {
+            const cu = new URL(settings.comfyui?.origin || `http://${parsedHost}:8188`);
+            parsedComfyHost = cu.hostname || parsedHost;
+            parsedComfyPort = cu.port || '8188';
+        } catch (e) { }
 
         const launcherHtml = `
             <div id="breezetts2-settings" class="extension_settings">
@@ -4803,7 +5592,7 @@ export function onUpdate() {
                         <div class="mv-settings-tabs-dock">
                             <div class="breezetts2-tabs" id="breezetts2-settings-tabs" role="tablist">
                                 <button type="button" class="breezetts2-tab-btn active" data-tab="appearance">外观</button>
-                                <button type="button" class="breezetts2-tab-btn" data-tab="play">播放</button>
+                                <button type="button" class="breezetts2-tab-btn" data-tab="play">总控</button>
                                 <button type="button" class="breezetts2-tab-btn" data-tab="kaomoji">颜文字</button>
                                 <button type="button" class="breezetts2-tab-btn" data-tab="ambient">音效</button>
                                 <button type="button" class="breezetts2-tab-btn" data-tab="vfx">视效</button>
@@ -4862,8 +5651,89 @@ export function onUpdate() {
                             </div>
                         </div>
 
-                        <!-- Tab 2: 播放与声音 -->
+                        <!-- Tab 2: 总控（语音与生图双总闸 + 播放控制） -->
                         <div class="breezetts2-tab-pane" data-tab-pane="play">
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header">${mvIcon('bolt')} 功能总控</div>
+                                <div class="breezetts2-vfx-switch-grid">
+                                    <div class="breezetts2-vfx-switch-cell">
+                                        <label for="breezetts2-master-tts">语音朗读 (TTS) <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">关闭后不连接 TTS 后端、不自动推理和注入行内语音按钮，适合只想用生图的用户。</span></span></label>
+                                        <input type="checkbox" id="breezetts2-master-tts"${settings.ttsEnabled !== false ? ' checked' : ''}>
+                                    </div>
+                                    <div class="breezetts2-vfx-switch-cell">
+                                        <label for="breezetts2-master-comfy">ComfyUI 生图 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">关闭后隐藏「图坊」导航、立绘入口、楼层生图按钮与正文插画渲染，适合只听语音的用户。</span></span></label>
+                                        <input type="checkbox" id="breezetts2-master-comfy"${settings.comfyui?.enabled !== false ? ' checked' : ''}>
+                                    </div>
+                                </div>
+                                <div class="breezetts2-setting-row checkbox-row" style="margin-bottom:0;margin-top:6px;">
+                                    <label for="breezetts2-master-auto-illus">正文出现 [画面|...] 时自动生图</label>
+                                    <input type="checkbox" id="breezetts2-master-auto-illus"${settings.comfyui?.autoIllustrate ? ' checked' : ''}>
+                                </div>
+                                <div class="breezetts2-setting-row" style="margin-bottom:0;margin-top:6px;">
+                                    <label>自动生图与语音调度</label>
+                                    <select id="breezetts2-master-schedule-mode" class="text_pole">
+                                        <option value="image_first"${(settings.comfyui?.autoScheduleMode || 'image_first') === 'image_first' ? ' selected' : ''}>图优先（TTS 冷却，生图清空后再出声）</option>
+                                        <option value="interleave"${settings.comfyui?.autoScheduleMode === 'interleave' ? ' selected' : ''}>正文顺序交替（按出现顺序交替生图与语音）</option>
+                                    </select>
+                                </div>
+                                <div class="breezetts2-setting-row checkbox-row" style="margin-bottom:0;margin-top:6px;">
+                                    <label for="breezetts2-master-sync-corpus">向 AI 同步生图底盘语料 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">开启后，发给大模型前会自动把插件里的角色底盘语料库与已绑定角色设定注入预设的 {{mv_image_corpus}} 占位符，实时同步且不污染聊天正文。</span></span></label>
+                                    <input type="checkbox" id="breezetts2-master-sync-corpus"${settings.comfyui?.syncCorpusToPrompt !== false ? ' checked' : ''}>
+                                </div>
+                            </div>
+
+                            <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header breezetts2-vfx-header-bar">
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('sparkle')} 月声辅助（插件统一注入，兼容原版预设）</span>
+                                    <div class="breezetts2-vfx-header-actions">
+                                        <input type="checkbox" id="breezetts2-assist-enabled"${settings.moonAssist?.enabled !== false ? ' checked' : ''} title="总开关：配合任意原版预设使用">
+                                    </div>
+                                </div>
+                                <div id="breezetts2-assist-body" style="${settings.moonAssist?.enabled !== false ? '' : 'display:none;'}">
+                                    <div class="breezetts2-vfx-switch-grid">
+                                        <div class="breezetts2-vfx-switch-cell">
+                                            <label for="breezetts2-assist-voice">语音规则</label>
+                                            <input type="checkbox" id="breezetts2-assist-voice"${(settings.moonAssist?.voiceRules ?? settings.promptInjection?.enabled) !== false ? ' checked' : ''}>
+                                        </div>
+                                        <div class="breezetts2-vfx-switch-cell">
+                                            <label for="breezetts2-assist-image">生图规则</label>
+                                            <input type="checkbox" id="breezetts2-assist-image"${settings.moonAssist?.imageRules ? ' checked' : ''}>
+                                        </div>
+                                        <div class="breezetts2-vfx-switch-cell">
+                                            <label for="breezetts2-assist-corpus">底盘语料库</label>
+                                            <input type="checkbox" id="breezetts2-assist-corpus"${settings.moonAssist?.imageCorpus !== false ? ' checked' : ''}>
+                                        </div>
+                                        ${settings.moonAssist?.intimateRulesCipher ? `
+                                        <div class="breezetts2-vfx-switch-cell">
+                                            <label for="breezetts2-assist-intimate">亲密增强</label>
+                                            <input type="checkbox" id="breezetts2-assist-intimate"${settings.moonAssist?.intimateEnabled ? ' checked' : ''}>
+                                        </div>` : ''}
+                                    </div>
+                                    <div class="breezetts2-setting-row" style="margin-top:6px;margin-bottom:0;">
+                                        <label>AI 出图频率档位</label>
+                                        <select id="breezetts2-assist-image-freq" class="text_pole">
+                                            ${IMAGE_FREQ_MODES.map(m => `<option value="${m.id}"${(settings.comfyui?.imageFreqMode || 'restrained') === m.id ? ' selected' : ''}>${m.label}</option>`).join('')}
+                                        </select>
+                                    </div>
+                                    <details id="breezetts2-sfx-tags-details" class="breezetts2-vfx-clean-collapse" style="margin-top:6px;">
+                                        <summary>已有音效标签（点开自动刷新，默认音效不可删）</summary>
+                                        <div class="breezetts2-collapse-body">
+                                            <div id="breezetts2-sfx-tags-list" style="font-size:0.78em;opacity:0.85;">展开后自动加载可用音效...</div>
+                                        </div>
+                                    </details>
+                                    <details class="breezetts2-vfx-clean-collapse" style="margin-top:6px;">
+                                        <summary>插件端修改 MOSS 生图规则 / 预设冲突排查引导</summary>
+                                        <div class="breezetts2-collapse-body">
+                                            <textarea id="breezetts2-assist-image-body" class="text_pole" rows="5" placeholder="留空则使用内置 MOSS + SnapRef 生图规范...">${escapeHtmlAttrText(settings.moonAssist?.imageRulesBody || DEFAULT_IMAGE_ASSIST_RULES)}</textarea>
+                                            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                                                <button type="button" id="breezetts2-assist-image-reset" class="menu_button" style="flex:0 0 auto;">恢复默认生图规则</button>
+                                                <button type="button" id="breezetts2-assist-copy-guide" class="menu_button" style="flex:1;min-width:140px;">复制预设冲突排查引导词</button>
+                                            </div>
+                                        </div>
+                                    </details>
+                                </div>
+                            </div>
+
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header">${mvIcon('speaker')} 基础语音</div>
                                 <div class="breezetts2-vfx-field-grid">
@@ -5178,17 +6048,30 @@ export function onUpdate() {
                         <div class="breezetts2-tab-pane" data-tab-pane="advanced">
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header">${mvIcon('plug')} 后端快捷连接</div>
-                                <div class="breezetts2-quick-connect" style="margin-bottom:0;">
+                                <div class="breezetts2-quick-connect" style="margin-bottom:6px;">
                                     <div class="breezetts2-quick-field" style="flex:1.6;">
-                                        <span class="breezetts2-quick-label">IP / 主机</span>
+                                        <span class="breezetts2-quick-label">月声后端 IP / 主机</span>
                                         <input type="text" id="breezetts2-quick-host" class="text_pole" value="${parsedHost}" placeholder="127.0.0.1 或局域网IP">
                                     </div>
                                     <div class="breezetts2-quick-field" style="flex:0.8;">
                                         <span class="breezetts2-quick-label">端口</span>
                                         <input type="number" id="breezetts2-quick-port" class="text_pole" value="${parsedPort}" placeholder="7881" min="1" max="65535">
                                     </div>
-                                    <button type="button" class="menu_button" id="breezetts2-quick-apply" style="align-self:flex-end; height:32px; margin:0;" title="同步更新下方全部三个接口的 IP 与端口">应用</button>
+                                    <button type="button" class="menu_button" id="breezetts2-quick-apply" style="align-self:flex-end; height:32px; margin:0;" title="保存并同步更新全部接口地址">应用</button>
                                 </div>
+                                <div class="breezetts2-quick-connect" style="margin-bottom:6px;">
+                                    <div class="breezetts2-quick-field" style="flex:1.6;">
+                                        <span class="breezetts2-quick-label">ComfyUI 生图 IP</span>
+                                        <input type="text" id="breezetts2-comfy-host" class="text_pole" value="${parsedComfyHost}" placeholder="默认同月声后端 IP">
+                                    </div>
+                                    <div class="breezetts2-quick-field" style="flex:0.8;">
+                                        <span class="breezetts2-quick-label">端口</span>
+                                        <input type="number" id="breezetts2-comfy-port" class="text_pole" value="${parsedComfyPort}" placeholder="8188" min="1" max="65535">
+                                    </div>
+                                    <button type="button" class="menu_button" id="breezetts2-quick-test" style="align-self:flex-end; height:32px; margin:0;" title="同时检测月声后端与 ComfyUI 连通状态">检测</button>
+                                    <button type="button" class="menu_button" id="breezetts2-check-update" style="align-self:flex-end; height:32px; margin:0; opacity:0.82;" title="检查后端脚本微更新（仅 ~100KB，无需重下整包）">更新</button>
+                                </div>
+                                <div id="breezetts2-quick-status" style="font-size:0.8em;opacity:0.86;margin-bottom:6px;line-height:1.5;"></div>
                                 <details class="breezetts2-vfx-clean-collapse">
                                     <summary>详细接口地址与模型（自动同步）</summary>
                                     <div class="breezetts2-collapse-body">
@@ -5239,6 +6122,21 @@ export function onUpdate() {
                                 <div class="breezetts2-audio-pool"><div>已缓存音频: <span id="breezetts2-cache-count">0</span> 条</div><div class="breezetts2-audio-pool-actions"><button class="menu_button" id="breezetts2-scan-import" title="${supportsDirPicker ? '扫描本地目录' : '选择音频或备份文件导入'}">${mvIcon('download')} ${supportsDirPicker ? '扫描导入' : '文件导入'}</button><button class="menu_button" id="breezetts2-export-cache" title="${supportsDirPicker ? '导出到文件夹' : '打包为单文件备份下载'}">${mvIcon('box')} 导出备份</button><button class="menu_button" id="breezetts2-clear-cache" title="清空缓存">${mvIcon('trash')} 清空</button></div></div>
                             </div>
                             <div class="breezetts2-setting-module">
+                                <div class="breezetts2-module-header">${mvIcon('box')} 资源包备份与导入（.mvpack 加密封装） <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">采用非压缩包防扫描格式（.mvpack），支持手机与电脑本地备份，网盘存储不泄露内部文件名；导入时支持勾选模块及重名音效覆盖/跳过处理。</span></span></div>
+                                <div class="breezetts2-vfx-switch-grid" style="margin-bottom:8px;">
+                                    <label class="breezetts2-vfx-switch-cell"><span>角色声线</span><input type="checkbox" class="mv-pack-exp-chk" value="voices" checked></label>
+                                    <label class="breezetts2-vfx-switch-cell"><span>视效包</span><input type="checkbox" class="mv-pack-exp-chk" value="vfx" checked></label>
+                                    <label class="breezetts2-vfx-switch-cell"><span>悬浮字体包</span><input type="checkbox" class="mv-pack-exp-chk" value="textVfx" checked></label>
+                                    <label class="breezetts2-vfx-switch-cell"><span>角色资源包</span><input type="checkbox" class="mv-pack-exp-chk" value="charResources" checked></label>
+                                    <label class="breezetts2-vfx-switch-cell"><span>亲密关系包（独立）</span><input type="checkbox" class="mv-pack-exp-chk" value="intimate"></label>
+                                </div>
+                                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                                    <button type="button" class="menu_button" id="breezetts2-mvpack-export" style="flex:1;min-width:130px;">${mvIcon('save')} 导出 .mvpack</button>
+                                    <button type="button" class="menu_button" id="breezetts2-mvpack-import" style="flex:1;min-width:130px;">${mvIcon('upload')} 导入 .mvpack</button>
+                                    <input type="file" id="breezetts2-mvpack-file" accept=".mvpack" style="display:none;">
+                                </div>
+                            </div>
+                            <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header">${mvIcon('save')} 配置预设</div>
                                 <div class="breezetts2-preset-bar breezetts2-preset-compact" style="margin-bottom:0;">
                                     <select id="breezetts2-preset-select" class="text_pole" title="切换配置预设"></select>
@@ -5253,6 +6151,8 @@ export function onUpdate() {
         const panel = mountStudioModal({
             getSettings,
             saveSettings,
+            getCardId,
+            getComfyConfig,
             getVoiceMap,
             getVoiceSourceMap,
             getMergedCharacterList,
@@ -5294,18 +6194,30 @@ export function onUpdate() {
             };
         });
 
-        // 快捷 IP / 端口同步
+        // 快捷 IP / 端口同步 & 双端连通检测
         const quickHostEl = panel.querySelector('#breezetts2-quick-host');
         const quickPortEl = panel.querySelector('#breezetts2-quick-port');
+        const comfyHostEl = panel.querySelector('#breezetts2-comfy-host');
+        const comfyPortEl = panel.querySelector('#breezetts2-comfy-port');
         const quickApplyBtn = panel.querySelector('#breezetts2-quick-apply');
-        const applyQuickHostPort = () => {
+        const quickTestBtn = panel.querySelector('#breezetts2-quick-test');
+        const quickStatusEl = panel.querySelector('#breezetts2-quick-status');
+        let prevSyncedHost = (quickHostEl?.value || '').trim() || '127.0.0.1';
+        const applyQuickHostPort = (silent = false) => {
             const rawHost = (quickHostEl?.value || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '') || '127.0.0.1';
             const rawPort = (quickPortEl?.value || '').trim();
             const portNum = parseInt(rawPort, 10);
             if (!portNum || portNum < 1 || portNum > 65535) {
-                if (window.toastr) window.toastr.warning('请输入有效的端口号（1 ~ 65535）');
-                return;
+                if (!silent && window.toastr) window.toastr.warning('请输入有效的月声端口号（1 ~ 65535）');
+                return false;
             }
+            if (comfyHostEl && (!comfyHostEl.value.trim() || comfyHostEl.value.trim() === prevSyncedHost)) {
+                comfyHostEl.value = rawHost;
+            }
+            prevSyncedHost = rawHost;
+            const cHost = (comfyHostEl?.value || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '') || rawHost;
+            const cPort = parseInt((comfyPortEl?.value || '').trim(), 10) || 8188;
+
             const s = getSettings();
             const rewriteUrl = (oldUrl, fallbackPath) => {
                 try {
@@ -5317,9 +6229,12 @@ export function onUpdate() {
                     return `http://${rawHost}:${portNum}${fallbackPath}`;
                 }
             };
+            s.ttsServer = `http://${rawHost}:${portNum}`;
             s.apiUrl = rewriteUrl(s.apiUrl, '/tts');
             s.cloningUrl = rewriteUrl(s.cloningUrl, '/api/v1/breezetts2_cloning');
             s.voiceListUrl = rewriteUrl(s.voiceListUrl, '/voices');
+            const comfyCfg = getComfyConfig();
+            comfyCfg.origin = `http://${cHost}:${cPort}`;
             const urlInp = panel.querySelector('#breezetts2-url');
             const cloneInp = panel.querySelector('#breezetts2-clone-url');
             const listInp = panel.querySelector('#breezetts2-voice-list-url');
@@ -5327,13 +6242,134 @@ export function onUpdate() {
             if (cloneInp) cloneInp.value = s.cloningUrl;
             if (listInp) listInp.value = s.voiceListUrl;
             if (quickHostEl) quickHostEl.value = rawHost;
+            if (comfyHostEl) comfyHostEl.value = cHost;
+            if (comfyPortEl) comfyPortEl.value = String(cPort);
             saveSettings();
-            if (window.toastr) window.toastr.success(`已同步全部接口至 ${rawHost}:${portNum}`);
+            if (!silent && window.toastr) window.toastr.success(`已同步：月声 ${rawHost}:${portNum} · ComfyUI ${cHost}:${cPort}`);
+            return true;
         };
-        if (quickApplyBtn) quickApplyBtn.onclick = applyQuickHostPort;
-        [quickHostEl, quickPortEl].forEach(el => {
-            if (el) el.onkeydown = (e) => { if (e.key === 'Enter') applyQuickHostPort(); };
+        if (quickApplyBtn) quickApplyBtn.onclick = () => applyQuickHostPort(false);
+        [quickHostEl, quickPortEl, comfyHostEl, comfyPortEl].forEach(el => {
+            if (el) el.onkeydown = (e) => { if (e.key === 'Enter') applyQuickHostPort(false); };
         });
+        if (quickTestBtn) {
+            quickTestBtn.onclick = async () => {
+                if (!applyQuickHostPort(true)) return;
+                const s = getSettings();
+                const sidecarOrigin = (s.ttsServer || 'http://127.0.0.1:7881').replace(/\/+$/, '');
+                const comfyOrigin = (getComfyConfig().origin || 'http://127.0.0.1:8188').replace(/\/+$/, '');
+                quickTestBtn.disabled = true;
+                if (quickStatusEl) quickStatusEl.textContent = '正在检测月声后端与 ComfyUI...';
+                let sidecarOk = false;
+                let ttsAlive = false;
+                let comfyOk = false;
+                let comfyErr = '';
+                let healthJson = null;
+                try {
+                    const hr = await fetch(`${sidecarOrigin}/health`, { signal: AbortSignal.timeout(4000) });
+                    if (hr.ok) {
+                        healthJson = await hr.json();
+                        sidecarOk = true;
+                        ttsAlive = Boolean(healthJson?.tts_alive || healthJson?.backend_ok);
+                    }
+                } catch {}
+                if (sidecarOk) {
+                    try {
+                        const cs = await fetchComfyStatus(sidecarOrigin, comfyOrigin);
+                        comfyOk = Boolean(cs?.comfyui_reachable || cs?.comfy_online);
+                        if (cs?.tts_alive) ttsAlive = true;
+                        comfyErr = cs?.error || '';
+                    } catch (e) {
+                        comfyErr = e.message;
+                    }
+                }
+                const ttsBadge = sidecarOk
+                    ? (ttsAlive ? '🟢 月声侧车与 TTS 已连接' : '🟡 月声侧车在线（TTS 未拉起）')
+                    : '🔴 月声侧车未连接';
+                const comfyBadge = comfyOk
+                    ? '🟢 ComfyUI 已连接'
+                    : (sidecarOk ? `🔴 ComfyUI 未连接${comfyErr ? ` (${comfyErr})` : ''}` : '⚪ ComfyUI 未检测（需先连上侧车）');
+                let extraHint = '';
+                if (sidecarOk && Number(healthJson?.api_level || 0) < 2) {
+                    extraHint += `<div style="margin-top:4px;color:#fbbf24;">⚠️ 当前为旧版后端（${healthJson?.about?.version || '旧版'}）：语音功能可正常使用，图坊/生图等新功能需更新后端。</div>`;
+                }
+                if (sidecarOk && healthJson?.isnetis_ready === false) {
+                    extraHint += `<div style="margin-top:4px;color:#93c5fd;">📦 未检测到抠图模型 <code>isnetis.onnx</code>（立绘自动抠图需要）：<a href="https://hf-mirror.com/spaces/skytnt/anime-remove-background/resolve/main/isnetis.onnx" target="_blank" rel="noopener" style="color:#60a5fa;text-decoration:underline;">镜像下载</a> <button type="button" class="menu_button" id="breezetts2-open-data-dir" style="padding:1px 7px;font-size:0.9em;margin-left:4px;display:inline-flex;width:auto;">打开安放目录</button></div>`;
+                }
+                if (quickStatusEl) {
+                    quickStatusEl.innerHTML = `${ttsBadge} &nbsp;|&nbsp; ${comfyBadge}${extraHint}`;
+                    const openDirBtn = quickStatusEl.querySelector('#breezetts2-open-data-dir');
+                    if (openDirBtn) {
+                        openDirBtn.onclick = async () => {
+                            try {
+                                const r = await fetch(`${sidecarOrigin}/sidecar/open_dir`, {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ target: 'data' }),
+                                });
+                                const d = await r.json();
+                                if (!d?.ok && d?.path) toastr.info(`请将 isnetis.onnx 放入：${d.path}`);
+                            } catch {
+                                toastr.info('请将 isnetis.onnx 放入 MoonVoice\\data 目录');
+                            }
+                        };
+                    }
+                }
+                quickTestBtn.disabled = false;
+            };
+        }
+
+        const checkUpdateBtn = panel.querySelector('#breezetts2-check-update');
+        if (checkUpdateBtn) {
+            checkUpdateBtn.onclick = async () => {
+                const s = getSettings();
+                const sidecarOrigin = (s.ttsServer || 'http://127.0.0.1:7881').replace(/\/+$/, '');
+                checkUpdateBtn.disabled = true;
+                if (quickStatusEl) quickStatusEl.textContent = '正在检查后端脚本更新...';
+                try {
+                    const r = await fetch(`${sidecarOrigin}/sidecar/check_update`, { signal: AbortSignal.timeout(12000) });
+                    if (r.status === 404) {
+                        if (quickStatusEl) quickStatusEl.textContent = '⚠️ 当前侧车为旧版底座，不支持在线热更新脚本，请先替换新版底座 exe。';
+                        return;
+                    }
+                    const d = await r.json();
+                    if (!d?.ok) {
+                        if (quickStatusEl) quickStatusEl.textContent = `检查更新失败：${d?.error || '网络不可达'}`;
+                        return;
+                    }
+                    if (!d.has_update) {
+                        if (quickStatusEl) quickStatusEl.textContent = `✅ 当前后端已是最新（${d.local_version}）`;
+                        return;
+                    }
+                    if (quickStatusEl) {
+                        quickStatusEl.innerHTML = `🆕 发现后端脚本新版 <b>${d.remote_version}</b>（当前 ${d.local_version}） <button type="button" class="menu_button" id="breezetts2-apply-script-update" style="padding:2px 8px;font-size:0.9em;margin-left:6px;display:inline-flex;width:auto;">一键更新脚本</button>`;
+                        const applyBtn = quickStatusEl.querySelector('#breezetts2-apply-script-update');
+                        if (applyBtn) {
+                            applyBtn.onclick = async () => {
+                                applyBtn.disabled = true;
+                                applyBtn.textContent = '更新中...';
+                                try {
+                                    const ur = await fetch(`${sidecarOrigin}/sidecar/update_script`, {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({ url: d.url || '' }),
+                                    });
+                                    const ud = await ur.json();
+                                    if (!ur.ok || !ud?.ok) throw new Error(ud?.detail || `HTTP ${ur.status}`);
+                                    quickStatusEl.innerHTML = `✅ 已更新后端脚本至 <b>${ud.version}</b>，请重启本地 sidecar 窗口生效！`;
+                                } catch (e) {
+                                    quickStatusEl.textContent = `❌ 更新失败：${e.message}`;
+                                }
+                            };
+                        }
+                    }
+                } catch (e) {
+                    if (quickStatusEl) quickStatusEl.textContent = `检查更新失败：请先确保月声侧车已启动 (${e.message})`;
+                } finally {
+                    checkUpdateBtn.disabled = false;
+                }
+            };
+        }
 
         // 颜文字设置与词库管理
         const kaoEnableChk = panel.querySelector('#breezetts2-kaomoji-enable');
@@ -5499,6 +6535,191 @@ export function onUpdate() {
         bindGapInput('#breezetts2-speaker-change-gap', 'speakerChangeGap');
 
         const bindCheckbox = (id, field, needRefresh = false) => { const el = panel.querySelector(id); if (el) { el.onchange = (e) => { const s = getSettings(); s[field] = e.target.checked; saveSettings(); if (needRefresh) refreshAllMessages(); }; } };
+        const applyMasterSwitchesToUI = () => {
+            const s = getSettings();
+            const ttsOn = s.ttsEnabled !== false;
+            const comfyOn = s.comfyui?.enabled !== false;
+            document.querySelectorAll('.mv-nav-btn[data-main-tab="image"]').forEach(b => { b.style.display = comfyOn ? '' : 'none'; });
+            document.querySelectorAll('.breezetts2-play, .breezetts2-infer').forEach(b => { b.style.display = ttsOn ? '' : 'none'; });
+            document.querySelectorAll('.breezetts2-illustrate').forEach(b => { b.style.display = comfyOn ? '' : 'none'; });
+            const cToggle = panel.querySelector('#mv-comfy-enabled');
+            if (cToggle) cToggle.checked = comfyOn;
+        };
+        const mTts = panel.querySelector('#breezetts2-master-tts');
+        const mComfy = panel.querySelector('#breezetts2-master-comfy');
+        const mAutoIllus = panel.querySelector('#breezetts2-master-auto-illus');
+        if (mTts) mTts.onchange = (e) => {
+            const s = getSettings();
+            s.ttsEnabled = e.target.checked;
+            saveSettings();
+            applyMasterSwitchesToUI();
+            refreshAllMessages();
+        };
+        if (mComfy) mComfy.onchange = (e) => {
+            const cfg = getComfyConfig();
+            cfg.enabled = e.target.checked;
+            saveSettings();
+            applyMasterSwitchesToUI();
+            refreshAllMessages();
+        };
+        if (mAutoIllus) mAutoIllus.onchange = (e) => {
+            const cfg = getComfyConfig();
+            cfg.autoIllustrate = e.target.checked;
+            saveSettings();
+        };
+        const mScheduleSel = panel.querySelector('#breezetts2-master-schedule-mode');
+        if (mScheduleSel) mScheduleSel.onchange = (e) => {
+            const cfg = getComfyConfig();
+            cfg.autoScheduleMode = e.target.value || 'image_first';
+            saveSettings();
+        };
+        const assistFreqSel = panel.querySelector('#breezetts2-assist-image-freq');
+        if (assistFreqSel) assistFreqSel.onchange = (e) => {
+            const cfg = getComfyConfig();
+            cfg.imageFreqMode = e.target.value || 'restrained';
+            saveSettings();
+        };
+        const sfxDetails = panel.querySelector('#breezetts2-sfx-tags-details');
+        const sfxListEl = panel.querySelector('#breezetts2-sfx-tags-list');
+        let sfxPreviewAudio = null;
+        const loadSfxTagList = async () => {
+            if (!sfxListEl) return;
+            const sidecarOrigin = (getSettings().ttsServer || 'http://127.0.0.1:7881').replace(/\/+$/, '');
+            sfxListEl.textContent = '正在刷新可用音效...';
+            try {
+                const r = await fetch(`${sidecarOrigin}/api/v1/scene_audios`, { signal: AbortSignal.timeout(5000) });
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                const data = await r.json();
+                const defaultsSet = new Set(Array.isArray(data?.defaults) ? data.defaults : []);
+                const nsfwRe = /(?:亲密|nsfw|亲吻|插入|拔出|粘液|舔舐|深喉|干呕|衣物撕裂|衣物解皮带|衣物拉链|呼吸嗅闻|吞咽粘稠|吞咽写实)/i;
+                const tracks = data?.tracks || {};
+                const groupDefs = [
+                    { title: '环境音效', items: { ...(tracks.ambient || {}), ...(tracks.ambient1 || {}) } },
+                    { title: '事件音效', items: { ...(tracks.event || {}), ...(tracks.event1 || {}) } },
+                ];
+                const renderGroup = (title, mapObj) => {
+                    const entries = Object.entries(mapObj || {})
+                        .filter(([name, rel]) => !nsfwRe.test(name) && !nsfwRe.test(rel))
+                        .sort((a, b) => a[0].localeCompare(b[0], 'zh-Hans-CN'));
+                    if (!entries.length) return '';
+                    const pills = entries.map(([name, rel]) => {
+                        const fileName = String(rel).split('/').pop() || name;
+                        const isDef = defaultsSet.has(fileName) || defaultsSet.has(name);
+                        const label = escapeHtmlAttrText(name.replace(/\.[^.]+$/, ''));
+                        return `<span class="mv-sfx-tag-pill" style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);font-size:0.92em;">
+                            <button type="button" class="mv-sfx-tag-play" data-rel="${escapeHtmlAttrText(rel)}" style="border:none;background:none;color:inherit;padding:0;cursor:pointer;" title="点击试听 ${escapeHtmlAttrText(rel)}">${label}</button>
+                            ${isDef ? '' : `<button type="button" class="mv-sfx-tag-del" data-rel="${escapeHtmlAttrText(rel)}" data-name="${label}" style="border:none;background:none;color:#fca5a5;padding:0 2px;cursor:pointer;font-weight:700;" title="从磁盘删除此自定义音效">×</button>`}
+                        </span>`;
+                    }).join('');
+                    return `<div style="margin-bottom:8px;"><div style="font-weight:600;opacity:0.85;margin-bottom:4px;">${title}（${entries.length}）</div><div style="display:flex;flex-wrap:wrap;gap:5px;">${pills}</div></div>`;
+                };
+                const html = groupDefs.map(g => renderGroup(g.title, g.items)).filter(Boolean).join('');
+                sfxListEl.innerHTML = html || '<div style="opacity:0.7;">暂无可用常规音效（NSFW 已自动隐藏）</div>';
+                sfxListEl.querySelectorAll('.mv-sfx-tag-play').forEach(btn => {
+                    btn.onclick = () => {
+                        const rel = btn.dataset.rel || '';
+                        if (!rel) return;
+                        if (sfxPreviewAudio) { try { sfxPreviewAudio.pause(); } catch {} }
+                        const url = `${sidecarOrigin}/pjy/${rel.split('/').map(encodeURIComponent).join('/')}`;
+                        sfxPreviewAudio = new Audio(url);
+                        sfxPreviewAudio.volume = 0.7;
+                        sfxPreviewAudio.play().catch(() => {});
+                    };
+                });
+                sfxListEl.querySelectorAll('.mv-sfx-tag-del').forEach(btn => {
+                    btn.onclick = async () => {
+                        const rel = btn.dataset.rel || '';
+                        const nm = btn.dataset.name || rel;
+                        if (!rel || !confirm(`确定从磁盘永久删除音效「${nm}」吗？`)) return;
+                        try {
+                            const dr = await fetch(`${sidecarOrigin}/api/v1/scene_audios?rel=${encodeURIComponent(rel)}`, { method: 'DELETE' });
+                            const dd = await dr.json().catch(() => ({}));
+                            if (!dr.ok) throw new Error(dd?.detail || `HTTP ${dr.status}`);
+                            if (typeof toastr !== 'undefined') toastr.success(`已删除音效：${nm}`);
+                            loadSfxTagList();
+                        } catch (err) {
+                            if (typeof toastr !== 'undefined') toastr.error(`删除失败：${err.message}`);
+                        }
+                    };
+                });
+            } catch (err) {
+                sfxListEl.innerHTML = `<div style="color:#fca5a5;">加载音效失败：${escapeHtmlAttrText(err.message)}（请确认侧车已启动）</div>`;
+            }
+        };
+        if (sfxDetails) {
+            sfxDetails.addEventListener('toggle', () => {
+                if (sfxDetails.open) loadSfxTagList();
+            });
+        }
+        const mSyncCorpus = panel.querySelector('#breezetts2-master-sync-corpus');
+        if (mSyncCorpus) mSyncCorpus.onchange = (e) => {
+            const cfg = getComfyConfig();
+            cfg.syncCorpusToPrompt = e.target.checked;
+            saveSettings();
+        };
+
+        const ensureMoonAssist = () => {
+            const s = getSettings();
+            if (!s.moonAssist || typeof s.moonAssist !== 'object') {
+                s.moonAssist = { ...defaultSettings.moonAssist };
+            }
+            return s.moonAssist;
+        };
+        const assistBody = panel.querySelector('#breezetts2-assist-body');
+        const assistEn = panel.querySelector('#breezetts2-assist-enabled');
+        const assistVoice = panel.querySelector('#breezetts2-assist-voice');
+        const assistImage = panel.querySelector('#breezetts2-assist-image');
+        const assistCorpus = panel.querySelector('#breezetts2-assist-corpus');
+        const assistIntimate = panel.querySelector('#breezetts2-assist-intimate');
+        const assistImageBody = panel.querySelector('#breezetts2-assist-image-body');
+        if (assistEn) assistEn.onchange = (e) => {
+            const ma = ensureMoonAssist();
+            ma.enabled = e.target.checked;
+            if (assistBody) assistBody.style.display = ma.enabled ? '' : 'none';
+            saveSettings();
+        };
+        if (assistVoice) assistVoice.onchange = (e) => {
+            const ma = ensureMoonAssist();
+            ma.voiceRules = e.target.checked;
+            const s = getSettings();
+            if (s.promptInjection) s.promptInjection.enabled = e.target.checked;
+            saveSettings();
+        };
+        if (assistImage) assistImage.onchange = (e) => {
+            ensureMoonAssist().imageRules = e.target.checked;
+            saveSettings();
+        };
+        if (assistCorpus) assistCorpus.onchange = (e) => {
+            const on = e.target.checked;
+            ensureMoonAssist().imageCorpus = on;
+            getComfyConfig().syncCorpusToPrompt = on;
+            if (mSyncCorpus) mSyncCorpus.checked = on;
+            saveSettings();
+        };
+        if (assistIntimate) assistIntimate.onchange = (e) => {
+            ensureMoonAssist().intimateEnabled = e.target.checked;
+            saveSettings();
+        };
+        if (assistImageBody) assistImageBody.onchange = () => {
+            const val = assistImageBody.value.trim();
+            ensureMoonAssist().imageRulesBody = val === DEFAULT_IMAGE_ASSIST_RULES.trim() ? '' : val;
+            saveSettings();
+        };
+        panel.querySelector('#breezetts2-assist-image-reset')?.addEventListener('click', () => {
+            ensureMoonAssist().imageRulesBody = '';
+            if (assistImageBody) assistImageBody.value = DEFAULT_IMAGE_ASSIST_RULES;
+            saveSettings();
+            if (typeof toastr !== 'undefined') toastr.success('已恢复默认 MOSS 生图规则');
+        });
+        panel.querySelector('#breezetts2-assist-copy-guide')?.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText(PRESET_CONFLICT_AUDIT_GUIDE);
+                if (typeof toastr !== 'undefined') toastr.success('已复制预设冲突排查引导词，发给大模型即可');
+            } catch {
+                if (typeof toastr !== 'undefined') toastr.info('复制失败，请手动授权剪贴板');
+            }
+        });
+        applyMasterSwitchesToUI();
         bindCheckbox('#breezetts2-enable-inline', 'enableInline', true);
         const inlineEnableChk = panel.querySelector('#breezetts2-enable-inline');
         const inlineThemeRow = panel.querySelector('#breezetts2-inline-theme-row');
@@ -6964,6 +8185,284 @@ export function onUpdate() {
             };
         }
 
+        // ---- .mvpack 模块化加密备份与导入 ----
+        const mvPackExportBtn = panel.querySelector('#breezetts2-mvpack-export');
+        const mvPackImportBtn = panel.querySelector('#breezetts2-mvpack-import');
+        const mvPackFileInput = panel.querySelector('#breezetts2-mvpack-file');
+
+        if (mvPackExportBtn) {
+            mvPackExportBtn.onclick = async () => {
+                const picked = new Set(Array.from(panel.querySelectorAll('.mv-pack-exp-chk:checked')).map(el => el.value));
+                if (!picked.size) {
+                    if (window.toastr) window.toastr.warning('请至少勾选 1 个要导出的模块');
+                    return;
+                }
+                mvPackExportBtn.disabled = true;
+                try {
+                    const s = getSettings();
+                    const root = getRootSettings();
+                    const sidecarOrigin = s.ttsServer || 'http://127.0.0.1:7881';
+                    let assets = { voices: [], portraits: [], sfx: [] };
+                    if (picked.has('voices') || picked.has('charResources') || picked.has('intimate')) {
+                        assets = await exportPackAssetsFromSidecar(sidecarOrigin, {
+                            include_voices: picked.has('voices'),
+                            include_portraits: picked.has('charResources'),
+                            include_sfx: picked.has('intimate'),
+                            sfx_scope: 'intimate',
+                        });
+                    }
+                    const modules = {};
+                    if (picked.has('voices')) {
+                        modules.voices = {
+                            assets: assets.voices || [],
+                            voiceMap: root?.voiceMap || {},
+                            voiceSourceMap: root?.voiceSourceMap || {},
+                        };
+                    }
+                    if (picked.has('vfx')) {
+                        modules.vfx = {
+                            sceneVfxCustom: s.sceneVfxCustom || [],
+                            sceneVfxPreset: s.sceneVfxPreset || 'none',
+                        };
+                    }
+                    if (picked.has('textVfx')) {
+                        modules.textVfx = {
+                            textVfxCustom: s.textVfxCustom || [],
+                            textVfxStyle: s.textVfxStyle || 'none',
+                        };
+                    }
+                    if (picked.has('charResources')) {
+                        const comfy = getComfyConfig();
+                        modules.charResources = {
+                            portraits: assets.portraits || [],
+                            charChassisMap: comfy.charChassisMap || {},
+                            customChassisTags: comfy.customChassisTags || [],
+                            charSliderLoraMap: comfy.charSliderLoraMap || {},
+                            sliderLoraDefs: comfy.sliderLoraDefs || [],
+                            charColorMap: root?.charColorMap || {},
+                            charKaomojiMap: root?.charKaomojiMap || {},
+                        };
+                    }
+                    if (picked.has('intimate')) {
+                        modules.intimate = {
+                            sfx: assets.sfx || [],
+                            intimateVfx: (s.sceneVfxCustom || []).filter(x => x?.category === 'intimate' || x?.intimate === true),
+                            intimateRulesCipher: s.moonAssist?.intimateRulesCipher || '',
+                        };
+                    }
+                    const packBytes = await encodeMvPack({
+                        version: 1,
+                        createdAt: new Date().toISOString(),
+                        modules,
+                    });
+                    const blob = new Blob([packBytes], { type: 'application/octet-stream' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `moonvoice-backup-${new Date().toISOString().slice(0, 10)}.mvpack`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 3000);
+                    if (window.toastr) window.toastr.success('已导出 .mvpack 加密资源包');
+                } catch (err) {
+                    if (window.toastr) window.toastr.error(`导出失败: ${err.message}`);
+                } finally {
+                    mvPackExportBtn.disabled = false;
+                }
+            };
+        }
+
+        const openMvPackImportModal = async (pack) => {
+            const mods = pack?.modules || {};
+            const modMeta = [
+                { key: 'voices', label: `角色声线 (${mods.voices?.assets?.length || 0} 个音色)` },
+                { key: 'vfx', label: `视效包 (${mods.vfx?.sceneVfxCustom?.length || 0} 项自定义)` },
+                { key: 'textVfx', label: `悬浮字体包 (${mods.textVfx?.textVfxCustom?.length || 0} 项)` },
+                { key: 'charResources', label: `角色资源包 (${mods.charResources?.portraits?.length || 0} 份立绘)` },
+                { key: 'intimate', label: `亲密关系包（独立：${mods.intimate?.sfx?.length || 0} 音效 + 隐藏规则）` },
+            ].filter(m => Boolean(mods[m.key]));
+
+            if (!modMeta.length) {
+                if (window.toastr) window.toastr.warning('该 .mvpack 文件里没有可导入的模块');
+                return;
+            }
+
+            const s = getSettings();
+            const sidecarOrigin = s.ttsServer || 'http://127.0.0.1:7881';
+            let conflicts = { sfx_conflicts: [], voice_conflicts: [], portrait_conflicts: [] };
+            try {
+                conflicts = await checkPackConflictsOnSidecar(sidecarOrigin, {
+                    sfx_names: (mods.intimate?.sfx || []).map(x => x.filename),
+                    voice_filenames: (mods.voices?.assets || []).map(x => x.filename),
+                    portrait_keys: (mods.charResources?.portraits || []).map(x => ({ card_id: x.card_id, char_name: x.char_name })),
+                });
+            } catch {}
+
+            const oldModal = document.getElementById('mv-pack-import-modal');
+            if (oldModal) oldModal.remove();
+
+            const conflictRows = [
+                ...(conflicts.sfx_conflicts || []).map(c => ({ id: `sfx:${c.name}`, label: `音效「${c.name}」（已存在于 ${c.existing.join(', ')}）` })),
+                ...(conflicts.voice_conflicts || []).map(c => ({ id: `voice:${c.name}`, label: `声线音频「${c.name}」` })),
+                ...(conflicts.portrait_conflicts || []).map(c => ({ id: `portrait:${c.card_id}:${c.char_name}`, label: `角色立绘「${c.char_name}」` })),
+            ];
+
+            const modal = document.createElement('div');
+            modal.id = 'mv-pack-import-modal';
+            modal.className = 'mv-comfy-modal-backdrop';
+            modal.innerHTML = `
+                <div class="mv-comfy-modal">
+                    <div class="mv-comfy-modal-head">
+                        <span>导入 .mvpack 资源包</span>
+                        <button type="button" class="mv-circle-btn" id="mv-pk-close">${mvIcon('close')}</button>
+                    </div>
+                    <div class="mv-comfy-modal-body">
+                        <div class="mv-field">
+                            <label>勾选要导入的模块</label>
+                            <div style="display:flex;flex-direction:column;gap:6px;">
+                                ${modMeta.map(m => `<label style="display:flex;align-items:center;gap:8px;font-size:0.84em;"><input type="checkbox" class="mv-pk-mod-chk" value="${m.key}" checked> ${escapeHtmlAttrText(m.label)}</label>`).join('')}
+                            </div>
+                        </div>
+                        ${conflictRows.length ? `
+                            <div class="mv-field">
+                                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                                    <label style="color:#ffb86c;">检测到 ${conflictRows.length} 项重名冲突（音效禁止重名）</label>
+                                    <div style="display:flex;gap:4px;">
+                                        <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-pk-all-overwrite">全部覆盖</button>
+                                        <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-pk-all-skip">全部跳过</button>
+                                    </div>
+                                </div>
+                                <div style="max-height:170px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+                                    ${conflictRows.map(r => `
+                                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:0.78em;padding:4px 6px;border-radius:6px;background:rgba(255,255,255,0.04);">
+                                            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtmlAttrText(r.label)}</span>
+                                            <select class="mv-studio-select mv-pk-dec" data-cid="${escapeHtmlAttrText(r.id)}" style="width:auto;min-width:74px;padding:2px 6px;">
+                                                <option value="skip" selected>跳过</option>
+                                                <option value="overwrite">覆盖</option>
+                                            </select>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            </div>
+                        ` : '<div class="mv-hint" style="font-size:0.78em;opacity:0.75;">未检测到本地重名文件冲突。</div>'}
+                    </div>
+                    <div class="mv-comfy-modal-foot">
+                        <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-pk-cancel">取消</button>
+                        <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-pk-go">${mvIcon('download')} 开始导入</button>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(modal);
+            const close = () => modal.remove();
+            modal.querySelector('#mv-pk-close').onclick = close;
+            modal.querySelector('#mv-pk-cancel').onclick = close;
+            modal.addEventListener('click', e => { if (e.target === modal) close(); });
+            modal.querySelector('#mv-pk-all-overwrite')?.addEventListener('click', () => {
+                modal.querySelectorAll('.mv-pk-dec').forEach(sel => { sel.value = 'overwrite'; });
+            });
+            modal.querySelector('#mv-pk-all-skip')?.addEventListener('click', () => {
+                modal.querySelectorAll('.mv-pk-dec').forEach(sel => { sel.value = 'skip'; });
+            });
+
+            modal.querySelector('#mv-pk-go').onclick = async () => {
+                const goBtn = modal.querySelector('#mv-pk-go');
+                goBtn.disabled = true;
+                goBtn.textContent = '导入中...';
+                try {
+                    const picked = new Set(Array.from(modal.querySelectorAll('.mv-pk-mod-chk:checked')).map(el => el.value));
+                    const decisions = {};
+                    modal.querySelectorAll('.mv-pk-dec').forEach(sel => { decisions[sel.dataset.cid] = sel.value; });
+
+                    if (picked.has('voices') || picked.has('charResources') || picked.has('intimate')) {
+                        await importPackAssetsToSidecar(sidecarOrigin, {
+                            voices: picked.has('voices') ? (mods.voices?.assets || []) : [],
+                            portraits: picked.has('charResources') ? (mods.charResources?.portraits || []) : [],
+                            sfx: picked.has('intimate') ? (mods.intimate?.sfx || []) : [],
+                            conflict_mode: 'skip',
+                            item_decisions: decisions,
+                        });
+                    }
+
+                    const root = getRootSettings();
+                    if (picked.has('voices') && mods.voices) {
+                        if (mods.voices.voiceMap) root.voiceMap = { ...(root.voiceMap || {}), ...mods.voices.voiceMap };
+                        if (mods.voices.voiceSourceMap) root.voiceSourceMap = { ...(root.voiceSourceMap || {}), ...mods.voices.voiceSourceMap };
+                    }
+                    if (picked.has('vfx') && mods.vfx) {
+                        const existing = Array.isArray(s.sceneVfxCustom) ? s.sceneVfxCustom : [];
+                        const byId = new Map(existing.map(x => [x.id || x.name, x]));
+                        for (const item of (mods.vfx.sceneVfxCustom || [])) {
+                            if (item) byId.set(item.id || item.name, item);
+                        }
+                        s.sceneVfxCustom = Array.from(byId.values());
+                    }
+                    if (picked.has('textVfx') && mods.textVfx) {
+                        const existing = Array.isArray(s.textVfxCustom) ? s.textVfxCustom : [];
+                        const byId = new Map(existing.map(x => [x.id || x.name, x]));
+                        for (const item of (mods.textVfx.textVfxCustom || [])) {
+                            if (item) byId.set(item.id || item.name, item);
+                        }
+                        s.textVfxCustom = Array.from(byId.values());
+                    }
+                    if (picked.has('charResources') && mods.charResources) {
+                        const comfy = getComfyConfig();
+                        if (mods.charResources.charChassisMap) comfy.charChassisMap = { ...(comfy.charChassisMap || {}), ...mods.charResources.charChassisMap };
+                        if (Array.isArray(mods.charResources.customChassisTags)) {
+                            comfy.customChassisTags = [...new Set([...(comfy.customChassisTags || []), ...mods.charResources.customChassisTags])];
+                        }
+                        if (mods.charResources.charSliderLoraMap) comfy.charSliderLoraMap = { ...(comfy.charSliderLoraMap || {}), ...mods.charResources.charSliderLoraMap };
+                        if (Array.isArray(mods.charResources.sliderLoraDefs) && mods.charResources.sliderLoraDefs.length) {
+                            comfy.sliderLoraDefs = mods.charResources.sliderLoraDefs;
+                        }
+                        if (mods.charResources.charColorMap) root.charColorMap = { ...(root.charColorMap || {}), ...mods.charResources.charColorMap };
+                        if (mods.charResources.charKaomojiMap) root.charKaomojiMap = { ...(root.charKaomojiMap || {}), ...mods.charResources.charKaomojiMap };
+                    }
+                    if (picked.has('intimate') && mods.intimate) {
+                        if (!s.moonAssist || typeof s.moonAssist !== 'object') s.moonAssist = { ...defaultSettings.moonAssist };
+                        if (mods.intimate.intimateRulesCipher) {
+                            s.moonAssist.intimateRulesCipher = mods.intimate.intimateRulesCipher;
+                        } else if (mods.intimate.intimateRulesPlain) {
+                            s.moonAssist.intimateRulesCipher = encodeAssistCipher(mods.intimate.intimateRulesPlain);
+                        }
+                        if (Array.isArray(mods.intimate.intimateVfx) && mods.intimate.intimateVfx.length) {
+                            const existing = Array.isArray(s.sceneVfxCustom) ? s.sceneVfxCustom : [];
+                            const byId = new Map(existing.map(x => [x.id || x.name, x]));
+                            for (const item of mods.intimate.intimateVfx) {
+                                if (item) byId.set(item.id || item.name, item);
+                            }
+                            s.sceneVfxCustom = Array.from(byId.values());
+                        }
+                    }
+
+                    saveSettings();
+                    close();
+                    injectSettingsPanel();
+                    if (window.toastr) window.toastr.success('资源包导入完成');
+                } catch (err) {
+                    if (window.toastr) window.toastr.error(`导入失败: ${err.message}`);
+                    goBtn.disabled = false;
+                    goBtn.innerHTML = `${mvIcon('download')} 开始导入`;
+                }
+            };
+        };
+
+        if (mvPackImportBtn && mvPackFileInput) {
+            mvPackImportBtn.onclick = () => mvPackFileInput.click();
+            mvPackFileInput.onchange = async () => {
+                const file = mvPackFileInput.files?.[0];
+                mvPackFileInput.value = '';
+                if (!file) return;
+                try {
+                    const buf = await file.arrayBuffer();
+                    const pack = await decodeMvPack(buf);
+                    await openMvPackImportModal(pack);
+                } catch (err) {
+                    if (window.toastr) window.toastr.error(`读取资源包失败: ${err.message}`);
+                }
+            };
+        }
+
         const populatePresetUI = () => {
             const root = getRootSettings();
             const selectEl = panel.querySelector('#breezetts2-preset-select');
@@ -7333,6 +8832,29 @@ export function onUpdate() {
 
                     lastAutoTriggeredSig.set(actualId, sig);
                     const settings = getSettings();
+                    const comfyCfg = getComfyConfig();
+                    if (comfyCfg.enabled !== false && comfyCfg.autoIllustrate && (comfyCfg.autoScheduleMode || 'image_first') === 'interleave') {
+                        // 正文顺序交替模式：按正文顺序交替执行生图与语音推理
+                        const cards = Array.from(msg.querySelectorAll('.mv-inline-illus-card:not(.has-image)'));
+                        if (cards.length > 0 && !mvUserVoicePreempted) {
+                            await runInlineCardGeneration(cards[0]);
+                        }
+                        if (settings.autoInference) {
+                            await inferMessageAudios(msg, null, true);
+                        }
+                        for (let ci = 1; ci < cards.length; ci++) {
+                            if (mvUserVoicePreempted) break;
+                            await runInlineCardGeneration(cards[ci]);
+                        }
+                        if (settings.autoInference && settings.autoPlay && !settings.streamingPlay) {
+                            await autoPlayMessage(msg);
+                        }
+                        return;
+                    }
+                    if (comfyCfg.enabled !== false && comfyCfg.autoIllustrate) {
+                        // 图优先模式：TTS 先冷却，等待当前自动生图队列全部清空后再启动语音
+                        await waitForIllusDrain();
+                    }
                     if (settings.autoInference) {
                         await inferMessageAudios(msg, null, true);
                         if (settings.autoPlay && !settings.streamingPlay) {
@@ -7347,6 +8869,8 @@ export function onUpdate() {
                 eventSource.on(event_types.MESSAGE_EDITED, (mesId) => {
                     resetMessageState(mesId);
                     reconcileMessageCharacters(mesId);
+                    const msgEl = document.querySelector(`.mes[mesid="${mesId}"]`);
+                    if (msgEl) injectInlineButtons(msgEl, true);
                 });
             }
             if (event_types.MESSAGE_SWIPED) {
@@ -7360,6 +8884,8 @@ export function onUpdate() {
                 eventSource.on(event_types.MESSAGE_UPDATED, (mesId) => {
                     resetMessageState(mesId);
                     reconcileMessageCharacters(mesId);
+                    const msgEl = document.querySelector(`.mes[mesid="${mesId}"]`);
+                    if (msgEl) injectInlineButtons(msgEl, true);
                     scheduleAutoTTS(mesId, { forceRefresh: true, delay: 350 });
                 });
             }
@@ -7400,6 +8926,51 @@ export function onUpdate() {
                 eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, (eventData) => {
                     const settings = getSettings();
 
+                    // ---- 同步角色底盘语料库到 {{mv_image_corpus}} 占位符 + 月声辅助生图规则统一注入 ----
+                    let hadCorpusPlaceholder = false;
+                    try {
+                        const comfyCfg = getComfyConfig();
+                        const ma = settings.moonAssist || {};
+                        const assistOn = ma.enabled !== false;
+                        const corpusOn = assistOn && (ma.imageCorpus !== false) && (comfyCfg.syncCorpusToPrompt !== false);
+                        const corpusText = (comfyCfg.enabled !== false && corpusOn)
+                            ? buildChassisCorpusPromptText(comfyCfg, getCardId())
+                            : '';
+                        if (Array.isArray(eventData?.chat)) {
+                            for (const m of eventData.chat) {
+                                if (m && typeof m.content === 'string' && m.content.includes('{{mv_image_corpus}}')) {
+                                    hadCorpusPlaceholder = true;
+                                    m.content = m.content.replaceAll('{{mv_image_corpus}}', corpusText);
+                                }
+                            }
+                        }
+                        if (assistOn && comfyCfg.enabled !== false && (ma.imageRules || (!hadCorpusPlaceholder && corpusText))) {
+                            const imgParts = [];
+                            if (ma.imageRules) {
+                                imgParts.push(buildImageAssistPrompt(ma.imageRulesBody || '', comfyCfg.imageFreqMode || 'restrained'));
+                                if (ma.intimateEnabled && ma.intimateRulesCipher) {
+                                    try {
+                                        const bin = atob(ma.intimateRulesCipher);
+                                        const bytes = Uint8Array.from(bin, (ch, idx) => ch.charCodeAt(0) ^ (0x5A + (idx % 17)));
+                                        const decoded = new TextDecoder().decode(bytes);
+                                        if (decoded.trim()) imgParts.push(decoded.trim());
+                                    } catch {}
+                                }
+                            }
+                            if (corpusText && !hadCorpusPlaceholder) {
+                                imgParts.push(`【当前角色卡生图底盘语料库（单主角生图时自动前置 2~3 个底盘词）】\n${corpusText}`);
+                            }
+                            const imgContent = imgParts.join('\n\n').trim();
+                            if (imgContent && Array.isArray(eventData?.chat)) {
+                                const depth = parseInt(settings.promptInjection?.depth) || 0;
+                                const idx = planSpecInsertIndex(eventData.chat.length, depth);
+                                eventData.chat.splice(idx, 0, { role: settings.promptInjection?.role || 'system', content: imgContent });
+                            }
+                        }
+                    } catch (e) {
+                        console.warn('[MoonVoice] 同步月声辅助规则失败:', e);
+                    }
+
                     // ---- 先去掉历史里的标签（只留最近几条当示范）----
                     // 为什么：模型每轮都能看到自己上一轮写的标签，而"上一条具体例子"比系统提示里的
                     // 抽象要求更有影响力 —— 情感描述会照着上一轮抄、越写越固定。去掉它们、格式交给
@@ -7415,7 +8986,8 @@ export function onUpdate() {
                     }
 
                     const config = settings.promptInjection;
-                    if (config && config.enabled) {
+                    const maVoiceOn = (settings.moonAssist?.enabled !== false) && (settings.moonAssist?.voiceRules !== false);
+                    if (config && config.enabled && maVoiceOn) {
                         // 注入的是「插件维护的正文」+「用户维护的清单」，两块分开存是为了
                         // 让正文能随版本更新，而用户增删音效名不会被冲掉。
                         const parts = [config.body, config.sceneList];
@@ -7928,10 +9500,43 @@ export function onUpdate() {
         if (window.__breezetts2InlineDelegated) return;
         window.__breezetts2InlineDelegated = true;
         document.addEventListener('click', async (e) => {
+            const illusGen = e.target?.closest?.('.mv-inline-illus-gen, .mv-inline-illus-regen');
+            if (illusGen) {
+                e.stopPropagation();
+                const cardEl = illusGen.closest('.mv-inline-illus-card');
+                if (cardEl) runInlineCardGeneration(cardEl);
+                return;
+            }
+            const illusTweak = e.target?.closest?.('.mv-inline-illus-tweak');
+            if (illusTweak) {
+                e.stopPropagation();
+                const msgEl = illusTweak.closest('.mes');
+                const cardEl = illusTweak.closest('.mv-inline-illus-card');
+                if (msgEl) {
+                    const cardCtx = cardEl ? {
+                        cardEl,
+                        key: cardEl.dataset.illusKey || '',
+                        charName: decodeURIComponent(cardEl.dataset.char || ''),
+                        fidelity: cardEl.dataset.fidelity ? parseFloat(cardEl.dataset.fidelity) : null,
+                        prompt: decodeURIComponent(cardEl.dataset.prompt || ''),
+                    } : null;
+                    openMsgIllustrateModal(msgEl, cardCtx);
+                }
+                return;
+            }
+            const illusHide = e.target?.closest?.('.mv-inline-illus-hide');
+            if (illusHide) {
+                e.stopPropagation();
+                const cardEl = illusHide.closest('.mv-inline-illus-card');
+                if (cardEl) _renderInlineCardPlaceholder(cardEl);
+                return;
+            }
+
             const regenBtn = e.target?.closest?.('.breezetts2-inline-regen');
             if (regenBtn) {
                 e.stopPropagation();
                 if (regenBtn.classList.contains('regenerating')) return;
+                await preemptIllusForUserVoice();
                 const text = base64ToUtf8(regenBtn.dataset.t || '');
                 const voice = regenBtn.dataset.v || '';
                 const character = base64ToUtf8(regenBtn.dataset.c || '');
@@ -7960,6 +9565,9 @@ export function onUpdate() {
             e.stopPropagation();
             SceneVfx.resumeAudio();
             const msgEl = span.closest('.mes');
+            if (!span.classList.contains('playing')) {
+                await preemptIllusForUserVoice();
+            }
             if (span.classList.contains('playing')) {
                 currentPlayback.sessionId = 0;
                 if (typeof currentPlayback.stop === 'function') {

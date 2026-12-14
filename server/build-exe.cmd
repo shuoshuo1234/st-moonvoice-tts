@@ -41,6 +41,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
+if not exist "sidecar_boot.py" ( echo [ERROR] sidecar_boot.py not found & pause & exit /b 1 )
 if not exist "breeze_api.py"   ( echo [ERROR] breeze_api.py not found & pause & exit /b 1 )
 if not exist "webui.html"      ( echo [ERROR] webui.html not found & pause & exit /b 1 )
 if not exist "manage.html"     ( echo [ERROR] manage.html not found & pause & exit /b 1 )

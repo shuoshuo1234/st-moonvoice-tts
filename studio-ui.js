@@ -20,6 +20,44 @@ import {
     deleteVoiceAvatar,
     deleteVoiceItem,
 } from './voice-studio.js';
+import {
+    COMFY_SIZE_PRESETS,
+    CHASSIS_CORPUS_GROUPS,
+    getCharChassisTags,
+    setCharChassisTags,
+    getSliderLoraDefs,
+    getCharSliderLoraValues,
+    setCharSliderLoraValues,
+    alignDim16,
+    buildComfyWorkflow,
+    fetchComfyStatus,
+    fetchComfyLoras,
+    generateComfyImage,
+    resumeTtsBackend,
+    fetchCardPortraits,
+    saveCardPortrait,
+    matteCardPortrait,
+    deleteCardPortrait,
+    fetchPortraitHistory,
+    activatePortraitHistory,
+    deletePortraitHistory,
+    fetchStyleCatalog,
+    addCustomStyleItem,
+    bgmInspect,
+    bgmImport,
+    bgmImportStart,
+    bgmImportStatus,
+    bgmImportCancel,
+    fetchLibraryFolders,
+    createLibraryFolder,
+    deleteLibraryFolder,
+    fetchLibraryItems,
+    saveLibraryItem,
+    activateLibraryStand,
+    setLibraryItemFromAlbum,
+    deleteLibraryItem,
+    bindLibraryItemToCard,
+} from './comfyui-studio.js';
 
 const MENU_ITEM_ID = 'mv-magic-menu-item';
 const OVERLAY_ID = 'mv-studio-overlay';
@@ -70,6 +108,123 @@ let _wizardBindChar = '';
 let _wizardName = '';
 let _wizardTag = '';
 let _wizardRefText = '';
+
+// ComfyUI 角色立绘 & 透明抠图缓存（第二/三类图，按角色卡独立）
+let _portraitsCardId = '';
+let _portraitsByChar = new Map();
+let _portraitViewChar = '';
+let _aiPortraitPrompt = '';
+let _aiPortraitBusy = false;
+let _aiAvatarPrompt = '';
+let _aiAvatarBusy = false;
+
+// 图坊工作区状态
+let _lorasCache = [];
+let _lorasLoaded = false;
+let _imgLabPrompt = '';
+let _imgLabResultUrl = '';
+let _imgLabResultSeed = 0;
+let _imgLabBusy = false;
+let _imgLabRefDataUrl = '';
+let _imgLabBindChar = '';
+
+const _fallbackComfyCfg = {
+    enabled: true,
+    origin: 'http://127.0.0.1:8188',
+    workflowMode: 'moss2step',
+    customWorkflowJson: '',
+    sizePreset: '768x1024',
+    width: 768,
+    height: 1024,
+    seedMode: 'random',
+    fixedSeed: 4242,
+    lastSeed: 4242,
+    strength: 1.0,
+    fidelity: 1.0,
+    loraEnabled: false,
+    extraLora: '',
+    loraStrength: 0.85,
+    extraLora2: '',
+    loraStrength2: 0.85,
+    styleId: 'c3bead11ff0f5a71aff50391744dc0d4',
+    styleName: 'Anime Style（日系二次元）',
+    styleTag: 'Anime Style',
+    styleCleared: false,
+    portraitTemplate: '全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头',
+};
+
+const IMGLAB_MEM_KEY = 'mv_imglab_mem_v1';
+const IMGLAB_MEM_KEYS = [
+    'sizePreset', 'width', 'height', 'seedMode', 'fixedSeed', 'lastSeed',
+    'strength', 'fidelity', 'loraEnabled', 'extraLora', 'loraStrength', 'extraLora2', 'loraStrength2',
+    'styleId', 'styleName', 'styleTag', 'styleCleared',
+];
+
+let _stylesCatalogCache = [];
+let _stylesCategoriesCache = [];
+let _stylesCatalogLoaded = false;
+let _imgLabMemLoaded = false;
+
+function _getComfyCfg() {
+    if (!_imgLabMemLoaded) {
+        _imgLabMemLoaded = true;
+        if (_ctx && typeof _ctx.getComfyConfig === 'function') {
+            const c = _ctx.getComfyConfig();
+            if (c && typeof c === 'object') {
+                IMGLAB_MEM_KEYS.forEach(k => {
+                    if (c[k] !== undefined) _fallbackComfyCfg[k] = c[k];
+                });
+                if (c.origin) _fallbackComfyCfg.origin = c.origin;
+                if (c.workflowMode) _fallbackComfyCfg.workflowMode = c.workflowMode;
+                if (c.customWorkflowJson) _fallbackComfyCfg.customWorkflowJson = c.customWorkflowJson;
+                if (c.portraitTemplate) _fallbackComfyCfg.portraitTemplate = c.portraitTemplate;
+            }
+        }
+        try {
+            const raw = localStorage.getItem(IMGLAB_MEM_KEY);
+            if (raw) {
+                const saved = JSON.parse(raw);
+                if (saved && typeof saved === 'object') {
+                    IMGLAB_MEM_KEYS.forEach(k => {
+                        if (saved[k] !== undefined) _fallbackComfyCfg[k] = saved[k];
+                    });
+                    if (!saved.styleCleared && !saved.styleTag) {
+                        _fallbackComfyCfg.styleId = 'c3bead11ff0f5a71aff50391744dc0d4';
+                        _fallbackComfyCfg.styleName = 'Anime Style（日系二次元）';
+                        _fallbackComfyCfg.styleTag = 'Anime Style';
+                    }
+                }
+                if (typeof saved?.prompt === 'string' && !_imgLabPrompt) _imgLabPrompt = saved.prompt;
+                if (typeof saved?.bindChar === 'string' && !_imgLabBindChar) _imgLabBindChar = saved.bindChar;
+            }
+        } catch {}
+    } else if (_ctx && typeof _ctx.getComfyConfig === 'function') {
+        const c = _ctx.getComfyConfig();
+        if (c && typeof c === 'object') {
+            _fallbackComfyCfg.origin = c.origin || _fallbackComfyCfg.origin;
+            _fallbackComfyCfg.workflowMode = c.workflowMode || _fallbackComfyCfg.workflowMode;
+            _fallbackComfyCfg.customWorkflowJson = c.customWorkflowJson || _fallbackComfyCfg.customWorkflowJson;
+            _fallbackComfyCfg.portraitTemplate = c.portraitTemplate || _fallbackComfyCfg.portraitTemplate;
+        }
+    }
+    return _fallbackComfyCfg;
+}
+
+function _saveComfySettings() {
+    const cfg = _getComfyCfg();
+    try {
+        const snap = { prompt: _imgLabPrompt, bindChar: _imgLabBindChar };
+        IMGLAB_MEM_KEYS.forEach(k => { snap[k] = cfg[k]; });
+        localStorage.setItem(IMGLAB_MEM_KEY, JSON.stringify(snap));
+    } catch {}
+    if (_ctx && typeof _ctx.getComfyConfig === 'function') {
+        const target = _ctx.getComfyConfig();
+        if (target && typeof target === 'object') {
+            IMGLAB_MEM_KEYS.forEach(k => { target[k] = cfg[k]; });
+        }
+    }
+    if (_ctx && typeof _ctx.saveSettings === 'function') _ctx.saveSettings();
+}
 
 function _esc(v) {
     return _ctx?.escapeHtmlAttrText
@@ -350,10 +505,291 @@ function _renderThumbHtml(voice) {
     return `<span class="mv-thumb-sq"><span class="mv-thumb-sq-empty">${mvIcon('mic')}</span></span>`;
 }
 
+let _portraitsVersion = Date.now();
+
+async function _refreshPortraitsCache(force = false) {
+    if (!_ctx || typeof _ctx.getCardId !== 'function') return;
+    const cardId = _ctx.getCardId() || 'default';
+    if (!force && _portraitsCardId === cardId && _portraitsByChar.size > 0) return;
+    _portraitsCardId = cardId;
+    if (force) _portraitsVersion = Date.now();
+    try {
+        const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
+        const res = await fetchCardPortraits(sidecarOrigin, cardId);
+        const next = new Map();
+        (res?.items || []).forEach(it => {
+            if (it?.char_name) next.set(it.char_name, it);
+        });
+        _portraitsByChar = next;
+    } catch {
+        // 侧车未升级立绘接口时保持静默
+    }
+}
+
+function _renderPortraitEditorView(root, charName) {
+    const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
+    const cardId = typeof _ctx.getCardId === 'function' ? _ctx.getCardId() : 'default';
+    const cfg = typeof _ctx.getComfyConfig === 'function' ? _ctx.getComfyConfig() : {};
+    const pInfo = _portraitsByChar.get(charName);
+    const ts = Date.now();
+    const origSrc = pInfo?.original_url ? `${sidecarOrigin}${pInfo.original_url}&t=${ts}` : '';
+    const cutSrc = pInfo?.cutout_url ? `${sidecarOrigin}${pInfo.cutout_url}&t=${ts}` : '';
+    const defaultPrompt = _aiPortraitPrompt || (cfg.portraitTemplate || '全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头');
+
+    root.innerHTML = `
+        <div class="mv-wiz-card">
+            <div class="mv-wiz-header">
+                <button type="button" class="mv-pill-btn mv-pill-ghost mv-wiz-back-btn" id="mv-pt-back">${mvIcon('back')}<span>返回声线</span></button>
+                <div class="mv-wiz-title">角色立绘（参考母图）· ${_esc(charName)}</div>
+                <span style="width:34px;"></span>
+            </div>
+            <p class="mv-pt-hint">此立绘专用于当前角色卡内该角色的 <b>SnapRef 一致性生图参考</b>，不会覆盖工坊通用音色头像；抠图副本仅用于声线卡无边框展示。</p>
+            <div class="mv-pt-grid">
+                <div class="mv-pt-preview-col">
+                    <div class="mv-pt-preview-box">
+                        ${origSrc
+                            ? `<img src="${_esc(origSrc)}" alt="角色立绘母图">`
+                            : `<div class="mv-wiz-avatar-empty">${mvIcon('camera')}<span>暂未设置角色立绘</span></div>`}
+                    </div>
+                    ${cutSrc ? `
+                        <div class="mv-pt-cutout-mini">
+                            <span>声线卡透明抠图预览：</span>
+                            <img src="${_esc(cutSrc)}" alt="透明抠图">
+                        </div>
+                    ` : ''}
+                    <div class="mv-pt-btn-row">
+                        <input type="file" id="mv-pt-file" accept="image/*" style="display:none;">
+                        <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-pt-upload">${mvIcon('upload')} 上传立绘</button>
+                        ${origSrc ? `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-pt-matte">${mvIcon('sparkle')} 重新抠图</button>` : ''}
+                        ${origSrc ? `<button type="button" class="mv-pill-btn mv-pill-ghost mv-btn-danger" id="mv-pt-delete">${mvIcon('trash')} 清除</button>` : ''}
+                    </div>
+                </div>
+                <div class="mv-pt-gen-col">
+                    <div class="mv-field">
+                        <label>立绘生成提示词（手动触发，默认 768×1024 竖版全身站姿）</label>
+                        <textarea id="mv-pt-prompt" class="mv-studio-textarea" rows="4" placeholder="描述角色外貌、发型、招牌服装、站姿...">${_esc(defaultPrompt)}</textarea>
+                    </div>
+                    <div class="mv-wiz-footer">
+                        <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-pt-gen"${_aiPortraitBusy ? ' disabled' : ''}>
+                            ${mvIcon('sparkle')} ${_aiPortraitBusy ? '显存切换并生成中...' : 'ComfyUI 生成立绘'}
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `;
+
+    root.querySelector('#mv-pt-back')?.addEventListener('click', () => {
+        _portraitViewChar = '';
+        _aiPortraitPrompt = '';
+        renderCastTab();
+    });
+
+    const pFile = root.querySelector('#mv-pt-file');
+    root.querySelector('#mv-pt-upload')?.addEventListener('click', () => pFile?.click());
+    pFile?.addEventListener('change', async () => {
+        const file = pFile.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+            try {
+                const res = await saveCardPortrait(sidecarOrigin, {
+                    cardId,
+                    charName,
+                    imageB64: String(reader.result || ''),
+                    autoMatting: true,
+                });
+                if (res?.matting_note) _toast('warning', `立绘已保存，自动抠图提示: ${res.matting_note}`);
+                else _toast('success', '立绘已保存并完成无边框抠图');
+                await _refreshPortraitsCache(true);
+                renderCastTab();
+            } catch (err) {
+                _toast('error', `上传立绘失败: ${err.message}`);
+            }
+        };
+        reader.readAsDataURL(file);
+    });
+
+    root.querySelector('#mv-pt-matte')?.addEventListener('click', async () => {
+        try {
+            await matteCardPortrait(sidecarOrigin, { cardId, charName });
+            _toast('success', '透明抠图已更新');
+            await _refreshPortraitsCache(true);
+            renderCastTab();
+        } catch (err) {
+            _toast('error', `抠图失败: ${err.message}`);
+        }
+    });
+
+    root.querySelector('#mv-pt-delete')?.addEventListener('click', async () => {
+        if (!confirm(`确定清除「${charName}」的角色立绘与展示抠图吗？`)) return;
+        try {
+            await deleteCardPortrait(sidecarOrigin, cardId, charName);
+            _toast('success', '已清除角色立绘');
+            await _refreshPortraitsCache(true);
+            renderCastTab();
+        } catch (err) {
+            _toast('error', `清除失败: ${err.message}`);
+        }
+    });
+
+    const pTa = root.querySelector('#mv-pt-prompt');
+    pTa?.addEventListener('input', () => { _aiPortraitPrompt = pTa.value; });
+
+    root.querySelector('#mv-pt-gen')?.addEventListener('click', async () => {
+        const promptVal = (pTa?.value || '').trim();
+        if (!promptVal) {
+            _toast('warning', '请先填写立绘提示词');
+            return;
+        }
+        _aiPortraitPrompt = promptVal;
+        _aiPortraitBusy = true;
+        renderCastTab();
+        try {
+            const built = buildComfyWorkflow(cfg, {
+                prompt: promptVal,
+                width: 768,
+                height: 1024,
+                disableReference: true,
+            });
+            cfg.lastSeed = built.seed;
+            _ctx.saveSettings();
+            const genRes = await generateComfyImage(sidecarOrigin, {
+                comfyui_origin: cfg.origin || 'http://127.0.0.1:8188',
+                workflow: built.workflow,
+                free_after: true,
+            });
+            const saveRes = await saveCardPortrait(sidecarOrigin, {
+                cardId,
+                charName,
+                imageB64: genRes.image_b64,
+                autoMatting: true,
+            });
+            if (saveRes?.matting_note) _toast('warning', `立绘已生成，抠图提示: ${saveRes.matting_note}`);
+            else _toast('success', '立绘生成并抠图完成');
+            await _refreshPortraitsCache(true);
+        } catch (err) {
+            _toast('error', `生成立绘失败: ${err.message}`);
+        } finally {
+            _aiPortraitBusy = false;
+            renderCastTab();
+        }
+    });
+}
+
 // ==================== 首页：单列半透明融合角色卡 ====================
+function _rgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let h = 0, s = 0;
+    const l = (max + min) / 2;
+    if (max !== min) {
+        const d = max - min;
+        s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+        else if (max === g) h = ((b - r) / d + 2) / 6;
+        else h = ((r - g) / d + 4) / 6;
+    }
+    return [h * 360, s, l];
+}
+
+function _hslToHex(h, s, l) {
+    h = ((h % 360) + 360) % 360 / 360;
+    const hue2rgb = (p, q, t) => {
+        if (t < 0) t += 1;
+        if (t > 1) t -= 1;
+        if (t < 1 / 6) return p + (q - p) * 6 * t;
+        if (t < 1 / 2) return q;
+        if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+        return p;
+    };
+    let r, g, b;
+    if (s === 0) { r = g = b = l; }
+    else {
+        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+        const p = 2 * l - q;
+        r = hue2rgb(p, q, h + 1 / 3);
+        g = hue2rgb(p, q, h);
+        b = hue2rgb(p, q, h - 1 / 3);
+    }
+    const toHex = x => Math.round(Math.max(0, Math.min(255, x * 255))).toString(16).padStart(2, '0');
+    return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+async function _extractDominantPortraitColor(imgUrl, isCutout = false) {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error('图片加载失败'));
+        img.src = imgUrl;
+    });
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, size, size);
+    const data = ctx.getImageData(0, 0, size, size).data;
+
+    const buckets = Array.from({ length: 24 }, () => ({ count: 0, hSum: 0, sSum: 0, lSum: 0 }));
+    const fallback = { count: 0, hSum: 0, sSum: 0, lSum: 0 };
+    const xMin = isCutout ? 0 : Math.floor(size * 0.2);
+    const xMax = isCutout ? size : Math.ceil(size * 0.8);
+    const yMin = isCutout ? 0 : Math.floor(size * 0.15);
+    const yMax = isCutout ? size : Math.ceil(size * 0.85);
+
+    for (let y = yMin; y < yMax; y++) {
+        for (let x = xMin; x < xMax; x++) {
+            const idx = (y * size + x) * 4;
+            const a = data[idx + 3];
+            if (isCutout && a < 128) continue;
+            const [h, s, l] = _rgbToHsl(data[idx], data[idx + 1], data[idx + 2]);
+            if (l > 0.90 || l < 0.14) continue;
+            if (s < 0.18) {
+                fallback.count++;
+                fallback.hSum += h;
+                fallback.sSum += s;
+                fallback.lSum += l;
+                continue;
+            }
+            const bIdx = Math.min(23, Math.floor(h / 15));
+            const b = buckets[bIdx];
+            b.count++;
+            b.hSum += h;
+            b.sSum += s;
+            b.lSum += l;
+        }
+    }
+
+    let best = null;
+    let bestScore = -1;
+    for (const b of buckets) {
+        if (b.count < 6) continue;
+        const avgS = b.sSum / b.count;
+        const avgL = b.lSum / b.count;
+        const lBonus = Math.max(0.25, 1 - Math.abs(avgL - 0.54) * 1.4);
+        const score = b.count * (0.35 + 0.65 * avgS) * lBonus;
+        if (score > bestScore) {
+            bestScore = score;
+            best = { h: b.hSum / b.count, s: Math.max(0.45, Math.min(0.82, avgS)), l: Math.max(0.48, Math.min(0.70, avgL)) };
+        }
+    }
+    if (!best && fallback.count > 0) {
+        best = { h: fallback.hSum / fallback.count, s: Math.min(0.28, fallback.sSum / fallback.count), l: 0.58 };
+    }
+    return best ? _hslToHex(best.h, best.s, best.l) : null;
+}
+
 export function renderCastTab() {
     const root = document.getElementById('mv-studio-tab-cast');
     if (!root || !_ctx) return;
+
+    if (_portraitViewChar) {
+        _renderPortraitEditorView(root, _portraitViewChar);
+        return;
+    }
+
     const voiceMap = _ctx.getVoiceMap();
     const characters = _ctx.getMergedCharacterList() || [];
 
@@ -364,7 +800,7 @@ export function renderCastTab() {
                 <h3 class="mv-empty-title">开始对话后，才会选择配音</h3>
                 <p class="mv-empty-desc">当前对话尚未检测到出场角色。发送或生成一条带台词的消息后，这里会自动展示角色声线卡。</p>
                 <div class="mv-empty-actions">
-                    <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-empty-goto-studio">${mvIcon('plus')} 先去音色工坊准备音色</button>
+                    <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-empty-goto-studio">${mvIcon('plus')} 先去声坊准备音色</button>
                 </div>
             </div>
         `;
@@ -407,33 +843,50 @@ export function renderCastTab() {
 
         const charChars = Array.from(String(charName || ''));
         const displayCharName = charChars.length > 4 ? `${charChars.slice(0, 4).join('')}...` : charName;
+        const pInfo = _portraitsByChar.get(charName);
+        const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
+        const cutoutBgUrl = pInfo?.cutout_url ? `${sidecarOrigin}${pInfo.cutout_url}&v=${_portraitsVersion}` : '';
+        const origBgUrl = pInfo?.original_url ? `${sidecarOrigin}${pInfo.original_url}&v=${_portraitsVersion}` : '';
+        const comfyCfg = _getComfyCfg();
+        const comfyEnabled = comfyCfg.enabled !== false;
+        const cardIdForCast = typeof _ctx.getCardId === 'function' ? _ctx.getCardId() : 'default';
+        const chassisTags = comfyEnabled ? getCharChassisTags(comfyCfg, cardIdForCast, charName) : [];
+        const hasFlatPortrait = comfyEnabled && !cutoutBgUrl && Boolean(origBgUrl);
+        const cardBgHtml = !comfyEnabled
+            ? _renderBannerAvatarBg(voiceObj)
+            : (cutoutBgUrl
+                ? `<img class="mv-cast-cutout-img" src="${_esc(cutoutBgUrl)}" alt="" aria-hidden="true">`
+                : (origBgUrl ? `<img class="mv-cast-flat-img" src="${_esc(origBgUrl)}" alt="" aria-hidden="true">` : _renderBannerAvatarBg(voiceObj)));
+        const portraitHitboxHtml = (comfyEnabled && pInfo)
+            ? `<button type="button" class="mv-cast-portrait-hitbox" data-char="${_esc(charName)}" title="点击查看/切换/删除「${_esc(charName)}」的历史立绘"></button>`
+            : '';
 
         return `
-            <div class="mv-cast-banner${vid ? '' : ' is-unbound'}${isPlaying ? ' is-playing' : ''}" data-char="${_esc(charName)}">
-                ${_renderBannerAvatarBg(voiceObj)}
+            <div class="mv-cast-banner${vid ? '' : ' is-unbound'}${isPlaying ? ' is-playing' : ''}${(comfyEnabled && cutoutBgUrl) ? ' has-cutout' : ''}${hasFlatPortrait ? ' has-portrait-flat' : ''}" data-char="${_esc(charName)}">
+                ${cardBgHtml}
+                ${portraitHitboxHtml}
                 <div class="mv-banner-content">
                     <div class="mv-banner-rows">
                         <div class="mv-banner-row1">
                             <div class="mv-banner-left">
                                 <input type="color" class="mv-color-circle" data-char="${_esc(charName)}" value="${_esc(charColor)}" title="点击更换角色颜色">
                                 <span class="mv-banner-name" title="${_esc(charName)}">${_esc(displayCharName)}</span>
-                            </div>
-                            <div class="mv-banner-right">
-                                <div class="mv-select-box">
-                                    <select class="mv-banner-select" data-char="${_esc(charName)}" title="直接选择声线">${optionsHtml}</select>
-                                    <button type="button" class="mv-select-play-btn mv-preview-btn${isPlaying ? ' is-playing' : ''}" data-voice-id="${_esc(vid)}" title="试听当前声线" ${vid ? '' : 'disabled'}>
-                                        ${mvIcon(isPlaying ? 'stop' : 'play')}
-                                    </button>
-                                </div>
-                                <div class="mv-banner-actions">
-                                    <button type="button" class="mv-rect-btn mv-cast-kaomoji-btn${kaomojiOn ? ' is-active' : ''}" data-char="${_esc(charName)}" title="${kaomojiOn ? '颜文字已开启' : '颜文字已关闭'}">${mvIcon('emoji')}</button>
-                                    <button type="button" class="mv-bare-btn mv-cast-edit-btn" data-char="${_esc(charName)}" data-voice-id="${_esc(vid)}" title="${vid ? '编辑该音色（逐字稿/头像）' : '为此角色新建音色'}">${mvIcon('edit')}</button>
-                                </div>
+                                ${idBadgesHtml ? `<div class="mv-id-badges">${idBadgesHtml}</div>` : ''}
+                                ${chassisTags.length ? `<span class="mv-cast-chassis-sep" aria-hidden="true"></span><span class="mv-cast-chassis-tags" title="${_esc(chassisTags.join(' · '))}">${_esc(chassisTags.join(' · '))}</span>` : ''}
                             </div>
                         </div>
                         <div class="mv-banner-row2">
-                            ${idBadgesHtml ? `<div class="mv-id-badges">${idBadgesHtml}</div>` : ''}
-                            <div class="mv-first-snippet" title="${_esc(firstText)}">${_esc(firstText)}</div>
+                            <div class="mv-select-box">
+                                <select class="mv-banner-select" data-char="${_esc(charName)}" title="直接选择声线">${optionsHtml}</select>
+                                <button type="button" class="mv-select-play-btn mv-preview-btn${isPlaying ? ' is-playing' : ''}" data-voice-id="${_esc(vid)}" title="试听当前声线" ${vid ? '' : 'disabled'}>
+                                    ${mvIcon(isPlaying ? 'stop' : 'play')}
+                                </button>
+                            </div>
+                            <div class="mv-banner-actions">
+                                <button type="button" class="mv-bare-btn mv-cast-kaomoji-btn${kaomojiOn ? ' is-active' : ''}" data-char="${_esc(charName)}" title="${kaomojiOn ? '颜文字已开启' : '颜文字已关闭'}">颜字</button>
+                                ${comfyEnabled ? `<button type="button" class="mv-bare-btn mv-cast-portrait-btn${pInfo ? ' is-active' : ''}" data-char="${_esc(charName)}" title="${pInfo ? '去图坊更换角色立绘' : '去图坊生成/绑定角色立绘'}">${mvIcon('camera')}</button>` : ''}
+                                <button type="button" class="mv-bare-btn mv-cast-edit-btn" data-char="${_esc(charName)}" data-voice-id="${_esc(vid)}" title="${vid ? '编辑该音色（逐字稿/头像）' : '为此角色新建音色'}">${mvIcon('edit')}</button>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -448,15 +901,49 @@ export function renderCastTab() {
                 <span class="mv-count-badge">${characters.length}</span>
             </div>
             <div class="mv-atelier-actions">
+                ${_getComfyCfg().enabled !== false ? `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-cast-auto-color" title="从已绑定角色立绘中自动提取视觉主色">${mvIcon('palette')}<span>角色取色</span></button>` : ''}
                 <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-cast-refresh">${mvIcon('refresh')}<span>同步</span></button>
             </div>
         </div>
         <div class="mv-cast-list-1col">${cardsHtml}</div>
     `;
 
+    root.querySelector('#mv-cast-auto-color')?.addEventListener('click', async () => {
+        const btn = root.querySelector('#mv-cast-auto-color');
+        if (btn) btn.disabled = true;
+        const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
+        let updated = 0;
+        for (const chItem of characters) {
+            const charName = typeof chItem === 'string' ? chItem : (chItem?.name || '');
+            if (!charName) continue;
+            const pInfo = _portraitsByChar.get(charName);
+            if (!pInfo) continue;
+            const isCutout = Boolean(pInfo.cutout_url);
+            const url = isCutout
+                ? `${sidecarOrigin}${pInfo.cutout_url}&v=${_portraitsVersion}`
+                : (pInfo.original_url ? `${sidecarOrigin}${pInfo.original_url}&v=${_portraitsVersion}` : '');
+            if (!url) continue;
+            try {
+                const hex = await _extractDominantPortraitColor(url, isCutout);
+                if (hex && typeof _ctx.setCharColor === 'function') {
+                    _ctx.setCharColor(charName, hex);
+                    updated++;
+                }
+            } catch {}
+        }
+        if (btn) btn.disabled = false;
+        if (updated > 0) {
+            renderCastTab();
+            if (typeof _ctx.refreshAllMessages === 'function') _ctx.refreshAllMessages();
+            _toast('success', `已为 ${updated} 位已绑定立绘的角色匹配主色`);
+        } else {
+            _toast('info', '当前角色卡暂未绑定角色立绘，请先在「图坊」或「编辑」中绑定立绘');
+        }
+    });
+
     root.querySelector('#mv-cast-refresh')?.addEventListener('click', async () => {
         if (typeof _ctx.syncCastCharacters === 'function') _ctx.syncCastCharacters();
-        await refreshStudioVoices(true);
+        await Promise.all([refreshStudioVoices(true), _refreshPortraitsCache(true)]);
         renderCastTab();
     });
     root.querySelector('#mv-cast-new-voice-btn')?.addEventListener('click', () => {
@@ -517,6 +1004,21 @@ export function renderCastTab() {
             renderCastTab();
         });
     });
+    root.querySelectorAll('.mv-cast-portrait-hitbox').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const ch = btn.dataset.char || '';
+            if (ch) _openPortraitHistoryModal(ch);
+        });
+    });
+    root.querySelectorAll('.mv-cast-portrait-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const ch = btn.dataset.char || '';
+            _imgLabBindChar = ch;
+            _saveComfySettings();
+            switchStudioMainTab('image');
+        });
+    });
     root.querySelectorAll('.mv-cast-kaomoji-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             const ch = btn.dataset.char;
@@ -531,7 +1033,7 @@ export function renderCastTab() {
             const vid = btn.dataset.voiceId || '';
             const voiceObj = vid ? voiceById.get(vid) : null;
             switchStudioMainTab('studio');
-            if (voiceObj) openVoiceWizard('edit', voiceObj, '', 'cast');
+            if (voiceObj) openVoiceWizard('edit', voiceObj, ch, 'cast');
             else openVoiceWizard('create', null, ch, 'cast');
         });
     });
@@ -726,6 +1228,226 @@ function _drawCropperPreview() {
     ctx.drawImage(_cropSourceEl, dx, dy, dw, dh);
 }
 
+function _renderChassisBoxHtml(cfg, activeSet, prefix, extraFooterHtml = '') {
+    const customList = Array.isArray(cfg.customChassisTags) ? cfg.customChassisTags : [];
+    const groupsHtml = CHASSIS_CORPUS_GROUPS.map(g => `
+        <div class="mv-chassis-group">
+            <span class="mv-chassis-glabel">${_esc(g.label)}</span>
+            <div class="mv-chassis-pills">
+                ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeSet.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button>`).join('')}
+            </div>
+        </div>
+    `).join('');
+    const customHtml = `
+        <div class="mv-chassis-group">
+            <span class="mv-chassis-glabel">自定义词条</span>
+            <div class="mv-chassis-pills">
+                ${customList.map(t => `<span class="mv-chassis-custom-wrap"><button type="button" class="mv-chassis-pill${activeSet.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button><button type="button" class="mv-chassis-del" data-del-tag="${_esc(t)}" title="删除自定义词">×</button></span>`).join('')}
+            </div>
+        </div>
+    `;
+    const summaryText = activeSet.size ? ` · 已选 ${Array.from(activeSet).join('、')}` : '';
+    return `
+        <details class="mv-chassis-box" id="${prefix}-chassis-box">
+            <summary>角色底盘语料库（种族 / 年龄 / 体型 / 头身比 / 材质状态）<span id="${prefix}-chassis-summary">${_esc(summaryText)}</span></summary>
+            <div class="mv-chassis-body">
+                <div id="${prefix}-chassis-groups">${groupsHtml + customHtml}</div>
+                <div class="mv-chassis-add-row">
+                    <input type="text" id="${prefix}-chassis-new" class="mv-studio-input" placeholder="添加自定义底盘词（如：九尾狐、二头身、透明幽灵）">
+                    <button type="button" class="mv-pill-btn mv-pill-ghost" id="${prefix}-chassis-add">+ 添加</button>
+                </div>
+                ${extraFooterHtml}
+            </div>
+        </details>
+    `;
+}
+
+function _bindChassisBoxEvents(root, { cfg, activeSet, prefix, onChange }) {
+    const groupsEl = root.querySelector(`#${prefix}-chassis-groups`);
+    const summaryEl = root.querySelector(`#${prefix}-chassis-summary`);
+    const updateSummary = () => {
+        if (summaryEl) summaryEl.textContent = activeSet.size ? ` · 已选 ${Array.from(activeSet).join('、')}` : '';
+    };
+    const reRenderGroups = () => {
+        if (!groupsEl) return;
+        const customList = Array.isArray(cfg.customChassisTags) ? cfg.customChassisTags : [];
+        const groupsHtml = CHASSIS_CORPUS_GROUPS.map(g => `
+            <div class="mv-chassis-group">
+                <span class="mv-chassis-glabel">${_esc(g.label)}</span>
+                <div class="mv-chassis-pills">
+                    ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeSet.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button>`).join('')}
+                </div>
+            </div>
+        `).join('');
+        const customHtml = `
+            <div class="mv-chassis-group">
+                <span class="mv-chassis-glabel">自定义词条</span>
+                <div class="mv-chassis-pills">
+                    ${customList.map(t => `<span class="mv-chassis-custom-wrap"><button type="button" class="mv-chassis-pill${activeSet.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button><button type="button" class="mv-chassis-del" data-del-tag="${_esc(t)}" title="删除自定义词">×</button></span>`).join('')}
+                </div>
+            </div>
+        `;
+        groupsEl.innerHTML = groupsHtml + customHtml;
+        bindPills();
+        updateSummary();
+    };
+    const bindPills = () => {
+        if (!groupsEl) return;
+        groupsEl.querySelectorAll('.mv-chassis-pill').forEach(btn => {
+            btn.onclick = () => {
+                const t = btn.dataset.tag || '';
+                if (!t) return;
+                if (activeSet.has(t)) activeSet.delete(t);
+                else activeSet.add(t);
+                btn.classList.toggle('is-on', activeSet.has(t));
+                updateSummary();
+                onChange?.();
+            };
+        });
+        groupsEl.querySelectorAll('.mv-chassis-del').forEach(btn => {
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                const t = btn.dataset.delTag || '';
+                if (!t) return;
+                cfg.customChassisTags = (cfg.customChassisTags || []).filter(x => x !== t);
+                activeSet.delete(t);
+                _saveComfySettings();
+                reRenderGroups();
+                onChange?.();
+            };
+        });
+    };
+    bindPills();
+    root.querySelector(`#${prefix}-chassis-add`)?.addEventListener('click', () => {
+        const inp = root.querySelector(`#${prefix}-chassis-new`);
+        const val = (inp?.value || '').trim();
+        if (!val) return;
+        if (!Array.isArray(cfg.customChassisTags)) cfg.customChassisTags = [];
+        if (!cfg.customChassisTags.includes(val)) cfg.customChassisTags.push(val);
+        activeSet.add(val);
+        _saveComfySettings();
+        if (inp) inp.value = '';
+        reRenderGroups();
+        onChange?.();
+    });
+    return { reRenderGroups, updateSummary };
+}
+
+function _renderSliderLoraBoxHtml(cfg, valuesObj, prefix, extraFooterHtml = '') {
+    const defs = getSliderLoraDefs(cfg);
+    const activeCount = defs.filter(d => d.loraName && Math.abs(Number(valuesObj?.[d.id] ?? 0)) > 0.001).length;
+    const rowsHtml = defs.map(d => {
+        const val = Number(valuesObj?.[d.id] ?? 0);
+        const loraOpts = `<option value="">未绑定 LoRA（拖拽前请先选模型）</option>` + _lorasCache.map(name =>
+            `<option value="${_esc(name)}"${name === d.loraName ? ' selected' : ''}>${_esc(name)}</option>`
+        ).join('');
+        return `
+            <div class="mv-slora-row" data-slider-id="${_esc(d.id)}">
+                <div class="mv-slora-top">
+                    <span class="mv-slora-name">${_esc(d.label)}</span>
+                    <div class="mv-slora-num-wrap">
+                        <input type="number" class="mv-studio-input mv-slora-num" data-slider-id="${_esc(d.id)}" min="${d.min}" max="${d.max}" step="${d.step}" value="${val}">
+                        <button type="button" class="mv-bare-btn mv-slora-zero" data-slider-id="${_esc(d.id)}" title="归零">0</button>
+                        ${d.isDefault ? '' : `<button type="button" class="mv-bare-btn mv-slora-del" data-slider-id="${_esc(d.id)}" title="删除此滑块项">×</button>`}
+                    </div>
+                </div>
+                <input type="range" class="mv-slora-range" data-slider-id="${_esc(d.id)}" min="${d.min}" max="${d.max}" step="${d.step}" value="${val}">
+                <select class="mv-studio-select mv-slora-lora-sel" data-slider-id="${_esc(d.id)}" title="绑定 ComfyUI 滑块 LoRA">${loraOpts}</select>
+            </div>
+        `;
+    }).join('');
+    return `
+        <details class="mv-chassis-box mv-slora-box" id="${prefix}-slora-box">
+            <summary>特殊体型滑块 LoRA（-10 ~ +10，可叠加）<span id="${prefix}-slora-summary">${activeCount ? ` · 生效 ${activeCount} 项` : ''}</span></summary>
+            <div class="mv-chassis-body">
+                <div class="mv-slora-list" id="${prefix}-slora-list">${rowsHtml}</div>
+                <div class="mv-chassis-add-row">
+                    <input type="text" id="${prefix}-slora-new-name" class="mv-studio-input" placeholder="新增滑块名称（如：臀围、尾巴粗细）">
+                    <button type="button" class="mv-pill-btn mv-pill-ghost" id="${prefix}-slora-add">+ 添加滑块</button>
+                    <button type="button" class="mv-pill-btn mv-pill-ghost" id="${prefix}-slora-refresh" title="从 ComfyUI 刷新 LoRA 列表">刷新LoRA</button>
+                </div>
+                ${extraFooterHtml}
+            </div>
+        </details>
+    `;
+}
+
+function _bindSliderLoraBoxEvents(root, { cfg, valuesObj, prefix, onChange, onReRender }) {
+    const listEl = root.querySelector(`#${prefix}-slora-list`);
+    const summaryEl = root.querySelector(`#${prefix}-slora-summary`);
+    const updateSummary = () => {
+        const defs = getSliderLoraDefs(cfg);
+        const cnt = defs.filter(d => d.loraName && Math.abs(Number(valuesObj?.[d.id] ?? 0)) > 0.001).length;
+        if (summaryEl) summaryEl.textContent = cnt ? ` · 生效 ${cnt} 项` : '';
+    };
+    const setVal = (id, rawVal) => {
+        const num = Math.max(-10, Math.min(10, Math.round((Number(rawVal) || 0) * 100) / 100));
+        if (Math.abs(num) <= 0.001) delete valuesObj[id];
+        else valuesObj[id] = num;
+        const r = listEl?.querySelector(`.mv-slora-range[data-slider-id="${id}"]`);
+        const n = listEl?.querySelector(`.mv-slora-num[data-slider-id="${id}"]`);
+        if (r && Number(r.value) !== num) r.value = String(num);
+        if (n && Number(n.value) !== num) n.value = String(num);
+        if (r) syncAllRangeFills(r.parentElement);
+        updateSummary();
+        onChange?.();
+    };
+    listEl?.querySelectorAll('.mv-slora-range').forEach(r => {
+        r.oninput = () => setVal(r.dataset.sliderId, r.value);
+    });
+    listEl?.querySelectorAll('.mv-slora-num').forEach(n => {
+        n.onchange = () => setVal(n.dataset.sliderId, n.value);
+    });
+    listEl?.querySelectorAll('.mv-slora-zero').forEach(b => {
+        b.onclick = () => setVal(b.dataset.sliderId, 0);
+    });
+    listEl?.querySelectorAll('.mv-slora-lora-sel').forEach(sel => {
+        sel.onchange = () => {
+            const id = sel.dataset.sliderId;
+            if (!Array.isArray(cfg.sliderLoraDefs)) cfg.sliderLoraDefs = getSliderLoraDefs(cfg);
+            const hit = cfg.sliderLoraDefs.find(d => d.id === id);
+            if (hit) hit.loraName = sel.value || '';
+            _saveComfySettings();
+            updateSummary();
+            onChange?.();
+        };
+    });
+    listEl?.querySelectorAll('.mv-slora-del').forEach(b => {
+        b.onclick = () => {
+            const id = b.dataset.sliderId;
+            if (!Array.isArray(cfg.sliderLoraDefs)) cfg.sliderLoraDefs = getSliderLoraDefs(cfg);
+            cfg.sliderLoraDefs = cfg.sliderLoraDefs.filter(d => d.id !== id);
+            delete valuesObj[id];
+            _saveComfySettings();
+            onReRender?.();
+        };
+    });
+    root.querySelector(`#${prefix}-slora-add`)?.addEventListener('click', () => {
+        const inp = root.querySelector(`#${prefix}-slora-new-name`);
+        const label = (inp?.value || '').trim();
+        if (!label) return;
+        if (!Array.isArray(cfg.sliderLoraDefs)) cfg.sliderLoraDefs = getSliderLoraDefs(cfg);
+        cfg.sliderLoraDefs.push({
+            id: `custom_${Date.now().toString(36)}`,
+            label,
+            loraName: '',
+            min: -10,
+            max: 10,
+            step: 0.1,
+            isDefault: false,
+        });
+        _saveComfySettings();
+        if (inp) inp.value = '';
+        onReRender?.();
+    });
+    root.querySelector(`#${prefix}-slora-refresh`)?.addEventListener('click', async () => {
+        await _refreshLorasCache(true);
+        _toast('success', `已同步 ${_lorasCache.length} 个 LoRA`);
+        onReRender?.();
+    });
+    return { updateSummary };
+}
+
 function _renderWizardHtml() {
     const isEdit = _wizardMode === 'edit';
     const stepsHtml = isEdit ? '' : `
@@ -857,8 +1579,44 @@ function _renderWizardHtml() {
             `;
         }
 
-        bodyHtml = `
-            <div class="mv-wiz-step3-grid">
+        const comfyCfg = _getComfyCfg();
+        const comfyEnabled = comfyCfg.enabled !== false;
+        const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
+        const cardId = typeof _ctx.getCardId === 'function' ? _ctx.getCardId() : 'default';
+        const wizChar = _wizardBindChar || (characters.length === 1 ? (characters[0]?.name || '') : '');
+        const wizPInfo = wizChar ? _portraitsByChar.get(wizChar) : null;
+        const wizPortraitUrl = wizPInfo?.original_url ? `${sidecarOrigin}${wizPInfo.original_url}&v=${_portraitsVersion}` : '';
+        const wizChassisSet = new Set(wizChar ? getCharChassisTags(comfyCfg, cardId, wizChar) : []);
+        const wizSliderVals = wizChar ? getCharSliderLoraValues(comfyCfg, cardId, wizChar) : {};
+        const wizCharPickOpts = `<option value="">选择角色（以配置立绘 / 语料 / 滑块）</option>` + characters.map(c => {
+            const cname = c?.name || '';
+            return `<option value="${_esc(cname)}"${cname === wizChar ? ' selected' : ''}>${_esc(cname)}</option>`;
+        }).join('');
+        const visualPanelHtml = comfyEnabled ? `
+            <div class="mv-wiz-visual-card">
+                <div class="mv-wiz-visual-head">
+                    <span>角色视觉设定（与音色头像独立，专用于参考生图与声线卡展示）</span>
+                    ${characters.length ? `<select id="mv-wiz-visual-char" class="mv-studio-select" style="width:auto;min-width:120px;">${wizCharPickOpts}</select>` : ''}
+                </div>
+                ${wizChar ? `
+                    <div class="mv-wiz-portrait-row">
+                        <div class="mv-wiz-portrait-thumb${wizPortraitUrl ? ' is-clickable' : ''}" id="mv-wiz-portrait-zoom" title="${wizPortraitUrl ? '点击放大查看立绘原图' : ''}">
+                            ${wizPortraitUrl ? `<img src="${_esc(wizPortraitUrl)}" alt="角色立绘">` : `<span>无立绘</span>`}
+                        </div>
+                        <div class="mv-wiz-portrait-ops">
+                            <input type="file" id="mv-wiz-portrait-file" accept="image/*" style="display:none;">
+                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-upload-portrait">${mvIcon('upload')} 上传角色立绘</button>
+                            <label class="mv-wiz-solid-chk"><input type="checkbox" id="mv-wiz-portrait-solid" checked> 纯色背景（开启抠图，超出声线卡展示；不勾选则不抠图，卡内渐隐）</label>
+                        </div>
+                    </div>
+                    ${_renderChassisBoxHtml(comfyCfg, wizChassisSet, 'mv-wiz')}
+                    ${_renderSliderLoraBoxHtml(comfyCfg, wizSliderVals, 'mv-wiz')}
+                ` : `<div class="mv-hint" style="font-size:0.78em;opacity:0.72;">请先在上方选择一个当前角色卡内的角色，即可配置其立绘、底盘语料与体型滑块 LoRA。</div>`}
+            </div>
+        ` : '';
+
+        const fromCast = _wizardReturnTab === 'cast';
+        const avatarColHtml = fromCast ? '' : `
                 <div class="mv-wiz-avatar-col">
                     <div class="mv-wiz-avatar-preview">
                         ${_avatarPreviewUrl
@@ -871,8 +1629,18 @@ function _renderWizardHtml() {
                         ${_avatarPreviewUrl ? `<button type="button" class="mv-pill-btn mv-pill-ghost mv-btn-danger" id="mv-wiz-clear-avatar">${mvIcon('trash')} 清除头像</button>` : ''}
                         ${_mediaIsVideo ? `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-open-frame-picker">${mvIcon('film')} 从视频选帧截取</button>` : ''}
                     </div>
+                    <div class="mv-wiz-ai-avatar-box">
+                        <input type="text" id="mv-wiz-ai-avatar-prompt" class="mv-studio-input" placeholder="输入提示词生成该声线头像..." value="${_esc(_aiAvatarPrompt)}">
+                        <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-ai-avatar-btn"${_aiAvatarBusy ? ' disabled' : ''}>${mvIcon('sparkle')} ${_aiAvatarBusy ? '生成中...' : 'AI 生成'}</button>
+                    </div>
                     ${avatarSubHtml}
                 </div>
+        `;
+
+        bodyHtml = `
+            ${fromCast ? visualPanelHtml : ''}
+            <div class="mv-wiz-step3-grid${fromCast ? ' no-avatar' : ''}">
+                ${avatarColHtml}
                 <div class="mv-wiz-form-col">
                     <div class="mv-field">
                         <label>音色名称</label>
@@ -900,6 +1668,7 @@ function _renderWizardHtml() {
                     ` : ''}
                 </div>
             </div>
+            ${fromCast ? '' : visualPanelHtml}
             <div class="mv-wiz-footer">
                 ${isEdit ? `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-cancel">取消</button>` : `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-back-2">上一步：调整波形</button>`}
                 <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-wiz-save">${mvIcon('save')} ${isEdit ? '保存修改' : '上传并保存音色'}</button>
@@ -910,7 +1679,7 @@ function _renderWizardHtml() {
     return `
         <div class="mv-wiz-card">
             <div class="mv-wiz-header">
-                <button type="button" class="mv-pill-btn mv-pill-ghost mv-wiz-back-btn" id="mv-wiz-back-list">${mvIcon('back')}<span>${_wizardReturnTab === 'cast' ? '返回声线' : '返回工坊'}</span></button>
+                <button type="button" class="mv-pill-btn mv-pill-ghost mv-wiz-back-btn" id="mv-wiz-back-list">${mvIcon('back')}<span>${_wizardReturnTab === 'cast' ? '返回声线' : '返回声坊'}</span></button>
                 <div class="mv-wiz-title">${isEdit ? `编辑音色 · ${_esc(_editTargetVoice?.name || '')}` : '音色制作台'}</div>
                 <button type="button" class="mv-circle-btn" id="mv-wiz-close" title="关闭">${mvIcon('close')}</button>
             </div>
@@ -1115,6 +1884,56 @@ function _bindWizardEvents(root) {
             _framePickerOpen = false;
             renderStudioTab();
         });
+        const aiAvPromptEl = root.querySelector('#mv-wiz-ai-avatar-prompt');
+        aiAvPromptEl?.addEventListener('input', () => { _aiAvatarPrompt = aiAvPromptEl.value; });
+        root.querySelector('#mv-wiz-ai-avatar-btn')?.addEventListener('click', async () => {
+            const p = (aiAvPromptEl?.value || '').trim();
+            if (!p) {
+                _toast('warning', '请先输入声线头像提示词');
+                return;
+            }
+            _aiAvatarPrompt = p;
+            _aiAvatarBusy = true;
+            renderStudioTab();
+            try {
+                const cfg = typeof _ctx.getComfyConfig === 'function' ? _ctx.getComfyConfig() : {};
+                const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
+                const built = buildComfyWorkflow(cfg, {
+                    prompt: p,
+                    width: 1024,
+                    height: 1024,
+                    disableReference: true,
+                });
+                cfg.lastSeed = built.seed;
+                _ctx.saveSettings();
+                const res = await generateComfyImage(sidecarOrigin, {
+                    comfyui_origin: cfg.origin || 'http://127.0.0.1:8188',
+                    workflow: built.workflow,
+                    free_after: true,
+                });
+                const img = new Image();
+                img.onload = () => {
+                    _cropSourceEl = img;
+                    _cropZoom = 1;
+                    _cropPanX = 0;
+                    _cropPanY = 0;
+                    _framePickerOpen = false;
+                    _cropperOpen = true;
+                    _aiAvatarBusy = false;
+                    renderStudioTab();
+                };
+                img.onerror = () => {
+                    _aiAvatarBusy = false;
+                    _toast('error', '加载生成头像失败');
+                    renderStudioTab();
+                };
+                img.src = `data:${res.mime || 'image/png'};base64,${res.image_b64}`;
+            } catch (err) {
+                _aiAvatarBusy = false;
+                _toast('error', `生成头像失败: ${err.message}`);
+                renderStudioTab();
+            }
+        });
         avInput?.addEventListener('change', () => {
             const file = avInput.files?.[0];
             if (!file) return;
@@ -1244,6 +2063,80 @@ function _bindWizardEvents(root) {
             renderStudioTab();
         });
 
+        const cardId = typeof _ctx.getCardId === 'function' ? _ctx.getCardId() : 'default';
+        const comfyCfg = _getComfyCfg();
+        const wizCharSel = root.querySelector('#mv-wiz-visual-char');
+        if (wizCharSel) {
+            wizCharSel.onchange = () => {
+                _wizardBindChar = wizCharSel.value || '';
+                renderStudioTab();
+            };
+        }
+        const activeWizChar = _wizardBindChar || '';
+        if (activeWizChar && comfyCfg.enabled !== false) {
+            const wizChassisSet = new Set(getCharChassisTags(comfyCfg, cardId, activeWizChar));
+            _bindChassisBoxEvents(root, {
+                cfg: comfyCfg,
+                activeSet: wizChassisSet,
+                prefix: 'mv-wiz',
+                onChange: () => {
+                    setCharChassisTags(comfyCfg, cardId, activeWizChar, Array.from(wizChassisSet));
+                    _saveComfySettings();
+                    renderCastTab();
+                },
+            });
+            const wizSliderVals = getCharSliderLoraValues(comfyCfg, cardId, activeWizChar);
+            _bindSliderLoraBoxEvents(root, {
+                cfg: comfyCfg,
+                valuesObj: wizSliderVals,
+                prefix: 'mv-wiz',
+                onChange: () => {
+                    setCharSliderLoraValues(comfyCfg, cardId, activeWizChar, wizSliderVals);
+                    _saveComfySettings();
+                },
+                onReRender: () => renderStudioTab(),
+            });
+            const ptFile = root.querySelector('#mv-wiz-portrait-file');
+            root.querySelector('#mv-wiz-portrait-zoom')?.addEventListener('click', () => {
+                const img = root.querySelector('#mv-wiz-portrait-zoom img');
+                if (!img?.src) return;
+                const oldZoom = document.getElementById('mv-img-zoom-backdrop');
+                if (oldZoom) oldZoom.remove();
+                const z = document.createElement('div');
+                z.id = 'mv-img-zoom-backdrop';
+                z.className = 'mv-img-zoom-backdrop';
+                z.innerHTML = `<img src="${_esc(img.src)}" alt="立绘大图">`;
+                z.onclick = () => z.remove();
+                document.body.appendChild(z);
+            });
+            root.querySelector('#mv-wiz-upload-portrait')?.addEventListener('click', () => ptFile?.click());
+            ptFile?.addEventListener('change', () => {
+                const file = ptFile.files?.[0];
+                if (!file) return;
+                const solidBg = Boolean(root.querySelector('#mv-wiz-portrait-solid')?.checked);
+                const reader = new FileReader();
+                reader.onload = async () => {
+                    try {
+                        const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
+                        const res = await saveCardPortrait(sidecarOrigin, {
+                            cardId,
+                            charName: activeWizChar,
+                            imageB64: String(reader.result || ''),
+                            autoMatting: solidBg,
+                        });
+                        await _refreshPortraitsCache(true);
+                        renderCastTab();
+                        renderStudioTab();
+                        if (solidBg && res?.matting_note) _toast('warning', `已上传立绘，抠图提示: ${res.matting_note}`);
+                        else _toast('success', solidBg ? `已上传「${activeWizChar}」纯色背景立绘并完成抠图` : `已上传「${activeWizChar}」立绘（未抠图，将在卡内渐隐显示）`);
+                    } catch (err) {
+                        _toast('error', `上传立绘失败: ${err.message}`);
+                    }
+                };
+                reader.readAsDataURL(file);
+            });
+        }
+
         root.querySelector('#mv-wiz-save')?.addEventListener('click', async () => {
             const btn = root.querySelector('#mv-wiz-save');
             if (btn) btn.disabled = true;
@@ -1371,7 +2264,7 @@ export function renderStudioTab() {
     root.innerHTML = `
         <div class="mv-atelier-bar">
             <div class="mv-atelier-heading">
-                <span>音色工坊</span>
+                <span>音色声坊</span>
                 <span class="mv-count-badge">${_voicesCache.length}</span>
             </div>
             <div class="mv-atelier-actions">
@@ -1426,6 +2319,1508 @@ export function renderStudioTab() {
     });
 }
 
+// ==================== 图坊：独立生图测试与声线立绘绑定 ====================
+async function _refreshLorasCache(force = false) {
+    if (!_ctx) return;
+    if (!force && _lorasLoaded) return;
+    try {
+        const cfg = typeof _ctx.getComfyConfig === 'function' ? _ctx.getComfyConfig() : {};
+        const res = await fetchComfyLoras(getSidecarOrigin(_ctx.getSettings()), cfg.origin || 'http://127.0.0.1:8188');
+        if (Array.isArray(res?.loras)) {
+            _lorasCache = res.loras;
+            _lorasLoaded = true;
+        }
+    } catch {
+        // ComfyUI 离线时保持现有列表
+    }
+}
+
+let _imgLabViewMode = 'library'; // 'library' | 'workbench'
+
+export function renderImageTab() {
+    const root = document.getElementById('mv-studio-tab-image');
+    if (!root || !_ctx) return;
+
+    if (_imgLabViewMode === 'library') {
+        _renderPortraitLibraryView(root);
+        return;
+    }
+
+    const cfg = _getComfyCfg();
+    const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
+    const cardId = typeof _ctx.getCardId === 'function' ? _ctx.getCardId() : 'default';
+    const characters = typeof _ctx.getMergedCharacterList === 'function' ? (_ctx.getMergedCharacterList() || []) : [];
+
+    if (!_imgLabBindChar && characters.length) {
+        _imgLabBindChar = characters[0].name;
+    }
+
+    const sizePreset = cfg.sizePreset || '768x1024';
+    const curW = alignDim16(cfg.width || 768, 768);
+    const curH = alignDim16(cfg.height || 1024, 1024);
+
+    const lora1Opts = `<option value="">不使用 LoRA 1</option>` + _lorasCache.map(name =>
+        `<option value="${_esc(name)}"${name === (cfg.extraLora || '') ? ' selected' : ''}>${_esc(name)}</option>`
+    ).join('');
+    const lora2Opts = `<option value="">不使用 LoRA 2</option>` + _lorasCache.map(name =>
+        `<option value="${_esc(name)}"${name === (cfg.extraLora2 || '') ? ' selected' : ''}>${_esc(name)}</option>`
+    ).join('');
+    const loraOn = Boolean(cfg.loraEnabled);
+    const loraSectionHtml = `
+        <div class="mv-field mv-il-span-2" id="mv-il-lora-box" style="${loraOn ? '' : 'display:none;'}">
+            <div class="mv-il-lora-row">
+                <div class="mv-il-lora-sel-col">
+                    <label>LoRA 1</label>
+                    <select id="mv-il-lora" class="mv-studio-select">${lora1Opts}</select>
+                </div>
+                <div class="mv-il-lora-str-col">
+                    <span class="mv-il-lora-str-lbl">强度 <b id="mv-il-lora-str-val">${Number(cfg.loraStrength ?? 0.85).toFixed(2)}</b></span>
+                    <input type="range" id="mv-il-lora-str" class="mv-il-lora-range" min="0" max="1.5" step="0.05" value="${cfg.loraStrength ?? 0.85}">
+                </div>
+            </div>
+            <div id="mv-il-lora2-row" style="margin-top:8px;${(loraOn && cfg.extraLora) ? '' : 'display:none;'}">
+                <div class="mv-il-lora-row">
+                    <div class="mv-il-lora-sel-col">
+                        <label>LoRA 2</label>
+                        <select id="mv-il-lora2" class="mv-studio-select">${lora2Opts}</select>
+                    </div>
+                    <div class="mv-il-lora-str-col">
+                        <span class="mv-il-lora-str-lbl">强度 <b id="mv-il-lora2-str-val">${Number(cfg.loraStrength2 ?? 0.85).toFixed(2)}</b></span>
+                        <input type="range" id="mv-il-lora2-str" class="mv-il-lora-range" min="0" max="1.5" step="0.05" value="${cfg.loraStrength2 ?? 0.85}">
+                    </div>
+                </div>
+            </div>
+        </div>
+    `;
+
+    const sizeOpts = COMFY_SIZE_PRESETS.map(p =>
+        `<option value="${p.id}"${p.id === sizePreset ? ' selected' : ''}>${_esc(p.label)}</option>`
+    ).join('');
+
+    const bindOpts = characters.length === 0
+        ? `<option value="">当前对话暂无角色（请先对话）</option>`
+        : characters.map(c => {
+            const hasPt = _portraitsByChar.has(c.name) ? ' · 已有立绘' : '';
+            return `<option value="${_esc(c.name)}"${c.name === _imgLabBindChar ? ' selected' : ''}>${_esc(c.name)}${hasPt}</option>`;
+        }).join('');
+
+    const seedMode = cfg.seedMode || 'random';
+
+    const refSlotHtml = _imgLabRefDataUrl
+        ? `<div class="mv-il-ref-thumb-wrap" title="已添加参考图">
+                <img src="${_esc(_imgLabRefDataUrl)}" alt="参考图">
+                <button type="button" class="mv-il-ref-clear" id="mv-il-ref-clear" title="清除参考图">${mvIcon('close')}</button>
+           </div>`
+        : `<button type="button" class="mv-il-ref-add" id="mv-il-ref-add" title="添加参考图（支持手机相册或电脑图片）">${mvIcon('plus')}</button>`;
+
+    const refSlidersHtml = _imgLabRefDataUrl ? `
+        <div class="mv-il-ref-pair mv-il-span-2">
+            <div class="mv-field">
+                <label>参考强度 <b id="mv-il-str-val">${Number(cfg.strength ?? 1).toFixed(2)}</b></label>
+                <input type="range" id="mv-il-str" min="0" max="2" step="0.05" value="${cfg.strength ?? 1}">
+            </div>
+            <div class="mv-field">
+                <label>保真度 <b id="mv-il-fid-val">${Number(cfg.fidelity ?? 1).toFixed(2)}</b></label>
+                <input type="range" id="mv-il-fid" min="0" max="1" step="0.05" value="${cfg.fidelity ?? 1}">
+            </div>
+        </div>
+    ` : '';
+
+    const isCustomSize = sizePreset === 'custom';
+    root.innerHTML = `
+        <div class="mv-imglab-stage">
+            <div class="mv-imglab-topbar">
+                <div class="mv-imglab-top-left">
+                    <button type="button" class="mv-bare-text-btn" id="mv-il-back-library" title="返回立绘库列表">← 返回立绘库</button>
+                    <span class="mv-imglab-top-dim" id="mv-il-top-dim">${curW}×${curH}</span>
+                </div>
+                <div class="mv-imglab-top-actions">
+                    <div class="mv-il-top-seed">
+                        <select id="mv-il-seed-mode" class="mv-il-top-seed-sel" title="随机种子模式">
+                            <option value="random"${seedMode === 'random' ? ' selected' : ''}>随机种子</option>
+                            <option value="lock"${seedMode === 'lock' ? ' selected' : ''}>锁定</option>
+                            <option value="fixed"${seedMode === 'fixed' ? ' selected' : ''}>固定</option>
+                        </select>
+                        <span class="mv-il-seed-readonly mv-il-top-seed-val" id="mv-il-seed-lock-val" style="${seedMode === 'lock' ? '' : 'display:none;'}" title="当前锁定的上一个种子">${cfg.lastSeed || 4242}</span>
+                        <input type="number" id="mv-il-seed-num" class="mv-il-top-seed-input" style="${seedMode === 'fixed' ? '' : 'display:none;'}" value="${cfg.fixedSeed || 4242}" placeholder="种子">
+                    </div>
+                    <button type="button" class="mv-bare-text-btn" id="mv-il-refresh-lora" title="从 ComfyUI 同步 LoRA 列表">刷新 LoRA</button>
+                </div>
+            </div>
+            <div class="mv-imglab-preview${_imgLabResultUrl ? ' has-image' : ''}">
+                ${_imgLabResultUrl
+                    ? `<img class="mv-imglab-bg-blur" src="${_esc(_imgLabResultUrl)}" alt="" aria-hidden="true">
+                       <img class="mv-imglab-main-img" src="${_esc(_imgLabResultUrl)}" alt="测试生图预览">
+                       <span class="mv-imglab-seed-tag">Seed ${_imgLabResultSeed}</span>`
+                    : `<div class="mv-imglab-empty">${mvIcon('camera')}<span>输入提示词点击生成，即可预览并绑定为角色立绘</span></div>`}
+            </div>
+            <div class="mv-imglab-bind-bar${isCustomSize ? ' is-custom-size' : ''}" id="mv-il-bind-bar">
+                <div class="mv-il-stage-size">
+                    <select id="mv-il-size" class="mv-studio-select" title="画面尺寸">${sizeOpts}</select>
+                    <div class="mv-il-wh-inputs" id="mv-il-custom-dims-box" style="${isCustomSize ? '' : 'display:none;'}">
+                        <input type="number" id="mv-il-w" class="mv-studio-input" step="16" min="256" max="2048" value="${curW}" title="宽 (16倍数)">
+                        <span>×</span>
+                        <input type="number" id="mv-il-h" class="mv-studio-input" step="16" min="256" max="2048" value="${curH}" title="高 (16倍数)">
+                    </div>
+                </div>
+                <div class="mv-il-stage-bind">
+                    <div class="mv-il-combo-box">
+                        <select id="mv-il-bind-char" class="mv-il-combo-select" title="选择要绑定的角色">${bindOpts}</select>
+                        <button type="button" class="mv-il-combo-btn" id="mv-il-bind-btn"${!_imgLabResultUrl || !characters.length ? ' disabled' : ''}>绑定</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="mv-imglab-prompt-card">
+            <div class="mv-wiz-row-head">
+                <span>测试生图提示词</span>
+                <div style="display:flex;gap:6px;align-items:center;">
+                    ${_imgLabResultUrl ? `<button type="button" class="mv-pill-btn mv-pill-ghost mv-il-tpl-btn" id="mv-il-save-lib" title="将当前生成结果保存到立绘库">${mvIcon('save')} ${_imgLabLibTarget ? `存回「${_esc(_imgLabLibTarget.charName)}」` : '存进立绘库'}</button>` : ''}
+                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-il-tpl-btn" id="mv-il-fill-tpl">${mvIcon('sparkle')} 填入立绘模板</button>
+                </div>
+            </div>
+            <textarea id="mv-il-prompt" class="mv-studio-textarea" rows="3" placeholder="输入画面、外貌、服装、站姿描述...">${_esc(_imgLabPrompt)}</textarea>
+            <div class="mv-imglab-gen-row">
+                <button type="button" class="mv-il-lora-toggle${loraOn ? ' is-active' : ''}" id="mv-il-lora-toggle" title="开关额外 LoRA 选项">
+                    <span class="mv-il-lora-dot"></span><span>LoRA</span>
+                </button>
+                <button type="button" class="mv-pill-btn mv-pill-primary mv-il-go-btn" id="mv-il-gen-btn"${_imgLabBusy ? ' disabled' : ''}>
+                    ${mvIcon('sparkle')}<span>${_imgLabBusy ? '显存切换并生图中...' : '开始生图'}</span>
+                </button>
+                <div class="mv-il-ref-slot">
+                    <input type="file" id="mv-il-ref-file" accept="image/*" style="display:none;">
+                    ${refSlotHtml}
+                </div>
+            </div>
+            ${refSlidersHtml}
+        </div>
+
+        <div class="mv-imglab-controls">
+            <div class="mv-field mv-il-span-2">
+                <label>画风标签（自动置入提示词最前）</label>
+                <div class="mv-il-style-bar">
+                    <div class="mv-il-style-current" id="mv-il-style-current">
+                        ${cfg.styleTag
+                            ? `<span class="mv-il-style-name">${_esc(cfg.styleName || cfg.styleTag)}</span><span class="mv-il-style-tag">${_esc(cfg.styleTag)}</span>`
+                            : `<span class="mv-il-style-empty">默认（未指定画风标签）</span>`}
+                    </div>
+                    ${cfg.styleTag ? `<button type="button" class="mv-bare-btn mv-il-style-clear" id="mv-il-style-clear" title="清除画风">${mvIcon('close')}</button>` : ''}
+                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-il-style-pick" id="mv-il-style-pick">${mvIcon('palette')}<span>画风库</span></button>
+                </div>
+            </div>
+
+            <div class="mv-field mv-il-span-2">
+                <details class="mv-chassis-box" id="mv-il-chassis-box">
+                    <summary>角色底盘语料库（种族 / 年龄 / 体型 / 头身比 / 材质状态）<span id="mv-il-chassis-summary"></span></summary>
+                    <div class="mv-chassis-body">
+                        <div id="mv-il-chassis-groups"></div>
+                        <div class="mv-chassis-add-row">
+                            <input type="text" id="mv-il-chassis-new" class="mv-studio-input" placeholder="添加自定义底盘词（如：九尾狐、二头身、透明幽灵）">
+                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-il-chassis-add">+ 添加</button>
+                        </div>
+                        <div class="mv-chassis-opts-row">
+                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-il-chassis-save-char">保存为当前绑定角色的底盘</button>
+                        </div>
+                    </div>
+                </details>
+            </div>
+
+            <div class="mv-field mv-il-span-2">
+                ${_renderSliderLoraBoxHtml(cfg, (cfg.imgLabSliderValues && typeof cfg.imgLabSliderValues === 'object') ? cfg.imgLabSliderValues : {}, 'mv-il', '<div class="mv-chassis-opts-row"><button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-il-slora-save-char">保存滑块给当前绑定角色</button></div>')}
+            </div>
+
+            ${loraSectionHtml}
+        </div>
+    `;
+
+    syncAllRangeFills(root);
+
+    root.querySelector('#mv-il-back-library')?.addEventListener('click', () => {
+        _imgLabViewMode = 'library';
+        renderImageTab();
+    });
+    root.querySelector('#mv-il-save-lib')?.addEventListener('click', async () => {
+        if (!_imgLabResultUrl) return;
+        let folderName = _imgLabLibTarget?.folderName || '';
+        let charName = _imgLabLibTarget?.charName || root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar || '';
+        if (!folderName) folderName = prompt('请输入要保存到的立绘库文件夹名（如：罗小黑战记）：', '默认分类') || '';
+        if (!folderName.trim()) return;
+        if (!charName) charName = prompt('请输入该立绘所属的角色名：', '') || '';
+        if (!charName.trim()) return;
+        try {
+            await saveLibraryItem(sidecarOrigin, {
+                folder_name: folderName.trim(),
+                char_name: charName.trim(),
+                image_b64: _imgLabResultUrl,
+                normalize_3_4: true,
+                auto_matting: true,
+            });
+            _imgLabLibTarget = { folderName: folderName.trim(), charName: charName.trim() };
+            _toast('success', `已将立绘保存到「${folderName.trim()} / ${charName.trim()}」`);
+        } catch (err) {
+            _toast('error', `保存失败: ${err.message}`);
+        }
+    });
+    root.querySelector('#mv-il-refresh-lora')?.addEventListener('click', async () => {
+        await _refreshLorasCache(true);
+        _toast('success', `已同步 ${_lorasCache.length} 个 LoRA`);
+        renderImageTab();
+    });
+    root.querySelector('#mv-il-resume-tts')?.addEventListener('click', async () => {
+        try {
+            const res = await resumeTtsBackend(sidecarOrigin, cfg.origin || 'http://127.0.0.1:8188');
+            _toast(res.tts_alive ? 'success' : 'warning', res.tts_alive ? 'TTS 后端已恢复' : '未能拉起 TTS 后端');
+        } catch (err) {
+            _toast('error', `恢复失败: ${err.message}`);
+        }
+    });
+
+    const promptEl = root.querySelector('#mv-il-prompt');
+    const activeCharForChassis = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar || '';
+    const chassisState = new Set(getCharChassisTags(cfg, cardId, activeCharForChassis));
+    const chassisGroupsEl = root.querySelector('#mv-il-chassis-groups');
+    const chassisSummaryEl = root.querySelector('#mv-il-chassis-summary');
+    const renderChassisUi = () => {
+        if (!chassisGroupsEl) return;
+        const customList = Array.isArray(cfg.customChassisTags) ? cfg.customChassisTags : [];
+        const groupsHtml = CHASSIS_CORPUS_GROUPS.map(g => `
+            <div class="mv-chassis-group">
+                <span class="mv-chassis-glabel">${_esc(g.label)}</span>
+                <div class="mv-chassis-pills">
+                    ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${chassisState.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button>`).join('')}
+                </div>
+            </div>
+        `).join('');
+        const customHtml = `
+            <div class="mv-chassis-group">
+                <span class="mv-chassis-glabel">自定义词条</span>
+                <div class="mv-chassis-pills">
+                    ${customList.map(t => `<span class="mv-chassis-custom-wrap"><button type="button" class="mv-chassis-pill${chassisState.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button><button type="button" class="mv-chassis-del" data-del-tag="${_esc(t)}" title="删除自定义词">×</button></span>`).join('')}
+                </div>
+            </div>
+        `;
+        chassisGroupsEl.innerHTML = groupsHtml + customHtml;
+        if (chassisSummaryEl) {
+            chassisSummaryEl.textContent = chassisState.size ? ` · 已选 ${Array.from(chassisState).join('、')}` : '';
+        }
+        chassisGroupsEl.querySelectorAll('.mv-chassis-pill').forEach(btn => {
+            btn.onclick = () => {
+                const t = btn.dataset.tag || '';
+                if (!t) return;
+                if (chassisState.has(t)) chassisState.delete(t);
+                else chassisState.add(t);
+                btn.classList.toggle('is-on', chassisState.has(t));
+                if (chassisSummaryEl) chassisSummaryEl.textContent = chassisState.size ? ` · 已选 ${Array.from(chassisState).join('、')}` : '';
+            };
+        });
+        chassisGroupsEl.querySelectorAll('.mv-chassis-del').forEach(btn => {
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                const t = btn.dataset.delTag || '';
+                if (!t) return;
+                cfg.customChassisTags = (cfg.customChassisTags || []).filter(x => x !== t);
+                chassisState.delete(t);
+                _saveComfySettings();
+                renderChassisUi();
+            };
+        });
+    };
+    renderChassisUi();
+
+    root.querySelector('#mv-il-chassis-add')?.addEventListener('click', () => {
+        const inp = root.querySelector('#mv-il-chassis-new');
+        const val = (inp?.value || '').trim();
+        if (!val) return;
+        if (!Array.isArray(cfg.customChassisTags)) cfg.customChassisTags = [];
+        if (!cfg.customChassisTags.includes(val)) cfg.customChassisTags.push(val);
+        chassisState.add(val);
+        _saveComfySettings();
+        if (inp) inp.value = '';
+        renderChassisUi();
+    });
+
+    root.querySelector('#mv-il-chassis-save-char')?.addEventListener('click', () => {
+        const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar;
+        if (!ch) { _toast('warning', '请先选择要绑定的角色'); return; }
+        setCharChassisTags(cfg, cardId, ch, Array.from(chassisState));
+        _saveComfySettings();
+        renderCastTab();
+        _toast('success', `已保存「${ch}」的底盘标签（已同步到声线与正文生图）`);
+    });
+
+    if (!cfg.imgLabSliderValues || typeof cfg.imgLabSliderValues !== 'object') cfg.imgLabSliderValues = {};
+    const ilSliderVals = cfg.imgLabSliderValues;
+    _bindSliderLoraBoxEvents(root, {
+        cfg,
+        valuesObj: ilSliderVals,
+        prefix: 'mv-il',
+        onChange: () => _saveComfySettings(),
+        onReRender: () => renderImageTab(),
+    });
+    root.querySelector('#mv-il-slora-save-char')?.addEventListener('click', () => {
+        const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar;
+        if (!ch) { _toast('warning', '请先选择要绑定的角色'); return; }
+        setCharSliderLoraValues(cfg, cardId, ch, ilSliderVals);
+        _saveComfySettings();
+        _toast('success', `已保存「${ch}」的特殊滑块 LoRA（正文生图自动生效）`);
+    });
+
+    root.querySelector('#mv-il-bind-char')?.addEventListener('change', (e) => {
+        const ch = e.target.value || '';
+        chassisState.clear();
+        getCharChassisTags(cfg, cardId, ch).forEach(t => chassisState.add(t));
+        renderChassisUi();
+        const charVals = getCharSliderLoraValues(cfg, cardId, ch);
+        if (Object.keys(charVals).length) {
+            Object.keys(ilSliderVals).forEach(k => delete ilSliderVals[k]);
+            Object.assign(ilSliderVals, charVals);
+            _saveComfySettings();
+            renderImageTab();
+        }
+    });
+    promptEl?.addEventListener('input', () => {
+        _imgLabPrompt = promptEl.value;
+        _saveComfySettings();
+    });
+    root.querySelector('#mv-il-fill-tpl')?.addEventListener('click', () => {
+        _imgLabPrompt = cfg.portraitTemplate || '全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头';
+        if (promptEl) promptEl.value = _imgLabPrompt;
+        _saveComfySettings();
+    });
+
+    const refFileEl = root.querySelector('#mv-il-ref-file');
+    root.querySelector('#mv-il-ref-add')?.addEventListener('click', () => refFileEl?.click());
+    refFileEl?.addEventListener('change', () => {
+        const file = refFileEl.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            _imgLabRefDataUrl = String(reader.result || '');
+            renderImageTab();
+        };
+        reader.readAsDataURL(file);
+    });
+    root.querySelector('#mv-il-ref-clear')?.addEventListener('click', () => {
+        _imgLabRefDataUrl = '';
+        renderImageTab();
+    });
+
+    const bindSel = root.querySelector('#mv-il-bind-char');
+    bindSel?.addEventListener('change', () => {
+        _imgLabBindChar = bindSel.value;
+        _saveComfySettings();
+    });
+
+    root.querySelector('#mv-il-style-pick')?.addEventListener('click', () => _openStyleCatalogModal());
+    root.querySelector('#mv-il-style-clear')?.addEventListener('click', () => {
+        cfg.styleId = '';
+        cfg.styleName = '';
+        cfg.styleTag = '';
+        cfg.styleCleared = true;
+        _saveComfySettings();
+        renderImageTab();
+    });
+
+    const loraToggleBtn = root.querySelector('#mv-il-lora-toggle');
+    const loraBox = root.querySelector('#mv-il-lora-box');
+    const lora2Row = root.querySelector('#mv-il-lora2-row');
+    const loraSel = root.querySelector('#mv-il-lora');
+    const loraStr = root.querySelector('#mv-il-lora-str');
+    const lora2Sel = root.querySelector('#mv-il-lora2');
+    const lora2Str = root.querySelector('#mv-il-lora2-str');
+
+    loraToggleBtn?.addEventListener('click', () => {
+        cfg.loraEnabled = !cfg.loraEnabled;
+        loraToggleBtn.classList.toggle('is-active', Boolean(cfg.loraEnabled));
+        if (loraBox) loraBox.style.display = cfg.loraEnabled ? '' : 'none';
+        if (lora2Row) lora2Row.style.display = (cfg.loraEnabled && cfg.extraLora) ? '' : 'none';
+        _saveComfySettings();
+    });
+
+    loraSel?.addEventListener('change', () => {
+        cfg.extraLora = loraSel.value;
+        if (!cfg.extraLora) {
+            cfg.extraLora2 = '';
+            if (lora2Sel) lora2Sel.value = '';
+        }
+        if (lora2Row) lora2Row.style.display = (cfg.loraEnabled && cfg.extraLora) ? '' : 'none';
+        _saveComfySettings();
+    });
+    loraStr?.addEventListener('input', () => {
+        cfg.loraStrength = parseFloat(loraStr.value);
+        const v = root.querySelector('#mv-il-lora-str-val');
+        if (v) v.textContent = cfg.loraStrength.toFixed(2);
+        _saveComfySettings();
+    });
+
+    lora2Sel?.addEventListener('change', () => {
+        cfg.extraLora2 = lora2Sel.value;
+        _saveComfySettings();
+    });
+    lora2Str?.addEventListener('input', () => {
+        cfg.loraStrength2 = parseFloat(lora2Str.value);
+        const v = root.querySelector('#mv-il-lora2-str-val');
+        if (v) v.textContent = cfg.loraStrength2.toFixed(2);
+        _saveComfySettings();
+    });
+
+    const seedModeEl = root.querySelector('#mv-il-seed-mode');
+    const seedLockValEl = root.querySelector('#mv-il-seed-lock-val');
+    const seedNumEl = root.querySelector('#mv-il-seed-num');
+    seedModeEl?.addEventListener('change', () => {
+        cfg.seedMode = seedModeEl.value;
+        if (seedLockValEl) {
+            seedLockValEl.textContent = String(cfg.lastSeed || 4242);
+            seedLockValEl.style.display = cfg.seedMode === 'lock' ? '' : 'none';
+        }
+        if (seedNumEl) seedNumEl.style.display = cfg.seedMode === 'fixed' ? '' : 'none';
+        _saveComfySettings();
+    });
+    seedNumEl?.addEventListener('input', () => {
+        const n = parseInt(seedNumEl.value, 10);
+        if (Number.isFinite(n) && n >= 0) {
+            cfg.fixedSeed = n;
+            _saveComfySettings();
+        }
+    });
+    seedNumEl?.addEventListener('change', () => {
+        cfg.fixedSeed = parseInt(seedNumEl.value, 10) || 4242;
+        seedNumEl.value = String(cfg.fixedSeed);
+        _saveComfySettings();
+    });
+
+    const bindBarEl = root.querySelector('#mv-il-bind-bar');
+    const sizeEl = root.querySelector('#mv-il-size');
+    const customDimsBox = root.querySelector('#mv-il-custom-dims-box');
+    const wEl = root.querySelector('#mv-il-w');
+    const hEl = root.querySelector('#mv-il-h');
+    const topDimEl = root.querySelector('#mv-il-top-dim');
+    sizeEl?.addEventListener('change', () => {
+        cfg.sizePreset = sizeEl.value;
+        const isCustom = cfg.sizePreset === 'custom';
+        const preset = COMFY_SIZE_PRESETS.find(p => p.id === cfg.sizePreset);
+        if (preset && !isCustom) {
+            cfg.width = preset.width;
+            cfg.height = preset.height;
+            if (wEl) wEl.value = String(preset.width);
+            if (hEl) hEl.value = String(preset.height);
+        }
+        if (bindBarEl) bindBarEl.classList.toggle('is-custom-size', isCustom);
+        if (customDimsBox) customDimsBox.style.display = isCustom ? '' : 'none';
+        if (topDimEl) topDimEl.textContent = `${cfg.width || 768}×${cfg.height || 1024}`;
+        _saveComfySettings();
+    });
+    const syncCustomDims = (alignInput) => {
+        const w = alignDim16(wEl?.value, 768);
+        const h = alignDim16(hEl?.value, 1024);
+        cfg.width = w;
+        cfg.height = h;
+        if (alignInput) {
+            if (wEl) wEl.value = w;
+            if (hEl) hEl.value = h;
+        }
+        if (topDimEl) topDimEl.textContent = `${w}×${h}`;
+        _ctx.saveSettings();
+    };
+    wEl?.addEventListener('input', () => syncCustomDims(false));
+    hEl?.addEventListener('input', () => syncCustomDims(false));
+    wEl?.addEventListener('change', () => syncCustomDims(true));
+    hEl?.addEventListener('change', () => syncCustomDims(true));
+
+    const strEl = root.querySelector('#mv-il-str');
+    const fidEl = root.querySelector('#mv-il-fid');
+    strEl?.addEventListener('input', () => {
+        cfg.strength = parseFloat(strEl.value);
+        const v = root.querySelector('#mv-il-str-val');
+        if (v) v.textContent = cfg.strength.toFixed(2);
+        _saveComfySettings();
+    });
+    fidEl?.addEventListener('input', () => {
+        cfg.fidelity = parseFloat(fidEl.value);
+        const v = root.querySelector('#mv-il-fid-val');
+        if (v) v.textContent = cfg.fidelity.toFixed(2);
+        _saveComfySettings();
+    });
+
+    const genBtn = root.querySelector('#mv-il-gen-btn');
+    genBtn?.addEventListener('click', async () => {
+        const promptText = (promptEl?.value || '').trim();
+        if (!promptText) {
+            _toast('warning', '请先输入生图提示词');
+            return;
+        }
+        _imgLabPrompt = promptText;
+        _imgLabBusy = true;
+        genBtn.disabled = true;
+        genBtn.innerHTML = `${mvIcon('sparkle')}<span>显存切换并生图中...</span>`;
+
+        try {
+            const activePresetId = sizeEl?.value || cfg.sizePreset;
+            cfg.sizePreset = activePresetId;
+            const curPreset = COMFY_SIZE_PRESETS.find(p => p.id === activePresetId);
+            const w = curPreset && curPreset.id !== 'custom' ? curPreset.width : alignDim16(wEl?.value ?? cfg.width, 768);
+            const h = curPreset && curPreset.id !== 'custom' ? curPreset.height : alignDim16(hEl?.value ?? cfg.height, 1024);
+            cfg.width = w;
+            cfg.height = h;
+            const hasRef = Boolean(_imgLabRefDataUrl);
+            const built = buildComfyWorkflow(cfg, {
+                prompt: promptText,
+                chassisTags: Array.from(chassisState),
+                sliderValues: ilSliderVals,
+                width: w,
+                height: h,
+                disableReference: !hasRef,
+            });
+            cfg.lastSeed = built.seed;
+            _saveComfySettings();
+
+            const res = await generateComfyImage(sidecarOrigin, {
+                comfyui_origin: cfg.origin || 'http://127.0.0.1:8188',
+                workflow: built.workflow,
+                reference_image_b64: hasRef ? _imgLabRefDataUrl : '',
+                free_after: true,
+            });
+            _imgLabResultUrl = `data:${res.mime || 'image/png'};base64,${res.image_b64}`;
+            _imgLabResultSeed = built.seed;
+            _toast('success', `生成完成（Seed ${built.seed}）`);
+        } catch (err) {
+            _toast('error', `生图失败: ${err.message}`);
+        } finally {
+            _imgLabBusy = false;
+            renderImageTab();
+        }
+    });
+
+    root.querySelector('#mv-il-bind-btn')?.addEventListener('click', async () => {
+        const targetChar = bindSel?.value || _imgLabBindChar;
+        if (!targetChar || !_imgLabResultUrl) return;
+        const btn = root.querySelector('#mv-il-bind-btn');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await saveCardPortrait(sidecarOrigin, {
+                cardId,
+                charName: targetChar,
+                imageB64: _imgLabResultUrl,
+                autoMatting: true,
+            });
+            if (chassisState.size > 0) {
+                setCharChassisTags(cfg, cardId, targetChar, Array.from(chassisState));
+                _saveComfySettings();
+            }
+            await _refreshPortraitsCache(true);
+            renderCastTab();
+            renderImageTab();
+            if (res?.matting_note) _toast('warning', `已绑定给「${targetChar}」，抠图提示: ${res.matting_note}`);
+            else _toast('success', `已将当前图绑定为「${targetChar}」的角色立绘并完成抠图`);
+        } catch (err) {
+            _toast('error', `绑定失败: ${err.message}`);
+            if (btn) btn.disabled = false;
+        }
+    });
+}
+
+let _imgLabLibTarget = null;
+let _libActiveFolder = '';
+
+let _libCols = 3;
+let _libSearch = '';
+let _libJobPollTimer = null;
+
+async function _renderPortraitLibraryView(root) {
+    if (!root) return;
+    const sidecarOrigin = getSidecarOrigin(_ctx?.getSettings?.());
+    const cardId = typeof _ctx?.getCardId === 'function' ? _ctx.getCardId() : 'default';
+    const characters = _ctx?.getMergedCharacterList?.()?.map(c => c.name) || [];
+
+    root.innerHTML = `
+        <div class="mv-lib-topbar">
+            <span class="mv-lib-title">角色立绘库</span>
+            <input type="search" id="mv-lib-search" class="mv-studio-input mv-lib-search" placeholder="搜索已下载角色..." value="${_esc(_libSearch)}">
+            <div class="mv-lib-cols-seg" id="mv-lib-cols" title="每行显示数量">
+                <button type="button" class="mv-lib-col-btn${_libCols === 2 ? ' is-active' : ''}" data-cols="2">2列</button>
+                <button type="button" class="mv-lib-col-btn${_libCols === 3 ? ' is-active' : ''}" data-cols="3">3列</button>
+                <button type="button" class="mv-lib-col-btn${_libCols === 4 ? ' is-active' : ''}" data-cols="4">4列</button>
+            </div>
+            <button type="button" class="mv-pill-btn mv-pill-primary mv-lib-wb-btn" id="mv-il-enter-workbench">${mvIcon('sparkle')}<span>工作台</span></button>
+        </div>
+
+        <div id="mv-lib-job-bar" class="mv-lib-job-bar" style="display:none;">
+            <div class="mv-lib-job-info">
+                <span id="mv-lib-job-text">采集中...</span>
+                <div class="mv-lib-job-track"><div class="mv-lib-job-fill" id="mv-lib-job-fill"></div></div>
+            </div>
+            <button type="button" class="mv-pill-btn mv-pill-ghost mv-btn-danger" id="mv-lib-job-cancel">终止</button>
+        </div>
+
+        <div class="mv-lib-bgm-bar">
+            <div class="mv-lib-bgm-input-wrap">
+                <input type="text" id="mv-lib-bgm-q" class="mv-studio-input mv-lib-bgm-input" placeholder="粘贴 Bangumi 作品/角色链接或搜作品名...">
+                <button type="button" class="mv-pill-btn mv-pill-primary mv-lib-bgm-inbtn" id="mv-lib-bgm-go">${mvIcon('sparkle')}<span>采集</span></button>
+            </div>
+            <button type="button" class="mv-pill-btn mv-pill-ghost mv-lib-fanshu-btn" id="mv-lib-fanshu-btn" title="打开或复制 Bangumi 番组计划地址">番薯</button>
+        </div>
+        <div id="mv-lib-bgm-panel" style="display:none;"></div>
+
+        <div class="mv-lib-folder-bar">
+            <div class="mv-lib-folder-pills" id="mv-lib-folders"></div>
+            <div class="mv-lib-folder-ops">
+                <button type="button" class="mv-bare-text-btn" id="mv-lib-new-folder">+ 新建分类</button>
+                <button type="button" class="mv-bare-text-btn" id="mv-lib-upload-local">${mvIcon('upload')} 上传</button>
+                <input type="file" id="mv-lib-local-file" accept="image/*" style="display:none;">
+            </div>
+        </div>
+        <div id="mv-lib-grid" class="mv-lib-grid" data-cols="${_libCols}" style="--mv-lib-cols:${_libCols};max-height:none;"><div class="mv-ph-empty">加载中...</div></div>
+    `;
+
+    root.querySelector('#mv-il-enter-workbench').onclick = () => {
+        _imgLabViewMode = 'workbench';
+        renderImageTab();
+    };
+
+    const modal = root;
+    const foldersEl = modal.querySelector('#mv-lib-folders');
+    const gridEl = modal.querySelector('#mv-lib-grid');
+    const bgmPanel = modal.querySelector('#mv-lib-bgm-panel');
+    const jobBar = modal.querySelector('#mv-lib-job-bar');
+    const jobText = modal.querySelector('#mv-lib-job-text');
+    const jobFill = modal.querySelector('#mv-lib-job-fill');
+    let _currentFolderItems = [];
+
+    modal.querySelectorAll('.mv-lib-col-btn').forEach(btn => {
+        btn.onclick = () => {
+            _libCols = Number(btn.dataset.cols) || 3;
+            gridEl.style.setProperty('--mv-lib-cols', String(_libCols));
+            gridEl.dataset.cols = String(_libCols);
+            modal.querySelectorAll('.mv-lib-col-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+            renderGridItems();
+        };
+    });
+
+    const openLibraryCharModal = (initialItem) => {
+        let it = initialItem;
+        const oldM = document.getElementById('mv-lib-char-modal');
+        if (oldM) oldM.remove();
+
+        const cm = document.createElement('div');
+        cm.id = 'mv-lib-char-modal';
+        cm.className = 'mv-comfy-modal-backdrop';
+        document.body.appendChild(cm);
+        const closeCm = () => cm.remove();
+        cm.addEventListener('click', e => { if (e.target === cm) closeCm(); });
+
+        const renderModalContent = (keepSelectedUrl = '') => {
+            const ts = Date.now();
+            const stands = it.stands || [];
+            const albums = it.albums || [];
+            const allMedia = [];
+            stands.forEach(st => allMedia.push({ kind: 'stand', id: st.stand_id, url: `${sidecarOrigin}${st.original_url}?v=${ts}`, active: st.stand_id === it.active_stand }));
+            albums.forEach(al => allMedia.push({ kind: 'album', id: al.album_id, url: `${sidecarOrigin}${al.url}?v=${ts}`, active: false }));
+            const initialUrl = keepSelectedUrl || (it.promo_url ? `${sidecarOrigin}${it.promo_url}?v=${ts}` : '') || (allMedia[0]?.url || '');
+            let selectedMedia = allMedia.find(m => m.url.split('?')[0] === initialUrl.split('?')[0]) || allMedia[0] || { kind: 'stand', id: it.active_stand, url: initialUrl };
+            const boundChar = (it.bound_cards && it.bound_cards[cardId]) || '';
+            const bindCharOpts = characters.map(c => `<option value="${_esc(c)}"${c === boundChar ? ' selected' : ''}>${_esc(c)}</option>`).join('');
+
+            cm.innerHTML = `
+                <div class="mv-comfy-modal mv-lib-detail-modal">
+                    <div class="mv-comfy-modal-head">
+                        <span>${_esc(it.char_name)}${boundChar ? ` · 已绑定「${_esc(boundChar)}」` : ''}</span>
+                        <button type="button" class="mv-circle-btn" id="mv-lcm-close">${mvIcon('close')}</button>
+                    </div>
+                    <div class="mv-comfy-modal-body">
+                        <div class="mv-lcm-preview-wrap">
+                            <img id="mv-lcm-main-img" src="${_esc(initialUrl)}" alt="${_esc(it.char_name)}">
+                        </div>
+                        ${allMedia.length ? `
+                            <div class="mv-lcm-strip" id="mv-lcm-strip">
+                                ${allMedia.map((m, i) => `
+                                    <div class="mv-lcm-thumb${m.active ? ' is-active' : ''}${m.id === selectedMedia.id && m.kind === selectedMedia.kind ? ' is-selected' : (i === 0 && !m.active ? ' is-selected' : '')}" data-kind="${m.kind}" data-id="${_esc(m.id)}" data-url="${_esc(m.url)}" title="${m.kind === 'stand' ? '3:4 白底参考立绘' : '相册原图'}">
+                                        <img src="${_esc(m.url)}" alt="">
+                                        ${m.kind === 'stand' ? '<span class="mv-lcm-tag">立绘</span>' : ''}
+                                        ${m.kind === 'stand' && stands.length > 1 ? `<button type="button" class="mv-lib-stand-del" data-sid="${_esc(m.id)}" title="删除此立绘">×</button>` : ''}
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+                        <div class="mv-lcm-role-btns">
+                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-set-stand">设为白底参考立绘 (3:4+抠图)</button>
+                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-set-promo">设为图库封面图</button>
+                        </div>
+                        <div class="mv-lcm-bottom-actions">
+                            ${characters.length ? `
+                                <div class="mv-lib-bind-row" style="flex:1;min-width:170px;">
+                                    <select class="mv-studio-select mv-lib-bind-sel" id="mv-lcm-bind-sel">${bindCharOpts}</select>
+                                    <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-lcm-bind-go">绑定到声线</button>
+                                </div>
+                            ` : ''}
+                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-redraw">${mvIcon('sparkle')} 送入工作台二改</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            cm.querySelector('#mv-lcm-close').onclick = closeCm;
+            const mainImg = cm.querySelector('#mv-lcm-main-img');
+            const refreshModalInPlace = async (nextKeepUrl = '') => {
+                await loadFolderItems(_libActiveFolder);
+                const fresh = _currentFolderItems.find(x => x.char_key === it.char_key);
+                if (fresh) {
+                    it = fresh;
+                    renderModalContent(nextKeepUrl);
+                } else {
+                    closeCm();
+                }
+            };
+
+            cm.querySelectorAll('.mv-lcm-thumb').forEach(th => {
+                th.onclick = async (e) => {
+                    if (e.target.closest('.mv-lib-stand-del')) return;
+                    selectedMedia = { kind: th.dataset.kind, id: th.dataset.id, url: th.dataset.url };
+                    if (mainImg && th.dataset.url) mainImg.src = th.dataset.url;
+                    cm.querySelectorAll('.mv-lcm-thumb').forEach(x => x.classList.toggle('is-selected', x === th));
+                    if (th.dataset.kind === 'stand') {
+                        await activateLibraryStand(sidecarOrigin, { folder_name: _libActiveFolder, char_key: it.char_key, stand_id: th.dataset.id });
+                        it.active_stand = th.dataset.id;
+                    }
+                };
+            });
+            cm.querySelectorAll('.mv-lib-stand-del').forEach(delBtn => {
+                delBtn.onclick = async (e) => {
+                    e.stopPropagation();
+                    if (!confirm('删除这张立绘？')) return;
+                    await deleteLibraryItem(sidecarOrigin, _libActiveFolder, it.char_key, delBtn.dataset.sid);
+                    _toast('success', '已删除该立绘');
+                    await refreshModalInPlace();
+                };
+            });
+            cm.querySelector('#mv-lcm-set-stand').onclick = async () => {
+                const btn = cm.querySelector('#mv-lcm-set-stand');
+                btn.disabled = true;
+                try {
+                    if (selectedMedia.kind === 'album') {
+                        const res = await setLibraryItemFromAlbum(sidecarOrigin, {
+                            folder_name: _libActiveFolder,
+                            char_key: it.char_key,
+                            album_id: selectedMedia.id,
+                            role: 'stand',
+                            normalize_3_4: true,
+                            auto_matting: true,
+                        });
+                        _toast(res?.already_exists ? 'info' : 'success', res?.already_exists ? '该图已设为立绘，已为您切换为当前立绘' : '已设为 3:4 白底参考立绘并完成抠图');
+                    } else {
+                        await activateLibraryStand(sidecarOrigin, { folder_name: _libActiveFolder, char_key: it.char_key, stand_id: selectedMedia.id });
+                        _toast('success', '已切换为当前白底参考立绘');
+                    }
+                    await refreshModalInPlace(mainImg?.src || '');
+                } catch (err) {
+                    _toast('error', `设置失败: ${err.message}`);
+                    btn.disabled = false;
+                }
+            };
+            cm.querySelector('#mv-lcm-set-promo').onclick = async () => {
+                const btn = cm.querySelector('#mv-lcm-set-promo');
+                btn.disabled = true;
+                try {
+                    if (selectedMedia.kind === 'album') {
+                        await setLibraryItemFromAlbum(sidecarOrigin, {
+                            folder_name: _libActiveFolder,
+                            char_key: it.char_key,
+                            album_id: selectedMedia.id,
+                            role: 'promo',
+                        });
+                    } else {
+                        await saveLibraryItem(sidecarOrigin, {
+                            folder_name: _libActiveFolder,
+                            char_name: it.char_name,
+                            image_b64: await fetch(selectedMedia.url).then(r => r.blob()).then(b => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result || '')); fr.readAsDataURL(b); })),
+                            normalize_3_4: false,
+                            auto_matting: false,
+                            as_promo: true,
+                        });
+                    }
+                    _toast('success', '已更新图库封面图');
+                    await refreshModalInPlace();
+                } catch (err) {
+                    _toast('error', `设置失败: ${err.message}`);
+                    btn.disabled = false;
+                }
+            };
+            cm.querySelector('#mv-lcm-bind-go')?.addEventListener('click', async () => {
+                const targetChar = cm.querySelector('#mv-lcm-bind-sel')?.value || '';
+                if (!targetChar) return;
+                const btn = cm.querySelector('#mv-lcm-bind-go');
+                btn.disabled = true;
+                try {
+                    await bindLibraryItemToCard(sidecarOrigin, {
+                        folder_name: _libActiveFolder,
+                        char_key: it.char_key,
+                        stand_id: selectedMedia.kind === 'stand' ? selectedMedia.id : it.active_stand,
+                        card_id: cardId,
+                        target_char_name: targetChar,
+                        auto_matting: true,
+                    });
+                    await _refreshPortraitsCache(true);
+                    renderCastTab();
+                    _toast('success', `已绑定给「${targetChar}」`);
+                    await refreshModalInPlace(mainImg?.src || '');
+                } catch (err) {
+                    _toast('error', `绑定失败: ${err.message}`);
+                    btn.disabled = false;
+                }
+            });
+            cm.querySelector('#mv-lcm-redraw').onclick = async () => {
+                const imgSrc = mainImg?.src || selectedMedia.url;
+                if (!imgSrc) return;
+                try {
+                    const resp = await fetch(imgSrc);
+                    const blob = await resp.blob();
+                    const dataUrl = await new Promise((resolve) => {
+                        const r = new FileReader();
+                        r.onload = () => resolve(String(r.result || ''));
+                        r.readAsDataURL(blob);
+                    });
+                    const cfg = _getComfyCfg();
+                    _imgLabRefDataUrl = dataUrl;
+                    _imgLabLibTarget = { folderName: _libActiveFolder, charName: it.char_name || '' };
+                    _imgLabPrompt = cfg.portraitTemplate || '全身立绘，正面站姿，双手自然下垂，纯色干净背景，五官清晰，平视镜头';
+                    cfg.sizePreset = '768x1024';
+                    cfg.width = 768;
+                    cfg.height = 1024;
+                    _saveComfySettings();
+                    closeCm();
+                    _imgLabViewMode = 'workbench';
+                    renderImageTab();
+                    _toast('info', `已将「${it.char_name}」挂入参考，生成后可点「存回」`);
+                } catch (err) {
+                    _toast('error', `载入二改失败: ${err.message}`);
+                }
+            };
+        };
+
+        renderModalContent();
+    };
+
+    const renderGridItems = () => {
+        const q = _libSearch.trim().toLowerCase();
+        const items = q
+            ? _currentFolderItems.filter(it => String(it.char_name || '').toLowerCase().includes(q))
+            : _currentFolderItems;
+        if (!items.length) {
+            gridEl.innerHTML = `<div class="mv-ph-empty">${q ? '没有匹配的角色' : '该分类暂无立绘，可用上方 Bangumi 采集或点「上传」。'}</div>`;
+            return;
+        }
+        const ts = Date.now();
+        const maxThumbs = _libCols === 2 ? 5 : (_libCols === 3 ? 3 : 0);
+        gridEl.innerHTML = items.map((it, idx) => {
+            const coverUrl = it.promo_url ? `${sidecarOrigin}${it.promo_url}?v=${ts}` : '';
+            const boundChar = (it.bound_cards && it.bound_cards[cardId]) || '';
+            const stands = it.stands || [];
+            const albums = it.albums || [];
+            const activeStand = stands.find(s => s.stand_id === it.active_stand) || stands[0];
+            const avatarUrl = activeStand?.cutout_url
+                ? `${sidecarOrigin}${activeStand.cutout_url}?v=${ts}`
+                : (activeStand?.original_url ? `${sidecarOrigin}${activeStand.original_url}?v=${ts}` : coverUrl);
+            const miniThumbs = [];
+            stands.forEach(st => miniThumbs.push(`${sidecarOrigin}${st.original_url}?v=${ts}`));
+            albums.forEach(al => miniThumbs.push(`${sidecarOrigin}${al.url}?v=${ts}`));
+            const uniqueThumbs = maxThumbs > 0 ? [...new Set(miniThumbs)].slice(0, maxThumbs) : [];
+            const hasFiveFade = _libCols === 2 && uniqueThumbs.length === 5;
+
+            return `
+                <div class="mv-lib-card" data-idx="${idx}" data-ck="${_esc(it.char_key)}">
+                    <div class="mv-lib-media-wrap">
+                        ${coverUrl ? `<img class="mv-lib-main-preview" src="${_esc(coverUrl)}" alt="${_esc(it.char_name)}" loading="lazy">` : '<div class="mv-lib-empty-box">暂无图片</div>'}
+                        ${boundChar ? `<span class="mv-lib-bound-tag" title="已绑定给 ${_esc(boundChar)}">${_esc(boundChar)}</span>` : ''}
+                        <button type="button" class="mv-ph-del-btn mv-lib-char-del" data-ck="${_esc(it.char_key)}" data-cname="${_esc(it.char_name)}" title="删除此角色">${mvIcon('trash')}</button>
+                        ${uniqueThumbs.length > 1 ? `
+                            <div class="mv-lib-mini-thumbs${hasFiveFade ? ' is-edge-fade' : ''}">
+                                ${uniqueThumbs.map(u => `<img src="${_esc(u)}" alt="" loading="lazy">`).join('')}
+                            </div>
+                        ` : ''}
+                    </div>
+                    <div class="mv-lib-card-footer">
+                        <div class="mv-lib-footer-left">
+                            ${avatarUrl ? `<span class="mv-lib-avatar-wrap"><img class="mv-lib-avatar" src="${_esc(avatarUrl)}" alt="" loading="lazy"></span>` : ''}
+                            <span class="mv-lib-fname" title="${_esc(it.char_name)}">${_esc(it.char_name)}</span>
+                        </div>
+                        <span class="mv-lib-more-dots" aria-hidden="true">•••</span>
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        gridEl.querySelectorAll('.mv-lib-card').forEach(cardEl => {
+            cardEl.onclick = (e) => {
+                if (e.target.closest('.mv-lib-char-del')) return;
+                const it = items[Number(cardEl.dataset.idx)];
+                if (it) openLibraryCharModal(it);
+            };
+        });
+        gridEl.querySelectorAll('.mv-lib-char-del').forEach(btn => {
+            btn.onclick = async (e) => {
+                e.stopPropagation();
+                if (!confirm(`确定删除角色「${btn.dataset.cname}」及其全部图片吗？`)) return;
+                await deleteLibraryItem(sidecarOrigin, _libActiveFolder, btn.dataset.ck);
+                await refreshLibrary();
+            };
+        });
+    };
+
+    modal.querySelector('#mv-lib-search')?.addEventListener('input', (e) => {
+        _libSearch = e.target.value || '';
+        renderGridItems();
+    });
+
+    const loadFolderItems = async (folder) => {
+        _libActiveFolder = folder;
+        gridEl.innerHTML = '<div class="mv-ph-empty">加载中...</div>';
+        try {
+            const res = await fetchLibraryItems(sidecarOrigin, folder);
+            _currentFolderItems = Array.isArray(res?.items) ? res.items : [];
+            renderGridItems();
+        } catch (err) {
+            gridEl.innerHTML = `<div class="mv-ph-empty">加载立绘库失败: ${_esc(err.message)}</div>`;
+        }
+    };
+
+    const refreshLibrary = async () => {
+        try {
+            const res = await fetchLibraryFolders(sidecarOrigin);
+            const folders = Array.isArray(res?.folders) ? res.folders : [];
+            if (!folders.length) {
+                foldersEl.innerHTML = '<span style="font-size:0.78em;opacity:0.7;">暂无分类文件夹</span>';
+                gridEl.innerHTML = '<div class="mv-ph-empty">请先新建分类或直接用 Bangumi 采集。</div>';
+                return;
+            }
+            if (!_libActiveFolder || !folders.some(f => f.name === _libActiveFolder)) {
+                _libActiveFolder = folders[0].name;
+            }
+            foldersEl.innerHTML = folders.map(f => `
+                <span class="mv-lib-ftab${f.name === _libActiveFolder ? ' is-active' : ''}" data-folder="${_esc(f.name)}">
+                    <span>${_esc(f.name)} (${f.count})</span>
+                    <button type="button" class="mv-lib-fdel" data-del-folder="${_esc(f.name)}" title="删除分类">×</button>
+                </span>
+            `).join('');
+            foldersEl.querySelectorAll('.mv-lib-ftab').forEach(tab => {
+                tab.onclick = (e) => {
+                    if (e.target.closest('.mv-lib-fdel')) return;
+                    _libActiveFolder = tab.dataset.folder;
+                    foldersEl.querySelectorAll('.mv-lib-ftab').forEach(t => t.classList.toggle('is-active', t === tab));
+                    loadFolderItems(_libActiveFolder);
+                };
+            });
+            foldersEl.querySelectorAll('.mv-lib-fdel').forEach(btn => {
+                btn.onclick = async (e) => {
+                    e.stopPropagation();
+                    const fn = btn.dataset.delFolder;
+                    if (!confirm(`确定删除整个「${fn}」分类文件夹及里面所有立绘吗？`)) return;
+                    await deleteLibraryFolder(sidecarOrigin, fn);
+                    if (_libActiveFolder === fn) _libActiveFolder = '';
+                    await refreshLibrary();
+                };
+            });
+            await loadFolderItems(_libActiveFolder);
+        } catch (err) {
+            gridEl.innerHTML = `<div class="mv-ph-empty">连接侧车立绘库失败: ${_esc(err.message)}（请先重启新版侧车）</div>`;
+        }
+    };
+
+    modal.querySelector('#mv-lib-new-folder').onclick = async () => {
+        const fn = (prompt('输入新分类文件夹名称（如：罗小黑战记）：', '') || '').trim();
+        if (!fn) return;
+        await createLibraryFolder(sidecarOrigin, fn);
+        _libActiveFolder = fn;
+        await refreshLibrary();
+    };
+
+    const localInp = modal.querySelector('#mv-lib-local-file');
+    modal.querySelector('#mv-lib-upload-local').onclick = () => localInp.click();
+    localInp.onchange = () => {
+        const file = localInp.files?.[0];
+        localInp.value = '';
+        if (!file) return;
+        const folder = _libActiveFolder || (prompt('保存到哪个分类文件夹：', '默认分类') || '').trim();
+        if (!folder) return;
+        const cname = (prompt('输入角色名称：', file.name.replace(/\.[^.]+$/, '')) || '').trim();
+        if (!cname) return;
+        const r = new FileReader();
+        r.onload = async () => {
+            await saveLibraryItem(sidecarOrigin, {
+                folder_name: folder,
+                char_name: cname,
+                image_b64: String(r.result || ''),
+                normalize_3_4: true,
+                auto_matting: true,
+            });
+            _libActiveFolder = folder;
+            await refreshLibrary();
+            _toast('success', `已存入「${folder} / ${cname}」并标准化为 3:4`);
+        };
+        r.readAsDataURL(file);
+    };
+
+    const runBgmInspect = async (qOverride = '') => {
+        const qInp = modal.querySelector('#mv-lib-bgm-q');
+        const q = (qOverride || qInp?.value || '').trim();
+        if (!q) return;
+        const goBtn = modal.querySelector('#mv-lib-bgm-go');
+        goBtn.disabled = true;
+        bgmPanel.style.display = '';
+        bgmPanel.innerHTML = '<div class="mv-ph-empty">正在从 Bangumi 读取数据...</div>';
+        try {
+            const res = await bgmInspect(sidecarOrigin, q);
+            if (res.mode === 'search') {
+                const subs = res.subjects || [];
+                if (!subs.length) {
+                    bgmPanel.innerHTML = '<div class="mv-ph-empty">未找到匹配作品。</div>';
+                    return;
+                }
+                bgmPanel.innerHTML = `
+                    <div class="mv-lib-bgm-list">
+                        ${subs.map(s => `
+                            <button type="button" class="mv-lib-bgm-sub-btn" data-sid="${s.id}">
+                                ${s.image_url ? `<img src="${_esc(s.image_url)}" alt="">` : ''}
+                                <span>${_esc(s.name_cn || s.name)}</span>
+                            </button>
+                        `).join('')}
+                    </div>
+                `;
+                bgmPanel.querySelectorAll('.mv-lib-bgm-sub-btn').forEach(b => {
+                    b.onclick = () => runBgmInspect(`https://bangumi.tv/subject/${b.dataset.sid}`);
+                });
+                return;
+            }
+            const items = res.items || [];
+            const defFolder = res.folder_name || _libActiveFolder || 'Bangumi采集';
+            bgmPanel.innerHTML = `
+                <div class="mv-lib-bgm-res-head">
+                    <span>共识别 ${items.length} 位角色</span>
+                    <div style="display:flex;gap:4px;">
+                        <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-bgm-sel-all">全选</button>
+                        <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-bgm-sel-none">取消全选</button>
+                    </div>
+                    <input type="text" id="mv-bgm-folder" class="mv-studio-input" value="${_esc(defFolder)}" placeholder="目标分类文件夹">
+                    <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-bgm-import-go">一键采集选中</button>
+                </div>
+                <div class="mv-lib-bgm-chars">
+                    ${items.map((it, i) => `
+                        <label class="mv-lib-bgm-char">
+                            <input type="checkbox" class="mv-bgm-chk" data-idx="${i}" checked>
+                            ${it.image_url ? `<img src="${_esc(it.image_url)}" alt="">` : ''}
+                            <span>${_esc(it.char_name)}</span>
+                        </label>
+                    `).join('')}
+                </div>
+            `;
+            bgmPanel.querySelector('#mv-bgm-sel-all').onclick = () => {
+                bgmPanel.querySelectorAll('.mv-bgm-chk').forEach(el => { el.checked = true; });
+            };
+            bgmPanel.querySelector('#mv-bgm-sel-none').onclick = () => {
+                bgmPanel.querySelectorAll('.mv-bgm-chk').forEach(el => { el.checked = false; });
+            };
+            bgmPanel.querySelector('#mv-bgm-import-go').onclick = async () => {
+                const impBtn = bgmPanel.querySelector('#mv-bgm-import-go');
+                const folderName = bgmPanel.querySelector('#mv-bgm-folder').value.trim() || defFolder;
+                const picked = Array.from(bgmPanel.querySelectorAll('.mv-bgm-chk:checked')).map(el => items[Number(el.dataset.idx)]).filter(Boolean);
+                if (!picked.length) return;
+                impBtn.disabled = true;
+                try {
+                    const startRes = await bgmImportStart(sidecarOrigin, { folder_name: folderName, items: picked, auto_matting: true, normalize_3_4: true });
+                    _libActiveFolder = startRes?.job?.folder_name || folderName;
+                    bgmPanel.style.display = 'none';
+                    _toast('info', `已开始后台采集「${_libActiveFolder}」，切换页面也不会中断`);
+                    startJobPolling();
+                } catch (err) {
+                    _toast('error', `启动采集失败: ${err.message}`);
+                    impBtn.disabled = false;
+                }
+            };
+        } catch (err) {
+            bgmPanel.innerHTML = `<div class="mv-ph-empty">Bangumi 读取失败: ${_esc(err.message)}</div>`;
+        } finally {
+            goBtn.disabled = false;
+        }
+    };
+
+    const syncJobBar = async () => {
+        try {
+            const st = await bgmImportStatus(sidecarOrigin);
+            const job = st?.job;
+            if (job?.running) {
+                jobBar.style.display = 'flex';
+                const pct = job.total > 0 ? Math.round((job.done / job.total) * 100) : 0;
+                jobText.textContent = `后台采集中「${job.folder_name}」 ${job.done}/${job.total}${job.current_char ? ` · ${job.current_char}` : ''}`;
+                if (jobFill) jobFill.style.width = `${pct}%`;
+                return true;
+            }
+            if (jobBar.style.display !== 'none') {
+                jobBar.style.display = 'none';
+                await refreshLibrary();
+            }
+        } catch {}
+        return false;
+    };
+
+    const startJobPolling = () => {
+        if (_libJobPollTimer) clearInterval(_libJobPollTimer);
+        syncJobBar();
+        _libJobPollTimer = setInterval(async () => {
+            if (!document.body.contains(jobBar)) {
+                clearInterval(_libJobPollTimer);
+                _libJobPollTimer = null;
+                return;
+            }
+            const stillRunning = await syncJobBar();
+            if (!stillRunning) {
+                clearInterval(_libJobPollTimer);
+                _libJobPollTimer = null;
+            }
+        }, 1200);
+    };
+
+    modal.querySelector('#mv-lib-job-cancel').onclick = async () => {
+        await bgmImportCancel(sidecarOrigin);
+        _toast('info', '正在终止采集，已完成的角色会保留');
+    };
+    modal.querySelector('#mv-lib-fanshu-btn')?.addEventListener('click', () => {
+        const oldF = document.getElementById('mv-fanshu-modal');
+        if (oldF) oldF.remove();
+        const fm = document.createElement('div');
+        fm.id = 'mv-fanshu-modal';
+        fm.className = 'mv-comfy-modal-backdrop';
+        fm.innerHTML = `
+            <div class="mv-comfy-modal" style="max-width:340px;width:min(90vw,340px);">
+                <div class="mv-comfy-modal-head">
+                    <span>Bangumi 番组计划</span>
+                    <button type="button" class="mv-circle-btn" id="mv-fs-close">${mvIcon('close')}</button>
+                </div>
+                <div class="mv-comfy-modal-body" style="display:flex;flex-direction:column;gap:8px;">
+                    <div style="font-size:0.8em;opacity:0.78;line-height:1.45;">在番组计划网页找到作品或角色页，复制地址栏链接贴入即可采集。</div>
+                    <a class="mv-pill-btn mv-pill-primary" href="https://bangumi.tv" target="_blank" rel="noopener noreferrer" style="justify-content:center;text-decoration:none;">在浏览器打开 Bangumi ↗</a>
+                    <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-fs-copy" style="justify-content:center;">复制首页地址 (bangumi.tv)</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(fm);
+        fm.querySelector('#mv-fs-close').onclick = () => fm.remove();
+        fm.addEventListener('click', e => { if (e.target === fm) fm.remove(); });
+        fm.querySelector('#mv-fs-copy').onclick = async () => {
+            try {
+                await navigator.clipboard.writeText('https://bangumi.tv');
+                _toast('success', '已复制 https://bangumi.tv');
+            } catch {
+                _toast('info', 'https://bangumi.tv');
+            }
+            fm.remove();
+        };
+    });
+    modal.querySelector('#mv-lib-bgm-go').onclick = () => runBgmInspect();
+    modal.querySelector('#mv-lib-bgm-q').onkeydown = (e) => { if (e.key === 'Enter') runBgmInspect(); };
+
+    await refreshLibrary();
+    if (await syncJobBar()) startJobPolling();
+}
+
+async function _openPortraitHistoryModal(charName) {
+    const sidecarOrigin = getSidecarOrigin(_ctx?.getSettings?.());
+    const cardId = typeof _ctx?.getCardId === 'function' ? _ctx.getCardId() : 'default';
+    const existing = document.getElementById('mv-portrait-history-modal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'mv-portrait-history-modal';
+    modal.className = 'mv-comfy-modal-backdrop';
+    modal.innerHTML = `
+        <div class="mv-comfy-modal mv-ph-modal">
+            <div class="mv-comfy-modal-head">
+                <span>历史立绘池 · ${_esc(charName)}</span>
+                <button type="button" class="mv-circle-btn" id="mv-ph-close">${mvIcon('close')}</button>
+            </div>
+            <div class="mv-comfy-modal-body">
+                <div class="mv-ph-tip">横向滑动选择历史立绘（自动成对管理原立绘与透明抠图）；点击删除将从本地文件夹永久移除。</div>
+                <div class="mv-ph-strip" id="mv-ph-strip"><div class="mv-ph-empty">加载中...</div></div>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+    const close = () => modal.remove();
+    modal.querySelector('#mv-ph-close').onclick = close;
+    modal.addEventListener('click', e => { if (e.target === modal) close(); });
+
+    const strip = modal.querySelector('#mv-ph-strip');
+    const renderItems = async () => {
+        try {
+            const res = await fetchPortraitHistory(sidecarOrigin, cardId, charName);
+            const items = Array.isArray(res?.items) ? res.items : [];
+            if (!items.length) {
+                strip.innerHTML = '<div class="mv-ph-empty">暂无历史立绘，可去「图坊」生成或绑定新立绘。</div>';
+                return;
+            }
+            const ts = Date.now();
+            strip.innerHTML = items.map(it => {
+                const imgUrl = `${sidecarOrigin}${it.original_url}&v=${ts}`;
+                return `
+                    <div class="mv-ph-card${it.is_active ? ' is-active' : ''}" data-ver="${_esc(it.version_id)}">
+                        <div class="mv-ph-thumb-wrap">
+                            <img src="${_esc(imgUrl)}" alt="立绘" loading="lazy">
+                            ${it.is_active ? '<span class="mv-ph-active-tag">使用中</span>' : ''}
+                            <button type="button" class="mv-ph-del-btn" data-ver="${_esc(it.version_id)}" title="永久删除此立绘">${mvIcon('trash')}</button>
+                        </div>
+                        <button type="button" class="mv-pill-btn ${it.is_active ? 'mv-pill-ghost' : 'mv-pill-primary'} mv-ph-use-btn" data-ver="${_esc(it.version_id)}" ${it.is_active ? 'disabled' : ''}>
+                            ${it.is_active ? '当前立绘' : '设为当前'}
+                        </button>
+                    </div>
+                `;
+            }).join('');
+
+            strip.querySelectorAll('.mv-ph-use-btn').forEach(btn => {
+                btn.onclick = async () => {
+                    const ver = btn.dataset.ver;
+                    if (!ver) return;
+                    btn.disabled = true;
+                    btn.textContent = '切换中...';
+                    try {
+                        await activatePortraitHistory(sidecarOrigin, { cardId, charName, versionId: ver });
+                        await _refreshPortraitsCache(true);
+                        renderCastTab();
+                        _toast('success', `已切换「${charName}」的当前立绘`);
+                        await renderItems();
+                    } catch (err) {
+                        _toast('error', `切换失败: ${err.message}`);
+                        btn.disabled = false;
+                        btn.textContent = '设为当前';
+                    }
+                };
+            });
+
+            strip.querySelectorAll('.mv-ph-del-btn').forEach(btn => {
+                btn.onclick = async (e) => {
+                    e.stopPropagation();
+                    const ver = btn.dataset.ver;
+                    if (!ver) return;
+                    if (!confirm(`确定永久删除「${charName}」的这张历史立绘吗？本地原图与透明抠图将一并删除且无法恢复。`)) return;
+                    btn.disabled = true;
+                    try {
+                        const delRes = await deletePortraitHistory(sidecarOrigin, cardId, charName, ver);
+                        if (delRes?.was_active) {
+                            await _refreshPortraitsCache(true);
+                            renderCastTab();
+                        }
+                        _toast('success', '已从本地文件夹永久删除');
+                        await renderItems();
+                    } catch (err) {
+                        _toast('error', `删除失败: ${err.message}`);
+                        btn.disabled = false;
+                    }
+                };
+            });
+        } catch (err) {
+            strip.innerHTML = `<div class="mv-ph-empty">加载历史立绘失败: ${_esc(err.message)}（请确认侧车已更新）</div>`;
+        }
+    };
+    await renderItems();
+}
+
+async function _openStyleCatalogModal() {
+    const existing = document.getElementById('mv-style-catalog-modal');
+    if (existing) existing.remove();
+
+    const cfg = _getComfyCfg();
+    const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
+
+    const modal = document.createElement('div');
+    modal.id = 'mv-style-catalog-modal';
+    modal.className = 'mv-style-modal-backdrop';
+    modal.innerHTML = `
+        <div class="mv-style-sheet" role="dialog" aria-modal="true" aria-label="离线画风图鉴">
+            <div class="mv-style-sheet-head">
+                <div class="mv-style-sheet-title">
+                    <span>画风图鉴</span>
+                    <span class="mv-count-badge" id="mv-sc-count">...</span>
+                </div>
+                <div class="mv-style-sheet-head-actions">
+                    <button type="button" class="mv-bare-text-btn" id="mv-sc-toggle-add">${mvIcon('plus')}<span>自定义</span></button>
+                    <button type="button" class="mv-circle-btn" id="mv-sc-close" title="关闭">${mvIcon('close')}</button>
+                </div>
+            </div>
+            <div class="mv-style-add-box" id="mv-sc-add-box" style="display:none;">
+                <input type="text" id="mv-sc-add-name" class="mv-studio-input" placeholder="画风名称（如：水彩手绘）">
+                <input type="text" id="mv-sc-add-tags" class="mv-studio-input" placeholder="画风标签（将放在提示词最前面）">
+                <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-sc-add-save">保存</button>
+            </div>
+            <div class="mv-style-filter-bar">
+                <div class="mv-style-search-row">
+                    <input type="search" id="mv-sc-search" class="mv-studio-input" placeholder="搜索画风名称或英文标签...">
+                    <div class="mv-sc-cols-group" id="mv-sc-cols-group" title="调整显示列数">
+                        <button type="button" class="mv-sc-col-btn" data-cols="1">1列</button>
+                        <button type="button" class="mv-sc-col-btn" data-cols="2">2列</button>
+                        <button type="button" class="mv-sc-col-btn" data-cols="3">3列</button>
+                        <button type="button" class="mv-sc-col-btn" data-cols="4">4列</button>
+                    </div>
+                </div>
+                <div class="mv-style-cats" id="mv-sc-cats"></div>
+            </div>
+            <div class="mv-style-grid" id="mv-sc-grid">
+                <div class="mv-empty-inline">正在加载本地离线画风库...</div>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+
+    const close = () => modal.remove();
+    modal.querySelector('#mv-sc-close')?.addEventListener('click', close);
+    modal.addEventListener('click', e => { if (e.target === modal) close(); });
+
+    const addBox = modal.querySelector('#mv-sc-add-box');
+    modal.querySelector('#mv-sc-toggle-add')?.addEventListener('click', () => {
+        if (addBox) addBox.style.display = addBox.style.display === 'none' ? 'flex' : 'none';
+    });
+
+    let activeCat = '';
+    let searchQ = '';
+    const colsKey = 'mv_style_cols_v1';
+    let curCols = 2;
+    try {
+        const savedCols = parseInt(localStorage.getItem(colsKey) || '', 10);
+        if (savedCols >= 1 && savedCols <= 4) curCols = savedCols;
+        else if (window.innerWidth >= 640) curCols = 3;
+    } catch {}
+
+    const applyCols = (n) => {
+        curCols = Math.max(1, Math.min(4, Number(n) || 2));
+        try { localStorage.setItem(colsKey, String(curCols)); } catch {}
+        const gridEl = modal.querySelector('#mv-sc-grid');
+        if (gridEl) {
+            gridEl.style.setProperty('--mv-sc-cols', String(curCols));
+            gridEl.dataset.cols = String(curCols);
+        }
+        modal.querySelectorAll('.mv-sc-col-btn').forEach(b => {
+            b.classList.toggle('active', Number(b.dataset.cols) === curCols);
+        });
+    };
+
+    modal.querySelectorAll('.mv-sc-col-btn').forEach(b => {
+        b.addEventListener('click', () => applyCols(b.dataset.cols));
+    });
+    applyCols(curCols);
+
+    const renderList = () => {
+        const catsEl = modal.querySelector('#mv-sc-cats');
+        const gridEl = modal.querySelector('#mv-sc-grid');
+        const countEl = modal.querySelector('#mv-sc-count');
+        if (!gridEl) return;
+
+        if (catsEl) {
+            const catList = [''].concat(_stylesCategoriesCache);
+            catsEl.innerHTML = catList.map(c => {
+                const label = c || '全部';
+                return `<button type="button" class="mv-filter-pill${activeCat === c ? ' active' : ''}" data-cat="${_esc(c)}">${_esc(label)}</button>`;
+            }).join('');
+            catsEl.querySelectorAll('.mv-filter-pill').forEach(p => {
+                p.addEventListener('click', () => {
+                    activeCat = p.dataset.cat || '';
+                    renderList();
+                });
+            });
+        }
+
+        const ql = searchQ.trim().toLowerCase();
+        const filtered = _stylesCatalogCache.filter(it => {
+            if (activeCat && it.category !== activeCat) return false;
+            if (ql && !`${it.name} ${it.tags} ${it.category}`.toLowerCase().includes(ql)) return false;
+            return true;
+        });
+
+        if (countEl) countEl.textContent = String(filtered.length);
+
+        if (filtered.length === 0) {
+            gridEl.innerHTML = `<div class="mv-empty-inline">${_stylesCatalogCache.length === 0 ? '本地画风库为空，请确认 E:\\C\\MoonVoice\\data\\styles\\styles.json 已就绪。' : '没有匹配的画风'}</div>`;
+            return;
+        }
+
+        gridEl.innerHTML = filtered.slice(0, 320).map(it => {
+            const isSel = cfg.styleId && cfg.styleId === it.id;
+            const thumbSrc = it.thumb_url ? `${sidecarOrigin}${it.thumb_url}` : '';
+            const tagText = it.tags || it.name;
+            return `
+                <div class="mv-style-card${isSel ? ' is-selected' : ''}" role="button" tabindex="0" data-sid="${_esc(it.id)}" title="${_esc(tagText)}">
+                    <div class="mv-style-card-media">
+                        ${thumbSrc
+                            ? `<img class="mv-style-card-img" src="${_esc(thumbSrc)}" alt="${_esc(it.name)}" loading="lazy">`
+                            : `<div class="mv-style-card-noimg">${mvIcon('palette')}</div>`}
+                        ${isSel ? `<span class="mv-style-card-badge">已选</span>` : ''}
+                    </div>
+                    <div class="mv-style-card-meta">
+                        <div class="mv-style-card-name">${_esc(it.name)}</div>
+                        <div class="mv-style-card-tag">${_esc(tagText)}</div>
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        gridEl.querySelectorAll('.mv-style-card').forEach(card => {
+            card.addEventListener('click', () => {
+                const sid = card.dataset.sid;
+                const picked = _stylesCatalogCache.find(x => x.id === sid);
+                if (!picked) return;
+                cfg.styleId = picked.id;
+                cfg.styleName = picked.name;
+                cfg.styleTag = picked.tags || picked.name;
+                cfg.styleCleared = false;
+                _saveComfySettings();
+                close();
+                renderImageTab();
+                _toast('success', `已选用画风「${picked.name}」`);
+            });
+        });
+    };
+
+    const searchInput = modal.querySelector('#mv-sc-search');
+    searchInput?.addEventListener('input', () => {
+        searchQ = searchInput.value;
+        renderList();
+    });
+
+    modal.querySelector('#mv-sc-add-save')?.addEventListener('click', async () => {
+        const nameIn = modal.querySelector('#mv-sc-add-name');
+        const tagsIn = modal.querySelector('#mv-sc-add-tags');
+        const name = (nameIn?.value || '').trim();
+        const tags = (tagsIn?.value || '').trim();
+        if (!name || !tags) {
+            _toast('warning', '请填写画风名称和标签');
+            return;
+        }
+        try {
+            const res = await addCustomStyleItem(sidecarOrigin, { name, tags, prompt: tags });
+            if (res?.item) {
+                _stylesCatalogCache.unshift({ ...res.item, thumb_url: '' });
+                if (!_stylesCategoriesCache.includes('自定义')) _stylesCategoriesCache.unshift('自定义');
+                if (nameIn) nameIn.value = '';
+                if (tagsIn) tagsIn.value = '';
+                if (addBox) addBox.style.display = 'none';
+                renderList();
+                _toast('success', `已添加画风「${name}」`);
+            }
+        } catch (err) {
+            _toast('error', `保存失败: ${err.message}`);
+        }
+    });
+
+    if (!_stylesCatalogLoaded || (_stylesCategoriesCache.length <= 1 && _stylesCategoriesCache[0] === 'Picture styles')) {
+        try {
+            const res = await fetchStyleCatalog(sidecarOrigin);
+            _stylesCatalogCache = Array.isArray(res?.items) ? res.items : [];
+            _stylesCategoriesCache = Array.isArray(res?.categories) ? res.categories : [];
+            _stylesCatalogLoaded = true;
+        } catch (err) {
+            const gridEl = modal.querySelector('#mv-sc-grid');
+            if (gridEl) gridEl.innerHTML = `<div class="mv-empty-inline">加载画风库失败：${_esc(err.message)}</div>`;
+            return;
+        }
+    }
+    renderList();
+}
+
 // ==================== 浮层容器与拖拽下拉关闭 ====================
 function _syncSwatchStripFades(rootEl) {
     const strip = (rootEl || document).querySelector('#mv-theme-swatches');
@@ -1449,6 +3844,12 @@ export function switchStudioMainTab(tab) {
     const studioBody = overlay.querySelector('.mv-studio-body');
     if (studioBody) studioBody.classList.toggle('is-settings-mode', _activeMainTab === 'settings');
     if (_activeMainTab === 'cast') renderCastTab();
+    else if (_activeMainTab === 'image') {
+        renderImageTab();
+        _refreshLorasCache(false).then(() => {
+            if (_activeMainTab === 'image' && !_imgLabBusy) renderImageTab();
+        });
+    }
     else if (_activeMainTab === 'studio') renderStudioTab();
     else if (_activeMainTab === 'settings') {
         requestAnimationFrame(() => _syncSwatchStripFades(overlay));
@@ -1576,8 +3977,14 @@ export async function openStudioModal(tab = 'cast') {
     overlay.setAttribute('aria-hidden', 'false');
     switchStudioMainTab(tab);
     syncAllRangeFills(overlay);
-    await refreshStudioVoices(false);
+    await Promise.all([refreshStudioVoices(false), _refreshPortraitsCache(false)]);
     if (_activeMainTab === 'cast') renderCastTab();
+    else if (_activeMainTab === 'image') {
+        renderImageTab();
+        _refreshLorasCache(false).then(() => {
+            if (_activeMainTab === 'image' && !_imgLabBusy) renderImageTab();
+        });
+    }
     else if (_activeMainTab === 'studio') renderStudioTab();
     syncAllRangeFills(overlay);
 }
@@ -1601,6 +4008,12 @@ export function closeStudioModal() {
 
 export function mountStudioModal(ctx, settingsHostHtml) {
     _ctx = ctx;
+    if (!window.__mvChassisSyncListenerBound) {
+        window.__mvChassisSyncListenerBound = true;
+        window.addEventListener('mv-chassis-updated', () => {
+            try { renderCastTab(); } catch {}
+        });
+    }
     const existing = document.getElementById(OVERLAY_ID);
     if (existing) existing.remove();
 
@@ -1647,6 +4060,73 @@ export function mountStudioModal(ctx, settingsHostHtml) {
         </div>
     `;
 
+    const comfyCfg = typeof ctx.getComfyConfig === 'function' ? ctx.getComfyConfig() : {};
+    const comfySizeOpts = COMFY_SIZE_PRESETS.map(p =>
+        `<option value="${p.id}"${p.id === (comfyCfg.sizePreset || '768x1024') ? ' selected' : ''}>${p.label}</option>`
+    ).join('');
+    const comfyuiCardHtml = `
+        <div class="breezetts2-setting-module" id="mv-studio-comfy-bar">
+            <div class="breezetts2-module-header">${mvIcon('camera')} ComfyUI 生图与 GPU 显存总控</div>
+            <div class="mv-appearance-row">
+                <div class="mv-appearance-title">
+                    <span>启用 ComfyUI 生图</span>
+                    <span class="mv-appearance-sub">生图前自动休眠 TTS 释放显存</span>
+                </div>
+                <label class="mv-switch-pill">
+                    <input type="checkbox" id="mv-comfy-enabled"${comfyCfg.enabled !== false ? ' checked' : ''}>
+                    <span class="mv-switch-track"></span>
+                </label>
+            </div>
+            <div class="mv-field">
+                <label>ComfyUI 服务地址</label>
+                <div class="mv-comfy-inline-row">
+                    <input type="text" id="mv-comfy-origin" class="mv-studio-input" value="${_esc(comfyCfg.origin || 'http://127.0.0.1:8188')}" placeholder="http://127.0.0.1:8188">
+                    <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-comfy-test">检测状态</button>
+                    <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-comfy-resume-tts">恢复 TTS</button>
+                </div>
+                <div class="mv-comfy-status-line" id="mv-comfy-status-line">生图后将自动调用 /free 卸载生图显存，下次播音自动拉起 TTS。</div>
+            </div>
+            <div class="mv-comfy-row-2">
+                <div class="mv-field">
+                    <label>默认工作流</label>
+                    <select id="mv-comfy-wf-mode" class="mv-studio-select">
+                        <option value="moss2step"${(comfyCfg.workflowMode || 'moss2step') === 'moss2step' ? ' selected' : ''}>默认 · MOSS 2步加速 + SnapRef</option>
+                        <option value="custom"${comfyCfg.workflowMode === 'custom' ? ' selected' : ''}>自定义导入 API JSON</option>
+                    </select>
+                </div>
+                <div class="mv-field">
+                    <label>导入工作流 (API 格式 JSON)</label>
+                    <input type="file" id="mv-comfy-wf-file" accept=".json,application/json" style="display:none;">
+                    <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-comfy-wf-import" style="width:100%;justify-content:center;">${mvIcon('upload')} 导入 API JSON</button>
+                </div>
+            </div>
+            <div class="mv-comfy-row-2">
+                <div class="mv-field">
+                    <label>默认尺寸</label>
+                    <select id="mv-comfy-size" class="mv-studio-select">${comfySizeOpts}</select>
+                </div>
+                <div class="mv-field">
+                    <label>默认随机种子</label>
+                    <select id="mv-comfy-seed-mode" class="mv-studio-select">
+                        <option value="random"${comfyCfg.seedMode === 'random' ? ' selected' : ''}>每次随机</option>
+                        <option value="lock"${comfyCfg.seedMode === 'lock' ? ' selected' : ''}>锁定上一个</option>
+                        <option value="fixed"${comfyCfg.seedMode === 'fixed' ? ' selected' : ''}>固定数字</option>
+                    </select>
+                </div>
+            </div>
+            <div class="mv-comfy-row-2">
+                <div class="mv-field">
+                    <label>参考强度 Strength: <b id="mv-comfy-str-val">${Number(comfyCfg.strength ?? 1).toFixed(2)}</b></label>
+                    <input type="range" id="mv-comfy-str" min="0" max="2" step="0.05" value="${comfyCfg.strength ?? 1}">
+                </div>
+                <div class="mv-field">
+                    <label>保真度 Fidelity: <b id="mv-comfy-fid-val">${Number(comfyCfg.fidelity ?? 1).toFixed(2)}</b></label>
+                    <input type="range" id="mv-comfy-fid" min="0" max="1" step="0.05" value="${comfyCfg.fidelity ?? 1}">
+                </div>
+            </div>
+        </div>
+    `;
+
     const overlay = document.createElement('div');
     overlay.id = OVERLAY_ID;
     overlay.className = 'mv-studio-overlay';
@@ -1669,7 +4149,8 @@ export function mountStudioModal(ctx, settingsHostHtml) {
                 <div class="mv-studio-header-left">
                     <nav class="mv-studio-nav mv-nav-desktop" aria-label="主导航">
                         <button type="button" class="mv-nav-btn active" data-main-tab="cast"><span>声线</span></button>
-                        <button type="button" class="mv-nav-btn" data-main-tab="studio"><span>工坊</span></button>
+                        <button type="button" class="mv-nav-btn" data-main-tab="studio"><span>声坊</span></button>
+                        <button type="button" class="mv-nav-btn" data-main-tab="image"><span>图坊</span></button>
                         <button type="button" class="mv-nav-btn" data-main-tab="settings"><span>设置</span></button>
                     </nav>
                 </div>
@@ -1681,11 +4162,13 @@ export function mountStudioModal(ctx, settingsHostHtml) {
             <div class="mv-studio-body">
                 <div class="mv-main-pane active" data-main-pane="cast" id="mv-studio-tab-cast"></div>
                 <div class="mv-main-pane" data-main-pane="studio" id="mv-studio-tab-studio"></div>
+                <div class="mv-main-pane" data-main-pane="image" id="mv-studio-tab-image"></div>
                 <div class="mv-main-pane" data-main-pane="settings" id="breezetts2-settings-host">${settingsHostHtml}</div>
             </div>
             <nav class="mv-studio-nav mv-nav-mobile" aria-label="底部导航">
                 <button type="button" class="mv-nav-btn active" data-main-tab="cast"><span>声线</span></button>
-                <button type="button" class="mv-nav-btn" data-main-tab="studio"><span>工坊</span></button>
+                <button type="button" class="mv-nav-btn" data-main-tab="studio"><span>声坊</span></button>
+                <button type="button" class="mv-nav-btn" data-main-tab="image"><span>图坊</span></button>
                 <button type="button" class="mv-nav-btn" data-main-tab="settings"><span>设置</span></button>
             </nav>
         </div>
@@ -1696,6 +4179,91 @@ export function mountStudioModal(ctx, settingsHostHtml) {
     } else {
         const firstPane = overlay.querySelector('#breezetts2-settings-host [data-tab-pane="appearance"]');
         if (firstPane) firstPane.insertAdjacentHTML('afterbegin', appearanceCardHtml);
+    }
+    const connPane = overlay.querySelector('#breezetts2-settings-host [data-tab-pane="connection"]');
+    if (connPane) connPane.insertAdjacentHTML('beforeend', comfyuiCardHtml);
+
+    if (connPane) {
+        const saveComfy = () => ctx.saveSettings();
+        const enabledEl = overlay.querySelector('#mv-comfy-enabled');
+        const originEl = overlay.querySelector('#mv-comfy-origin');
+        const wfModeEl = overlay.querySelector('#mv-comfy-wf-mode');
+        const wfFileEl = overlay.querySelector('#mv-comfy-wf-file');
+        const sizeEl = overlay.querySelector('#mv-comfy-size');
+        const seedModeEl = overlay.querySelector('#mv-comfy-seed-mode');
+        const strEl = overlay.querySelector('#mv-comfy-str');
+        const fidEl = overlay.querySelector('#mv-comfy-fid');
+        const statusLine = overlay.querySelector('#mv-comfy-status-line');
+
+        if (enabledEl) enabledEl.onchange = () => {
+        comfyCfg.enabled = enabledEl.checked;
+        _getComfyCfg().enabled = enabledEl.checked;
+        saveComfy();
+        overlay.querySelectorAll('.mv-nav-btn[data-main-tab="image"]').forEach(b => { b.style.display = enabledEl.checked ? '' : 'none'; });
+        const mComfy = overlay.querySelector('#breezetts2-master-comfy');
+        if (mComfy) mComfy.checked = enabledEl.checked;
+    };
+        if (originEl) originEl.onchange = () => { comfyCfg.origin = originEl.value.trim() || 'http://127.0.0.1:8188'; saveComfy(); };
+        if (wfModeEl) wfModeEl.onchange = () => { comfyCfg.workflowMode = wfModeEl.value; saveComfy(); };
+        if (sizeEl) sizeEl.onchange = () => {
+            comfyCfg.sizePreset = sizeEl.value;
+            const p = COMFY_SIZE_PRESETS.find(x => x.id === sizeEl.value);
+            if (p && p.id !== 'custom') { comfyCfg.width = p.width; comfyCfg.height = p.height; }
+            saveComfy();
+        };
+        if (seedModeEl) seedModeEl.onchange = () => { comfyCfg.seedMode = seedModeEl.value; saveComfy(); };
+        if (strEl) strEl.oninput = () => {
+            comfyCfg.strength = parseFloat(strEl.value);
+            const v = overlay.querySelector('#mv-comfy-str-val');
+            if (v) v.textContent = comfyCfg.strength.toFixed(2);
+            saveComfy();
+        };
+        if (fidEl) fidEl.oninput = () => {
+            comfyCfg.fidelity = parseFloat(fidEl.value);
+            const v = overlay.querySelector('#mv-comfy-fid-val');
+            if (v) v.textContent = comfyCfg.fidelity.toFixed(2);
+            saveComfy();
+        };
+        overlay.querySelector('#mv-comfy-wf-import')?.addEventListener('click', () => wfFileEl?.click());
+        wfFileEl?.addEventListener('change', () => {
+            const f = wfFileEl.files?.[0];
+            if (!f) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+                try {
+                    const parsed = JSON.parse(String(reader.result || ''));
+                    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('非有效工作流 JSON');
+                    comfyCfg.customWorkflowJson = JSON.stringify(parsed);
+                    comfyCfg.workflowMode = 'custom';
+                    if (wfModeEl) wfModeEl.value = 'custom';
+                    saveComfy();
+                    _toast('success', `已导入工作流「${f.name}」`);
+                } catch (err) {
+                    _toast('error', `导入失败: ${err.message}`);
+                }
+            };
+            reader.readAsText(f);
+        });
+        overlay.querySelector('#mv-comfy-test')?.addEventListener('click', async () => {
+            if (!statusLine) return;
+            statusLine.textContent = '正在探测侧车与 ComfyUI 状态...';
+            try {
+                const st = await fetchComfyStatus(getSidecarOrigin(ctx.getSettings()), comfyCfg.origin);
+                statusLine.textContent = `ComfyUI: ${st.comfyui_reachable ? '在线' : '未连接'} · TTS后端: ${st.tts_alive ? '运行中' : '已休眠'} · 自动切换: ${st.can_manage_tts ? '支持' : '未接管'} · CPU抠图: ${st.isnetis_ready ? '就绪' : '缺isnetis.onnx'}`;
+            } catch (err) {
+                statusLine.textContent = `探测失败: ${err.message}`;
+            }
+        });
+        overlay.querySelector('#mv-comfy-resume-tts')?.addEventListener('click', async () => {
+            if (!statusLine) return;
+            statusLine.textContent = '正在卸载 ComfyUI 显存并拉起 TTS...';
+            try {
+                const res = await resumeTtsBackend(getSidecarOrigin(ctx.getSettings()), comfyCfg.origin);
+                statusLine.textContent = res.tts_alive ? 'TTS 后端已恢复运行' : '未能自动拉起 TTS 后端，请检查侧车路径';
+            } catch (err) {
+                statusLine.textContent = `恢复失败: ${err.message}`;
+            }
+        });
     }
     document.body.appendChild(overlay);
     _ensureRangeDelegation();
