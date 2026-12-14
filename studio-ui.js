@@ -814,6 +814,11 @@ function _autoFrameCastCutout(img) {
         // 目标让头肩实体宽度占容器 ~72%：宽头 Q 版保持 1.0，细长七头身自动放大到 ~1.65
         const targetScale = Math.max(1.0, Math.min(1.68, 0.72 / widthRatio));
         const liftPct = topPadRatio > 0.08 ? -Math.round((topPadRatio - 0.04) * 55) : 0;
+        const fadeEnd = Math.max(42, Math.min(94, Math.round(92 / targetScale)));
+        const fadeStart = Math.max(24, Math.round(fadeEnd * 0.66));
+        const maskGrad = `linear-gradient(to bottom, #000 0%, #000 ${fadeStart}%, transparent ${fadeEnd}%)`;
+        img.style.webkitMaskImage = maskGrad;
+        img.style.maskImage = maskGrad;
         img.style.transformOrigin = 'center top';
         img.style.transform = `translateY(${liftPct}%) scale(${targetScale.toFixed(2)})`;
     } catch {
