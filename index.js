@@ -9080,6 +9080,7 @@ export function onUpdate() {
                         if (assistOn && comfyCfg.enabled !== false && (maImageOn || (!hadCorpusPlaceholder && corpusText))) {
                             const imgParts = [];
                             if (maImageOn) {
+                                imgParts.push('【插画规则隔离声明】以下规则仅用于生成 `[画面|...]` 行内标签的摄影机机位与画面描述，**绝对不要改变小说正文的叙事人称、文风与剧情视角**（例如原预设为第三人称时，正文必须严格保持第三人称，严禁因画面规则里的 POV/主观机位而把正文写成“我”）。');
                                 imgParts.push(buildImageAssistPrompt(ma.imageRulesBody || '', comfyCfg.imageFreqMode || 'rich'));
                                 if (ma.intimateEnabled && ma.intimateRulesCipher) {
                                     try {
