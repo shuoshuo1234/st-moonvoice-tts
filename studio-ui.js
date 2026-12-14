@@ -3947,10 +3947,10 @@ export function switchStudioMainTab(tab) {
         });
     }
     else if (_activeMainTab === 'studio') renderStudioTab();
-    _syncFloatWorkbenchBtn();
     else if (_activeMainTab === 'settings') {
         requestAnimationFrame(() => _syncSwatchStripFades(overlay));
     }
+    _syncFloatWorkbenchBtn();
     syncAllRangeFills(overlay);
 }
 
