@@ -951,7 +951,7 @@ export function renderCastTab() {
     root.innerHTML = `
         <div class="mv-atelier-bar">
             <div class="mv-atelier-heading">
-                <span>角色声线</span>
+                <span>角色绑定</span>
                 <span class="mv-count-badge">${characters.length}</span>
             </div>
             <div class="mv-atelier-actions">
@@ -1097,7 +1097,9 @@ export function renderCastTab() {
     root.querySelectorAll('.mv-cast-portrait-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             const ch = btn.dataset.char || '';
+            _quickBindTargetChar = ch;
             _imgLabBindChar = ch;
+            _imgLabViewMode = 'library';
             _saveComfySettings();
             switchStudioMainTab('image');
         });
@@ -1116,8 +1118,7 @@ export function renderCastTab() {
             const vid = btn.dataset.voiceId || '';
             const voiceObj = vid ? voiceById.get(vid) : null;
             switchStudioMainTab('studio');
-            if (voiceObj) openVoiceWizard('edit', voiceObj, ch, 'cast');
-            else openVoiceWizard('create', null, ch, 'cast');
+            openVoiceWizard('edit', voiceObj || null, ch, 'cast');
         });
     });
 }
@@ -1154,12 +1155,18 @@ export function openVoiceWizard(mode = 'create', voiceObj = null, bindChar = '',
     _wizardMode = mode;
     _editTargetVoice = voiceObj;
     _wizardBindChar = bindChar || '';
-    if (mode === 'edit' && voiceObj) {
+    if (mode === 'edit') {
         _wizardStep = 3;
-        _wizardName = voiceObj.name || '';
-        _wizardTag = voiceObj.tag || '';
-        _wizardRefText = voiceObj.ref_text || '';
-        _avatarPreviewUrl = resolveVoiceAvatarUrl(_ctx.getSettings(), voiceObj);
+        if (voiceObj) {
+            _wizardName = voiceObj.name || '';
+            _wizardTag = voiceObj.tag || '';
+            _wizardRefText = voiceObj.ref_text || '';
+            _avatarPreviewUrl = resolveVoiceAvatarUrl(_ctx.getSettings(), voiceObj);
+        } else {
+            _wizardName = bindChar || '';
+            _wizardTag = '';
+            _wizardRefText = '';
+        }
     } else {
         _wizardStep = 1;
         _wizardName = bindChar || '';
@@ -1675,12 +1682,15 @@ function _renderWizardHtml() {
             const cname = c?.name || '';
             return `<option value="${_esc(cname)}"${cname === wizChar ? ' selected' : ''}>${_esc(cname)}</option>`;
         }).join('');
+        const fromCast = _wizardReturnTab === 'cast';
         const visualPanelHtml = comfyEnabled ? `
             <div class="mv-wiz-visual-card">
-                <div class="mv-wiz-visual-head">
-                    <span>角色视觉设定（与音色头像独立，专用于参考生图与声线卡展示）</span>
-                    ${characters.length ? `<select id="mv-wiz-visual-char" class="mv-studio-select" style="width:auto;min-width:120px;">${wizCharPickOpts}</select>` : ''}
-                </div>
+                ${fromCast ? '' : `
+                    <div class="mv-wiz-visual-head">
+                        <span>角色视觉设定（与音色头像独立，专用于参考生图与声线卡展示）</span>
+                        ${characters.length ? `<select id="mv-wiz-visual-char" class="mv-studio-select" style="width:auto;min-width:120px;">${wizCharPickOpts}</select>` : ''}
+                    </div>
+                `}
                 ${wizChar ? `
                     <div class="mv-wiz-portrait-row">
                         <div class="mv-wiz-portrait-thumb${wizPortraitUrl ? ' is-clickable' : ''}" id="mv-wiz-portrait-zoom" title="${wizPortraitUrl ? '点击放大查看立绘原图' : ''}">
@@ -1693,12 +1703,10 @@ function _renderWizardHtml() {
                         </div>
                     </div>
                     ${_renderChassisBoxHtml(comfyCfg, wizChassisSet, 'mv-wiz')}
-                    ${_renderSliderLoraBoxHtml(comfyCfg, wizSliderVals, 'mv-wiz')}
+                    ${fromCast ? '' : _renderSliderLoraBoxHtml(comfyCfg, wizSliderVals, 'mv-wiz')}
                 ` : `<div class="mv-hint" style="font-size:0.78em;opacity:0.72;">请先在上方选择一个当前角色卡内的角色，即可配置其立绘、底盘语料与体型滑块 LoRA。</div>`}
             </div>
         ` : '';
-
-        const fromCast = _wizardReturnTab === 'cast';
         const avatarColHtml = fromCast ? '' : `
                 <div class="mv-wiz-avatar-col">
                     <div class="mv-wiz-avatar-preview">
@@ -1720,9 +1728,25 @@ function _renderWizardHtml() {
                 </div>
         `;
 
-        bodyHtml = `
-            ${fromCast ? visualPanelHtml : ''}
-            <div class="mv-wiz-step3-grid${fromCast ? ' no-avatar' : ''}">
+        const voiceFormHtml = fromCast
+            ? (_editTargetVoice ? `
+                <details class="mv-chassis-box mv-wiz-transcript-collapse">
+                    <summary>参考逐字稿（点击展开编辑）</summary>
+                    <div class="mv-chassis-body">
+                        <div class="mv-field">
+                            <textarea id="mv-wiz-reftext" class="mv-studio-textarea" rows="3" placeholder="输入这段音频里说的话...">${_esc(_wizardRefText)}</textarea>
+                        </div>
+                        ${_normPreviewUrl ? `
+                            <div class="mv-field">
+                                <label>边听边写</label>
+                                ${_renderMiniAudioPlayerHtml({ audioId: 'mv-wiz-step3-audio', src: _normPreviewUrl, loop: true })}
+                            </div>
+                        ` : ''}
+                    </div>
+                </details>
+            ` : '')
+            : `
+            <div class="mv-wiz-step3-grid">
                 ${avatarColHtml}
                 <div class="mv-wiz-form-col">
                     <div class="mv-field">
@@ -1751,19 +1775,30 @@ function _renderWizardHtml() {
                     ` : ''}
                 </div>
             </div>
+        `;
+
+        bodyHtml = `
+            ${fromCast ? visualPanelHtml : ''}
+            ${voiceFormHtml}
             ${fromCast ? '' : visualPanelHtml}
             <div class="mv-wiz-footer">
-                ${isEdit ? `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-cancel">取消</button>` : `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-back-2">上一步：调整波形</button>`}
-                <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-wiz-save">${mvIcon('save')} ${isEdit ? '保存修改' : '上传并保存音色'}</button>
+                ${fromCast && !_editTargetVoice
+                    ? `<button type="button" class="mv-pill-btn mv-pill-primary" id="mv-wiz-save">${mvIcon('check')} 完成返回</button>`
+                    : `${isEdit ? `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-cancel">取消</button>` : `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-back-2">上一步：调整波形</button>`}
+                       <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-wiz-save">${mvIcon('save')} ${isEdit ? '保存修改' : '上传并保存音色'}</button>`}
             </div>
         `;
     }
 
+    const headerTitle = _wizardReturnTab === 'cast'
+        ? `${_esc(_wizardBindChar || _editTargetVoice?.name || '角色')} 编辑中`
+        : (isEdit ? `编辑音色 · ${_esc(_editTargetVoice?.name || '')}` : '音色制作台');
+
     return `
         <div class="mv-wiz-card">
             <div class="mv-wiz-header">
-                <button type="button" class="mv-pill-btn mv-pill-ghost mv-wiz-back-btn" id="mv-wiz-back-list">${mvIcon('back')}<span>${_wizardReturnTab === 'cast' ? '返回声线' : '返回声坊'}</span></button>
-                <div class="mv-wiz-title">${isEdit ? `编辑音色 · ${_esc(_editTargetVoice?.name || '')}` : '音色制作台'}</div>
+                <button type="button" class="mv-pill-btn mv-pill-ghost mv-wiz-back-btn" id="mv-wiz-back-list">${mvIcon('back')}<span>${_wizardReturnTab === 'cast' ? '返回绑定' : '返回声坊'}</span></button>
+                <div class="mv-wiz-title">${headerTitle}</div>
                 <button type="button" class="mv-circle-btn" id="mv-wiz-close" title="关闭">${mvIcon('close')}</button>
             </div>
             ${stepsHtml}
@@ -2224,6 +2259,10 @@ function _bindWizardEvents(root) {
             const btn = root.querySelector('#mv-wiz-save');
             if (btn) btn.disabled = true;
             try {
+                if (_wizardMode === 'edit' && !_editTargetVoice) {
+                    _closeWizard();
+                    return;
+                }
                 const settings = _ctx.getSettings();
                 if (_wizardMode === 'edit' && _editTargetVoice) {
                     let voiceId = _editTargetVoice.filename || _editTargetVoice.name;
@@ -3118,6 +3157,7 @@ let _libActiveFolder = '';
 let _libCols = 3;
 let _libSearch = '';
 let _libSourceFilter = '';
+let _quickBindTargetChar = '';
 let _libJobPollTimer = null;
 let _libFoldersCache = null;
 const _libItemsCache = new Map();
@@ -3139,6 +3179,12 @@ async function _renderPortraitLibraryView(root) {
     const initIsLink = _isBgmLink(_libSearch);
 
     root.innerHTML = `
+        ${_quickBindTargetChar ? `
+            <div class="mv-lib-quickbind-bar" id="mv-lib-quickbind-bar">
+                <span>正在为「<b>${_esc(_quickBindTargetChar)}</b>」挑选立绘，点击下方角色立即绑定</span>
+                <button type="button" class="mv-bare-text-btn" id="mv-lib-qb-cancel">取消</button>
+            </div>
+        ` : ''}
         <div class="mv-lib-bgm-bar">
             <div class="mv-lib-bgm-input-wrap">
                 <input type="text" id="mv-lib-bgm-q" class="mv-studio-input mv-lib-bgm-input" placeholder="粘贴番薯链接或者搜本地角色名" value="${_esc(_libSearch)}">
@@ -3184,6 +3230,11 @@ async function _renderPortraitLibraryView(root) {
 
         <div id="mv-lib-grid" class="mv-lib-grid" data-cols="${_libCols}" style="--mv-lib-cols:${_libCols};max-height:none;"><div class="mv-ph-empty">加载中...</div></div>
     `;
+
+    root.querySelector('#mv-lib-qb-cancel')?.addEventListener('click', () => {
+        _quickBindTargetChar = '';
+        renderImageTab();
+    });
 
     const modal = root;
     const foldersEl = modal.querySelector('#mv-lib-folders');
@@ -3518,10 +3569,40 @@ async function _renderPortraitLibraryView(root) {
         }).join('');
 
         gridEl.querySelectorAll('.mv-lib-card').forEach(cardEl => {
-            cardEl.onclick = (e) => {
+            cardEl.onclick = async (e) => {
                 if (e.target.closest('.mv-lib-char-del')) return;
                 const it = items[Number(cardEl.dataset.idx)];
-                if (it) openLibraryCharModal(it);
+                if (!it) return;
+                if (_quickBindTargetChar) {
+                    const targetChar = _quickBindTargetChar;
+                    const stands = it.stands || [];
+                    if (!stands.length) {
+                        _toast('warning', `「${it.char_name}」暂无白底立绘，请先设白底立绘`);
+                        openLibraryCharModal(it);
+                        return;
+                    }
+                    cardEl.style.opacity = '0.55';
+                    try {
+                        await bindLibraryItemToCard(sidecarOrigin, {
+                            folder_name: _libActiveFolder,
+                            char_key: it.char_key,
+                            card_id: cardId,
+                            target_char_name: targetChar,
+                            stand_id: it.active_stand || stands[0].stand_id,
+                            auto_matting: true,
+                        });
+                        _quickBindTargetChar = '';
+                        _libItemsCache.delete(_libActiveFolder);
+                        await _refreshPortraitsCache(true);
+                        _toast('success', `已将「${it.char_name}」立绘绑定给「${targetChar}」`);
+                        switchStudioMainTab('cast');
+                    } catch (err) {
+                        cardEl.style.opacity = '';
+                        _toast('error', `绑定失败: ${err.message}`);
+                    }
+                    return;
+                }
+                openLibraryCharModal(it);
             };
         });
         gridEl.querySelectorAll('.mv-lib-char-del').forEach(btn => {
@@ -4543,7 +4624,7 @@ export function mountStudioModal(ctx, settingsHostHtml) {
             <div class="mv-studio-header">
                 <div class="mv-studio-header-left">
                     <nav class="mv-studio-nav mv-nav-desktop" aria-label="主导航">
-                        <button type="button" class="mv-nav-btn active" data-main-tab="cast"><span>声线</span></button>
+                        <button type="button" class="mv-nav-btn active" data-main-tab="cast"><span>绑定</span></button>
                         <button type="button" class="mv-nav-btn" data-main-tab="studio"><span>声坊</span></button>
                         <button type="button" class="mv-nav-btn" data-main-tab="image"><span>图坊</span></button>
                         <button type="button" class="mv-nav-btn" data-main-tab="settings"><span>设置</span></button>
@@ -4561,7 +4642,7 @@ export function mountStudioModal(ctx, settingsHostHtml) {
                 <div class="mv-main-pane" data-main-pane="settings" id="breezetts2-settings-host">${settingsHostHtml}</div>
             </div>
             <nav class="mv-studio-nav mv-nav-mobile" aria-label="底部导航">
-                <button type="button" class="mv-nav-btn active" data-main-tab="cast"><span>声线</span></button>
+                <button type="button" class="mv-nav-btn active" data-main-tab="cast"><span>绑定</span></button>
                 <button type="button" class="mv-nav-btn" data-main-tab="studio"><span>声坊</span></button>
                 <button type="button" class="mv-nav-btn" data-main-tab="image"><span>图坊</span></button>
                 <button type="button" class="mv-nav-btn" data-main-tab="settings"><span>设置</span></button>

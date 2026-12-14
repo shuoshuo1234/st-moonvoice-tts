@@ -873,7 +873,7 @@ export function onUpdate() {
                 <div class="mv-illus-bl-actions">
                     <button type="button" class="mv-illus-overlay-pill mv-inline-illus-regen" title="重新生图">${mvIcon('refresh')}<span>重绘</span></button>
                 </div>
-                <div class="mv-illus-signature" aria-hidden="true">月声 by meyou</div>
+                <div class="mv-illus-signature" aria-hidden="true">月声 by 么有</div>
             </div>
         `;
     }
@@ -887,7 +887,7 @@ export function onUpdate() {
             <div class="mv-msg-illus-collapsed" title="点击展开插画">
                 <img class="mv-msg-illus-collapsed-bg" src="${payload.dataUrl}" alt="" aria-hidden="true">
                 <div class="mv-msg-illus-collapsed-fg">
-                    <span class="mv-illus-signature is-mini">月声 by meyou</span>
+                    <span class="mv-illus-signature is-mini">月声 by 么有</span>
                     <span class="mv-illus-expand-hint">点击展开 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
                 </div>
             </div>
@@ -9575,8 +9575,9 @@ export function onUpdate() {
         const mesId = getMessageId(msg) || '0';
         mesText.querySelectorAll('p').forEach(pEl => {
             if (pEl.closest('.mv-inline-illus-card')) return;
+            if (pEl.querySelector('.breezetts2-dialogue, .breezetts2-voice-icon, .breezetts2-char-badge, q')) return;
             const cleanText = _extractCleanParaText(pEl);
-            if (cleanText.length < 15) return;
+            if (cleanText.length < 15 || parseVNLine(cleanText)) return;
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'mv-para-illus-btn';
