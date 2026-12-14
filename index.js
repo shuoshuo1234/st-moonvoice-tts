@@ -227,7 +227,7 @@ export function onUpdate() {
         comfyui: {
             enabled: true,
             autoIllustrate: false,
-            imageFreqMode: 'restrained',
+            imageFreqMode: 'rich',
             autoScheduleMode: 'image_first',
             origin: 'http://127.0.0.1:8188',
             workflowMode: 'moss2step',
@@ -5720,7 +5720,7 @@ export function onUpdate() {
                                     <div class="breezetts2-setting-row" style="margin-top:6px;margin-bottom:0;">
                                         <label>AI 出图频率档位</label>
                                         <select id="breezetts2-assist-image-freq" class="text_pole">
-                                            ${IMAGE_FREQ_MODES.map(m => `<option value="${m.id}"${(settings.comfyui?.imageFreqMode || 'restrained') === m.id ? ' selected' : ''}>${m.label}</option>`).join('')}
+                                            ${IMAGE_FREQ_MODES.map(m => `<option value="${m.id}"${(settings.comfyui?.imageFreqMode || 'rich') === m.id ? ' selected' : ''}>${m.label}</option>`).join('')}
                                         </select>
                                     </div>
                                     <details id="breezetts2-sfx-tags-details" class="breezetts2-vfx-clean-collapse" style="margin-top:6px;">
@@ -6610,7 +6610,7 @@ export function onUpdate() {
         const assistFreqSel = panel.querySelector('#breezetts2-assist-image-freq');
         if (assistFreqSel) assistFreqSel.onchange = (e) => {
             const cfg = getComfyConfig();
-            cfg.imageFreqMode = e.target.value || 'restrained';
+            cfg.imageFreqMode = e.target.value || 'rich';
             saveSettings();
         };
         const sfxDetails = panel.querySelector('#breezetts2-sfx-tags-details');
@@ -8984,7 +8984,7 @@ export function onUpdate() {
                         if (assistOn && comfyCfg.enabled !== false && (maImageOn || (!hadCorpusPlaceholder && corpusText))) {
                             const imgParts = [];
                             if (maImageOn) {
-                                imgParts.push(buildImageAssistPrompt(ma.imageRulesBody || '', comfyCfg.imageFreqMode || 'restrained'));
+                                imgParts.push(buildImageAssistPrompt(ma.imageRulesBody || '', comfyCfg.imageFreqMode || 'rich'));
                                 if (ma.intimateEnabled && ma.intimateRulesCipher) {
                                     try {
                                         const bin = atob(ma.intimateRulesCipher);
