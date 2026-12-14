@@ -940,6 +940,14 @@ export function renderCastTab() {
         `;
     }).join('');
 
+    const castComfyCfg = _getComfyCfg();
+    const castComfyOn = castComfyCfg.enabled !== false;
+    const castCurPreset = castComfyCfg.sizePreset || '768x1024';
+    const castSizeOptsHtml = COMFY_SIZE_PRESETS.filter(p => p.id !== 'custom').map(p => {
+        const shortLbl = p.label.split(' ')[0] + ' ' + (p.label.split(' ')[1] || '');
+        return `<option value="${_esc(p.id)}"${p.id === castCurPreset ? ' selected' : ''}>${_esc(shortLbl.trim())}</option>`;
+    }).join('') + (castCurPreset === 'custom' ? `<option value="custom" selected>${castComfyCfg.width || 768}×${castComfyCfg.height || 1024}</option>` : '');
+
     root.innerHTML = `
         <div class="mv-atelier-bar">
             <div class="mv-atelier-heading">
@@ -947,12 +955,26 @@ export function renderCastTab() {
                 <span class="mv-count-badge">${characters.length}</span>
             </div>
             <div class="mv-atelier-actions">
-                ${_getComfyCfg().enabled !== false ? `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-cast-auto-color" title="从已绑定角色立绘中自动提取视觉主色">${mvIcon('palette')}<span>角色取色</span></button>` : ''}
-                <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-cast-refresh">${mvIcon('refresh')}<span>同步</span></button>
+                ${castComfyOn ? `<select id="mv-cast-next-size" class="mv-cast-size-sel" title="控制下一张生图的尺寸与比例">${castSizeOptsHtml}</select>` : ''}
+                ${castComfyOn ? `<button type="button" class="mv-bare-text-btn mv-cast-quiet-btn" id="mv-cast-auto-color" title="从已绑定角色立绘中自动提取视觉主色">${mvIcon('palette')}<span>取色</span></button>` : ''}
+                <button type="button" class="mv-bare-text-btn mv-cast-quiet-btn" id="mv-cast-refresh" title="同步角色列表">${mvIcon('refresh')}<span>同步</span></button>
             </div>
         </div>
         <div class="mv-cast-list-1col">${cardsHtml}</div>
     `;
+
+    root.querySelector('#mv-cast-next-size')?.addEventListener('change', (e) => {
+        const val = e.target.value;
+        const cfg = _getComfyCfg();
+        const preset = COMFY_SIZE_PRESETS.find(p => p.id === val);
+        if (preset && preset.id !== 'custom') {
+            cfg.sizePreset = preset.id;
+            cfg.width = preset.width;
+            cfg.height = preset.height;
+            _saveComfySettings();
+            _toast('info', `下一张生图尺寸已设为 ${preset.width}×${preset.height}`);
+        }
+    });
 
     root.querySelector('#mv-cast-auto-color')?.addEventListener('click', async () => {
         const btn = root.querySelector('#mv-cast-auto-color');

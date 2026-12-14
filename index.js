@@ -860,24 +860,36 @@ export function onUpdate() {
 
     function _renderInlineCardImage(cardEl, payload) {
         if (!cardEl || !payload?.dataUrl) return;
-        const refChar = decodeURIComponent(cardEl.dataset.char || '').trim();
-        let refLabel = '无参考';
-        if (payload.refUsed) refLabel = `参考:${escapeHtmlAttrText(payload.refUsed)}`;
-        else if (payload.refMissing && refChar) refLabel = `未绑立绘(${escapeHtmlAttrText(refChar)})`;
-        else if (refChar) refLabel = escapeHtmlAttrText(refChar);
-        const label = `月声插画 · ${refLabel} · Seed ${payload.seed}`;
+        cardEl._mvPayload = payload;
         cardEl.classList.add('has-image');
+        cardEl.classList.remove('is-collapsed');
         cardEl.innerHTML = `
-            <div class="mv-msg-illus-bar">
-                <span>${label}</span>
-                <div class="mv-msg-illus-actions">
-                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-inline-illus-regen" title="重新生图">${mvIcon('refresh')} 重绘</button>
-                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-inline-illus-tweak" title="微调参数生图">${mvIcon('gear')}</button>
-                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-inline-illus-hide" title="收起为占位">${mvIcon('close')}</button>
-                </div>
-            </div>
             <div class="mv-msg-illus-img-wrap">
                 <img class="mv-msg-illus-img" src="${payload.dataUrl}" alt="剧情插画">
+                <div class="mv-illus-tr-actions">
+                    <button type="button" class="mv-illus-overlay-icon mv-inline-illus-tweak" title="微调参数生图">${mvIcon('gear')}</button>
+                    <button type="button" class="mv-illus-overlay-icon mv-inline-illus-collapse" title="收起图片"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
+                </div>
+                <div class="mv-illus-bl-actions">
+                    <button type="button" class="mv-illus-overlay-pill mv-inline-illus-regen" title="重新生图">${mvIcon('refresh')}<span>重绘</span></button>
+                </div>
+                <div class="mv-illus-signature" aria-hidden="true">月声 by meyou</div>
+            </div>
+        `;
+    }
+
+    function _collapseInlineCard(cardEl) {
+        if (!cardEl) return;
+        const payload = cardEl._mvPayload;
+        if (!payload?.dataUrl) return;
+        cardEl.classList.add('is-collapsed');
+        cardEl.innerHTML = `
+            <div class="mv-msg-illus-collapsed" title="点击展开插画">
+                <img class="mv-msg-illus-collapsed-bg" src="${payload.dataUrl}" alt="" aria-hidden="true">
+                <div class="mv-msg-illus-collapsed-fg">
+                    <span class="mv-illus-signature is-mini">月声 by meyou</span>
+                    <span class="mv-illus-expand-hint">点击展开 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
+                </div>
             </div>
         `;
     }
@@ -9678,6 +9690,27 @@ export function onUpdate() {
                         prompt: decodeURIComponent(cardEl.dataset.prompt || ''),
                     } : null;
                     openMsgIllustrateModal(msgEl, cardCtx);
+                }
+                return;
+            }
+            const illusCollapse = e.target?.closest?.('.mv-inline-illus-collapse');
+            if (illusCollapse) {
+                e.stopPropagation();
+                const cardEl = illusCollapse.closest('.mv-inline-illus-card');
+                if (cardEl) _collapseInlineCard(cardEl);
+                return;
+            }
+            const illusExpand = e.target?.closest?.('.mv-msg-illus-collapsed');
+            if (illusExpand) {
+                e.stopPropagation();
+                const cardEl = illusExpand.closest('.mv-inline-illus-card');
+                if (cardEl) {
+                    if (cardEl._mvPayload?.dataUrl) {
+                        _renderInlineCardImage(cardEl, cardEl._mvPayload);
+                    } else if (cardEl.dataset.illusKey) {
+                        const cached = await getIllusCache(cardEl.dataset.illusKey);
+                        if (cached?.dataUrl) _renderInlineCardImage(cardEl, cached);
+                    }
                 }
                 return;
             }

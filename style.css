@@ -8261,6 +8261,175 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     border-color: rgba(255, 255, 255, 0.08);
 }
 
+/* ==================== 正文纯净圆角插画、艺术签名与高斯模糊折叠条 ==================== */
+.mv-inline-illus-card.has-image {
+    border: none !important;
+    background: transparent !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+}
+
+.mv-inline-illus-card.has-image .mv-msg-illus-img-wrap {
+    position: relative;
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.mv-inline-illus-card.has-image .mv-msg-illus-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 14px;
+}
+
+.mv-illus-tr-actions {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    z-index: 4;
+}
+
+.mv-illus-overlay-icon {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 50%;
+    background: rgba(12, 15, 24, 0.36);
+    color: rgba(255, 255, 255, 0.78);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mv-illus-overlay-icon:hover {
+    background: rgba(12, 15, 24, 0.68);
+    color: #fff;
+}
+
+.mv-illus-bl-actions {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    z-index: 4;
+}
+
+.mv-illus-overlay-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(12, 15, 24, 0.36);
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 11px;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mv-illus-overlay-pill:hover {
+    background: rgba(12, 15, 24, 0.68);
+    color: #fff;
+}
+
+.mv-illus-signature {
+    position: absolute;
+    left: 50%;
+    bottom: 8px;
+    transform: translateX(-50%);
+    font-family: 'Brush Script MT', 'Segoe Script', 'Snell Roundhand', 'Apple Chancery', 'STKaiti', 'KaiTi', cursive, serif;
+    font-style: italic;
+    font-size: 13px;
+    letter-spacing: 0.6px;
+    color: rgba(255, 255, 255, 0.72);
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.7);
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 3;
+}
+
+.mv-illus-signature.is-mini {
+    position: static;
+    transform: none;
+    font-size: 13px;
+}
+
+.mv-msg-illus-collapsed {
+    position: relative;
+    height: 48px;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    cursor: pointer;
+}
+
+.mv-msg-illus-collapsed-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center;
+    filter: blur(18px) saturate(1.2) brightness(0.58);
+    transform: scale(1.22);
+    pointer-events: none;
+}
+
+.mv-msg-illus-collapsed-fg {
+    position: relative;
+    z-index: 2;
+    height: 100%;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.mv-illus-expand-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.78);
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
+
+/* ==================== 声线右上角尺寸控件与弱化取色/同步 ==================== */
+.mv-cast-size-sel {
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(242, 245, 252, 0.92);
+    font-size: 0.75em;
+    outline: none;
+    cursor: pointer;
+    max-width: 96px;
+}
+
+.mv-cast-quiet-btn {
+    padding: 4px 7px !important;
+    font-size: 0.74em !important;
+    opacity: 0.62;
+    gap: 3px !important;
+}
+
+.mv-cast-quiet-btn:hover {
+    opacity: 0.95;
+}
+
 @media (max-width: 768px) {
     .mv-lib-float-workbench {
         bottom: calc(64px + env(safe-area-inset-bottom, 0px));
