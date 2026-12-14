@@ -2242,6 +2242,45 @@ def _bgm_fetch_album_urls(char_id: int | str) -> list[str]:
         return []
 
 
+def _match_existing_lib_folder(work_name: str, candidate_names: list[str] | None = None) -> str:
+    clean = _safe_lib_folder(work_name) if work_name else ""
+    cands = [clean] + [_safe_lib_folder(x) for x in (candidate_names or []) if x]
+    cands = [x for x in cands if x]
+    if PORTRAIT_LIB_DIR.is_dir() and cands:
+        existing = [d.name for d in sorted(PORTRAIT_LIB_DIR.iterdir()) if d.is_dir() and d.name not in ("Bangumi采集", "番薯采集", "默认分类")]
+        for c in cands:
+            if c in existing:
+                return c
+        for c in cands:
+            for ex in existing:
+                if ex.startswith(c) or c.startswith(ex):
+                    return ex
+    return clean or "番薯采集"
+
+
+def _collect_existing_bgm_ids() -> dict[str, str]:
+    """返回 { str(bangumi_id): folder_name } 以及 { char_key: folder_name } 映射。"""
+    id_map: dict[str, str] = {}
+    if not PORTRAIT_LIB_DIR.is_dir():
+        return id_map
+    for fdir in PORTRAIT_LIB_DIR.iterdir():
+        if not fdir.is_dir():
+            continue
+        for cdir in fdir.iterdir():
+            mf = cdir / "meta.json"
+            if not cdir.is_dir() or not mf.is_file():
+                continue
+            try:
+                m = json.loads(mf.read_text(encoding="utf-8"))
+                bid = m.get("bangumi_id")
+                if bid is not None:
+                    id_map[f"id:{bid}"] = fdir.name
+                id_map[f"key:{cdir.name}"] = fdir.name
+            except Exception:
+                continue
+    return id_map
+
+
 @app.post("/library/bangumi/inspect")
 def bgm_inspect(payload: dict) -> dict:
     q = (payload.get("query_or_url") or "").strip()
@@ -2256,16 +2295,22 @@ def bgm_inspect(payload: dict) -> dict:
             chars = _bgm_json(f"https://api.bgm.tv/v0/subjects/{sid}/characters")
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"获取 Bangumi 作品信息失败: {exc}") from exc
-        folder_name = _safe_lib_folder((sub.get("name_cn") or sub.get("name") or f"subject_{sid}") if isinstance(sub, dict) else f"subject_{sid}")
+        raw_folder = (sub.get("name_cn") or sub.get("name") or f"subject_{sid}") if isinstance(sub, dict) else f"subject_{sid}"
+        folder_name = _match_existing_lib_folder(raw_folder)
+        existing_map = _collect_existing_bgm_ids()
         items = []
         for c in (chars if isinstance(chars, list) else []):
             imgs = c.get("images") or {}
             img_url = imgs.get("large") or imgs.get("medium") or imgs.get("grid") or ""
+            cname = (c.get("name") or "").strip()
+            cid_val = c.get("id")
+            in_folder = existing_map.get(f"id:{cid_val}") or existing_map.get(f"key:{_lib_char_key(cname)}") or ""
             items.append({
-                "char_id": c.get("id"),
-                "char_name": (c.get("name") or "").strip(),
+                "char_id": cid_val,
+                "char_name": cname,
                 "role_name": c.get("relation") or "",
                 "image_url": img_url,
+                "already_in_folder": in_folder,
             })
         return {"ok": True, "mode": "subject", "subject_id": sid, "folder_name": folder_name, "items": items}
 
@@ -2276,21 +2321,39 @@ def bgm_inspect(payload: dict) -> dict:
             c = _bgm_json(f"https://api.bgm.tv/v0/characters/{cid}")
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"获取 Bangumi 角色信息失败: {exc}") from exc
+        subject_names: list[str] = []
+        try:
+            subs = _bgm_json(f"https://api.bgm.tv/v0/characters/{cid}/subjects")
+            if isinstance(subs, list):
+                staff_rank = {"主角": 0, "配角": 1, "客串": 2}
+                subs_sorted = sorted(subs, key=lambda x: (staff_rank.get(str(x.get("staff") or ""), 3), 0 if x.get("type") == 2 else 1))
+                for sb in subs_sorted:
+                    wn = (sb.get("name_cn") or sb.get("name") or "").strip()
+                    if wn and wn not in subject_names:
+                        subject_names.append(wn)
+        except Exception:
+            pass
+        folder_name = _match_existing_lib_folder(subject_names[0] if subject_names else "", subject_names)
         imgs = (c.get("images") or {}) if isinstance(c, dict) else {}
         img_url = imgs.get("large") or imgs.get("medium") or ""
         album = _bgm_fetch_album_urls(cid)
         if img_url and img_url not in album:
             album.insert(0, img_url)
+        cname = (c.get("name") or "").strip()
+        existing_map = _collect_existing_bgm_ids()
+        in_folder = existing_map.get(f"id:{c.get('id')}") or existing_map.get(f"key:{_lib_char_key(cname)}") or ""
         return {
             "ok": True,
             "mode": "character",
-            "folder_name": "",
+            "folder_name": folder_name,
+            "subject_names": subject_names[:6],
             "items": [{
                 "char_id": c.get("id"),
-                "char_name": (c.get("name") or "").strip(),
+                "char_name": cname,
                 "role_name": "单角色",
                 "image_url": img_url or (album[0] if album else ""),
                 "album_urls": album,
+                "already_in_folder": in_folder,
             }],
         }
 

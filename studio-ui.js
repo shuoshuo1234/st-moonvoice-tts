@@ -3529,7 +3529,8 @@ async function _renderPortraitLibraryView(root) {
                 return;
             }
             const items = res.items || [];
-            const defFolder = res.folder_name || _libActiveFolder || 'Bangumi采集';
+            const defFolder = res.folder_name || '番薯采集';
+            const subjectNames = Array.isArray(res.subject_names) ? res.subject_names : [];
             bgmPanel.innerHTML = `
                 <div class="mv-lib-bgm-res-head">
                     <span>共识别 ${items.length} 位角色</span>
@@ -3537,19 +3538,37 @@ async function _renderPortraitLibraryView(root) {
                         <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-bgm-sel-all">全选</button>
                         <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-bgm-sel-none">取消全选</button>
                     </div>
-                    <input type="text" id="mv-bgm-folder" class="mv-studio-input" value="${_esc(defFolder)}" placeholder="目标分类文件夹">
+                    <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:160px;">
+                        <span style="font-size:0.78em;opacity:0.78;white-space:nowrap;">预分类</span>
+                        <input type="text" id="mv-bgm-folder" class="mv-studio-input" value="${_esc(defFolder)}" placeholder="目标分类文件夹">
+                    </div>
                     <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-bgm-import-go">一键采集选中</button>
                 </div>
+                ${subjectNames.length > 1 ? `
+                    <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px;align-items:center;">
+                        <span style="font-size:0.72em;opacity:0.65;">所属作品：</span>
+                        ${subjectNames.map(sn => `<button type="button" class="mv-lib-source-badge mv-bgm-sub-pick" data-sn="${_esc(sn)}">${_esc(sn)}</button>`).join('')}
+                    </div>
+                ` : ''}
                 <div class="mv-lib-bgm-chars">
-                    ${items.map((it, i) => `
+                    ${items.map((it, i) => {
+                        const inSame = it.already_in_folder && it.already_in_folder === defFolder;
+                        const inOther = it.already_in_folder && it.already_in_folder !== defFolder;
+                        return `
                         <label class="mv-lib-bgm-char">
-                            <input type="checkbox" class="mv-bgm-chk" data-idx="${i}" checked>
+                            <input type="checkbox" class="mv-bgm-chk" data-idx="${i}"${inSame ? '' : ' checked'}>
                             ${it.image_url ? `<img src="${_esc(it.image_url)}" alt="">` : ''}
-                            <span>${_esc(it.char_name)}</span>
-                        </label>
-                    `).join('')}
+                            <span>${_esc(it.char_name)}${inSame ? ' <small style="opacity:0.6;">(已下载)</small>' : (inOther ? ' <small style="opacity:0.72;">(将归入)</small>' : '')}</span>
+                        </label>`;
+                    }).join('')}
                 </div>
             `;
+            bgmPanel.querySelectorAll('.mv-bgm-sub-pick').forEach(b => {
+                b.onclick = () => {
+                    const inp = bgmPanel.querySelector('#mv-bgm-folder');
+                    if (inp) inp.value = b.dataset.sn || defFolder;
+                };
+            });
             bgmPanel.querySelector('#mv-bgm-sel-all').onclick = () => {
                 bgmPanel.querySelectorAll('.mv-bgm-chk').forEach(el => { el.checked = true; });
             };
@@ -3593,7 +3612,9 @@ async function _renderPortraitLibraryView(root) {
             }
             if (jobBar.style.display !== 'none') {
                 jobBar.style.display = 'none';
-                await refreshLibrary();
+                _libFoldersCache = null;
+                _libItemsCache.clear();
+                await refreshLibrary(true);
             }
         } catch {}
         return false;
