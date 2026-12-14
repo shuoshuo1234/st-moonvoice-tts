@@ -1,4 +1,6 @@
-﻿/* =========================
+﻿@import url('https://fonts.googleapis.com/css2?family=Liu+Jian+Mao+Cao&family=Dancing+Script:wght@600&display=swap');
+
+/* =========================
 Copyright (c) 2026 Thirteen-Moons
 Licensed under AGPL-3.0; see LICENSE for full terms
 Derivative works must retain attribution to Thirteen-Moons
@@ -4119,7 +4121,7 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
 .mv-cast-list-1col {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 7px;
 }
 
 .mv-cast-banner {
@@ -5623,7 +5625,7 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
 /* ==================== ComfyUI 生图、无边框透明立绘与消息插画 ==================== */
 .mv-cast-banner.has-cutout {
     overflow: visible;
-    margin-top: 20px;
+    margin-top: 12px;
     min-height: 78px;
 }
 
@@ -8348,16 +8350,27 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     left: 50%;
     bottom: 9px;
     transform: translateX(-50%);
-    font-family: 'STKaiti', 'KaiTi', 'DFKai-SB', 'FangSong', 'Apple Chancery', 'Brush Script MT', cursive, serif;
-    font-style: italic;
-    font-weight: 600;
-    font-size: 14px;
-    letter-spacing: 1px;
-    color: rgba(255, 255, 255, 0.92);
-    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.94), 0 0 4px rgba(0, 0, 0, 0.88);
+    font-family: 'Liu Jian Mao Cao', 'STKaiti', 'KaiTi', cursive, serif;
+    font-weight: 400;
+    font-size: 16px;
+    letter-spacing: 1.5px;
+    color: rgba(255, 255, 255, 0.94);
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.95), 0 0 5px rgba(0, 0, 0, 0.9);
     pointer-events: none;
     white-space: nowrap;
     z-index: 3;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 3px;
+}
+.mv-illus-signature .mv-sig-cn {
+    font-family: 'Liu Jian Mao Cao', 'STKaiti', 'KaiTi', cursive, serif;
+}
+.mv-illus-signature .mv-sig-en {
+    font-family: 'Dancing Script', 'Brush Script MT', cursive;
+    font-weight: 600;
+    font-size: 0.95em;
+    letter-spacing: 0.4px;
 }
 
 .mv-illus-signature.is-mini {

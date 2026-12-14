@@ -227,6 +227,7 @@ export function onUpdate() {
         comfyui: {
             enabled: true,
             autoIllustrate: false,
+            manualParaIllustrate: true,
             imageFreqMode: 'rich',
             autoScheduleMode: 'image_first',
             origin: 'http://127.0.0.1:8188',
@@ -858,9 +859,14 @@ export function onUpdate() {
         }
     }
 
+    const mvCollapsedIllusKeys = new Set();
+
     function _renderInlineCardImage(cardEl, payload) {
         if (!cardEl || !payload?.dataUrl) return;
         cardEl._mvPayload = payload;
+        const key = cardEl.dataset.illusKey || '';
+        if (key) mvCollapsedIllusKeys.delete(key);
+        delete cardEl.dataset.collapsed;
         cardEl.classList.add('has-image');
         cardEl.classList.remove('is-collapsed');
         cardEl.innerHTML = `
@@ -873,21 +879,25 @@ export function onUpdate() {
                 <div class="mv-illus-bl-actions">
                     <button type="button" class="mv-illus-overlay-pill mv-inline-illus-regen" title="重新生图">${mvIcon('refresh')}<span>重绘</span></button>
                 </div>
-                <div class="mv-illus-signature" aria-hidden="true">月声 by 么有</div>
+                <div class="mv-illus-signature" aria-hidden="true"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></div>
             </div>
         `;
     }
 
-    function _collapseInlineCard(cardEl) {
+    function _collapseInlineCard(cardEl, payloadOverride = null) {
         if (!cardEl) return;
-        const payload = cardEl._mvPayload;
+        const payload = payloadOverride || cardEl._mvPayload;
         if (!payload?.dataUrl) return;
-        cardEl.classList.add('is-collapsed');
+        cardEl._mvPayload = payload;
+        const key = cardEl.dataset.illusKey || '';
+        if (key) mvCollapsedIllusKeys.add(key);
+        cardEl.dataset.collapsed = '1';
+        cardEl.classList.add('has-image', 'is-collapsed');
         cardEl.innerHTML = `
             <div class="mv-msg-illus-collapsed" title="点击展开插画">
                 <img class="mv-msg-illus-collapsed-bg" src="${payload.dataUrl}" alt="" aria-hidden="true">
                 <div class="mv-msg-illus-collapsed-fg">
-                    <span class="mv-illus-signature is-mini">月声 by 么有</span>
+                    <span class="mv-illus-signature is-mini"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>
                     <span class="mv-illus-expand-hint">点击展开 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
                 </div>
             </div>
@@ -976,7 +986,11 @@ export function onUpdate() {
             if (!key) return;
             getIllusCache(key).then(cached => {
                 if (cached?.dataUrl) {
-                    _renderInlineCardImage(cardEl, cached);
+                    if (mvCollapsedIllusKeys.has(key) || cardEl.dataset.collapsed === '1') {
+                        _collapseInlineCard(cardEl, cached);
+                    } else {
+                        _renderInlineCardImage(cardEl, cached);
+                    }
                 } else if (cfg.autoIllustrate && !mvIllusAutoTriggered.has(key)) {
                     mvIllusAutoTriggered.add(key);
                     mvUserVoicePreempted = false;
@@ -3662,15 +3676,38 @@ export function onUpdate() {
                 ? `角色「${escapeHtmlAttrText(targetChar)}」尚未绑定立绘，将自动跳过参考生图`
                 : '当前为风景或无指定角色，将自动跳过参考生图');
 
-        const charOpts = `<option value="">无参考（纯文生图 / 多人 / 风景）</option>` + portraits.map(p =>
-            `<option value="${escapeHtmlAttrText(p.char_name)}"${p.char_name === defaultRefChar ? ' selected' : ''}>参考立绘 · ${escapeHtmlAttrText(p.char_name)}</option>`
-        ).join('');
+        const portraitNameSet = new Set(portraits.map(p => p.char_name).filter(Boolean));
+        const mergedCharNames = [];
+        const seenChar = new Set();
+        for (const p of portraits) {
+            if (p.char_name && !seenChar.has(p.char_name)) {
+                seenChar.add(p.char_name);
+                mergedCharNames.push(p.char_name);
+            }
+        }
+        try {
+            const castList = getMergedCharacterList();
+            for (const c of (Array.isArray(castList) ? castList : [])) {
+                const nm = (c?.name || '').trim();
+                if (nm && !seenChar.has(nm)) {
+                    seenChar.add(nm);
+                    mergedCharNames.push(nm);
+                }
+            }
+        } catch {}
+        const preselectChar = defaultRefChar || targetChar || (info?.chars?.[0] || '') || '';
+
+        const charOpts = `<option value="">无参考（纯文生图 / 多人 / 风景）</option>` + mergedCharNames.map(nm => {
+            const hasP = portraitNameSet.has(nm);
+            const label = hasP ? `参考立绘 · ${nm}` : `${nm}（未绑立绘 · 仅同步底盘）`;
+            return `<option value="${escapeHtmlAttrText(nm)}"${nm === preselectChar ? ' selected' : ''}>${escapeHtmlAttrText(label)}</option>`;
+        }).join('');
 
         const sizeOpts = COMFY_SIZE_PRESETS.map(p =>
             `<option value="${p.id}"${p.id === (cfg.sizePreset || '768x1024') ? ' selected' : ''}>${p.label}</option>`
         ).join('');
 
-        const activeChassisSet = new Set(getCharChassisTags(cfg, cardId, defaultRefChar || targetChar));
+        const activeChassisSet = new Set(getCharChassisTags(cfg, cardId, preselectChar));
         const buildChassisSectionHtml = () => {
             const customList = Array.isArray(cfg.customChassisTags) ? cfg.customChassisTags : [];
             const groupsHtml = CHASSIS_CORPUS_GROUPS.map(g => `
@@ -3886,6 +3923,9 @@ export function onUpdate() {
                 cfg.fixedSeed = fSeed;
                 cfg.strength = parseFloat(strIn.value);
 
+                const hasSelectedPortrait = Boolean(refChar && portraitNameSet.has(refChar));
+                const portraitRefChar = hasSelectedPortrait ? refChar : '';
+
                 const built = buildComfyWorkflow(cfg, {
                     prompt: promptText,
                     chassisTags: selectedChassis,
@@ -3894,7 +3934,7 @@ export function onUpdate() {
                     height: h,
                     strength: parseFloat(strIn.value),
                     fidelity: parseFloat(fidIn.value),
-                    disableReference: !refChar,
+                    disableReference: !hasSelectedPortrait,
                 });
                 cfg.lastSeed = built.seed;
                 saveSettings();
@@ -3902,15 +3942,15 @@ export function onUpdate() {
                 const res = await generateComfyImage(sidecarOrigin, {
                     comfyui_origin: cfg.origin || 'http://127.0.0.1:8188',
                     workflow: built.workflow,
-                    card_id: refChar ? cardId : '',
-                    char_name: refChar || '',
+                    card_id: portraitRefChar ? cardId : '',
+                    char_name: portraitRefChar,
                     free_after: true,
                 });
                 const dataUrl = `data:${res.mime || 'image/png'};base64,${res.image_b64}`;
                 const payload = {
                     dataUrl,
                     seed: built.seed,
-                    refUsed: refChar || '',
+                    refUsed: portraitRefChar,
                     refMissing: false,
                 };
                 if (cardCtx?.cardEl) {
@@ -5690,6 +5730,10 @@ export function onUpdate() {
                                     <label for="breezetts2-master-auto-illus">正文出现 [画面|...] 时自动生图</label>
                                     <input type="checkbox" id="breezetts2-master-auto-illus"${settings.comfyui?.autoIllustrate ? ' checked' : ''}>
                                 </div>
+                                <div class="breezetts2-setting-row checkbox-row" style="margin-bottom:0;margin-top:6px;">
+                                    <label for="breezetts2-master-para-illus">手动点击段落生图 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">在非台词正文段落末尾显示相机生图图标，随时点击单段生图；与 AI 自动出图互不冲突。</span></span></label>
+                                    <input type="checkbox" id="breezetts2-master-para-illus"${settings.comfyui?.manualParaIllustrate !== false ? ' checked' : ''}>
+                                </div>
                                 <div class="breezetts2-setting-row" style="margin-bottom:0;margin-top:6px;">
                                     <label>自动生图与语音调度</label>
                                     <select id="breezetts2-master-schedule-mode" class="text_pole">
@@ -6595,6 +6639,7 @@ export function onUpdate() {
         const mTts = panel.querySelector('#breezetts2-master-tts');
         const mComfy = panel.querySelector('#breezetts2-master-comfy');
         const mAutoIllus = panel.querySelector('#breezetts2-master-auto-illus');
+        const mParaIllus = panel.querySelector('#breezetts2-master-para-illus');
         if (mTts) mTts.onchange = (e) => {
             const s = getSettings();
             s.ttsEnabled = e.target.checked;
@@ -6613,6 +6658,12 @@ export function onUpdate() {
             const cfg = getComfyConfig();
             cfg.autoIllustrate = e.target.checked;
             saveSettings();
+        };
+        if (mParaIllus) mParaIllus.onchange = (e) => {
+            const cfg = getComfyConfig();
+            cfg.manualParaIllustrate = e.target.checked;
+            saveSettings();
+            refreshAllMessages();
         };
         const mScheduleSel = panel.querySelector('#breezetts2-master-schedule-mode');
         if (mScheduleSel) mScheduleSel.onchange = (e) => {
@@ -9567,7 +9618,7 @@ export function onUpdate() {
     function _injectParagraphIllusButtons(msg, mesText) {
         if (!mesText) return;
         const cfg = getComfyConfig();
-        const manualMode = cfg.enabled !== false && cfg.imageFreqMode === 'off';
+        const manualMode = cfg.enabled !== false && cfg.manualParaIllustrate !== false;
         mesText.querySelectorAll('.mv-para-illus-btn').forEach(el => el.remove());
         if (!manualMode) return;
 
@@ -9594,7 +9645,11 @@ export function onUpdate() {
                         cardEl.dataset.illusKey = key;
                         cardEl.dataset.char = encodeURIComponent(cached.targetChar || '');
                         cardEl.dataset.prompt = encodeURIComponent(cleanText);
-                        _renderInlineCardImage(cardEl, cached);
+                        if (mvCollapsedIllusKeys.has(key)) {
+                            _collapseInlineCard(cardEl, cached);
+                        } else {
+                            _renderInlineCardImage(cardEl, cached);
+                        }
                         pEl.insertAdjacentElement('afterend', cardEl);
                     }
                 });
@@ -9706,10 +9761,13 @@ export function onUpdate() {
                 e.stopPropagation();
                 const cardEl = illusExpand.closest('.mv-inline-illus-card');
                 if (cardEl) {
+                    const key = cardEl.dataset.illusKey || '';
+                    if (key) mvCollapsedIllusKeys.delete(key);
+                    delete cardEl.dataset.collapsed;
                     if (cardEl._mvPayload?.dataUrl) {
                         _renderInlineCardImage(cardEl, cardEl._mvPayload);
-                    } else if (cardEl.dataset.illusKey) {
-                        const cached = await getIllusCache(cardEl.dataset.illusKey);
+                    } else if (key) {
+                        const cached = await getIllusCache(key);
                         if (cached?.dataUrl) _renderInlineCardImage(cardEl, cached);
                     }
                 }
