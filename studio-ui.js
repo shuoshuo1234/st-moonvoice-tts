@@ -4339,15 +4339,20 @@ async function _openStyleCatalogModal() {
 
         gridEl.querySelectorAll('.mv-style-card').forEach(card => {
             card.addEventListener('click', () => {
-                const sid = card.dataset.sid;
-                const picked = _stylesCatalogCache.find(x => x.id === sid);
+                const sid = String(card.dataset.sid || '');
+                const picked = _stylesCatalogCache.find(x => String(x.id || '') === sid);
                 if (!picked) return;
-                cfg.styleId = picked.id;
-                cfg.styleName = picked.name;
-                cfg.styleTag = picked.tags || picked.name;
-                cfg.styleCleared = false;
+                const liveCfg = _getComfyCfg();
+                liveCfg.styleId = String(picked.id || '');
+                liveCfg.styleName = picked.name || picked.tags || '';
+                liveCfg.styleTag = picked.tags || picked.prompt || picked.name || '';
+                liveCfg.styleCleared = false;
                 _saveComfySettings();
                 close();
+                const curWrap = document.querySelector('#mv-il-style-current .mv-il-style-text-wrap');
+                if (curWrap) {
+                    curWrap.innerHTML = `<span class="mv-il-style-name">${_esc(liveCfg.styleName || liveCfg.styleTag)}</span>`;
+                }
                 renderImageTab();
                 _toast('success', `已选用画风「${picked.name}」`);
             });

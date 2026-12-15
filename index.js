@@ -36,6 +36,7 @@ import {
     buildImageAssistPrompt,
     PRESET_CONFLICT_AUDIT_GUIDE,
     fetchComfyStatus,
+    fetchStyleCatalog,
     generateComfyImage,
     resumeTtsBackend,
     fetchCardPortraits,
@@ -1033,7 +1034,8 @@ export function onUpdate() {
         console.log('[MoonVoice Illus] 生图参数:', { cardId, refChar, matchedCharName, hasPortrait, chassisTags, sliderValues, strength: cardStrength, fidelity: fidStr || cfg.fidelity, styleTag: cfg.styleTag || '', replaceAge, useQuantifier, replacePrimary });
 
         try {
-            const built = buildComfyWorkflow({ ...cfg, seedMode: cardSeedMode, fixedSeed: cardFixedSeed }, {
+            const inlineStyle = cfg.inlineStyleCleared ? '' : (cfg.inlineStyleTag || cfg.styleTag || '');
+            const built = buildComfyWorkflow({ ...cfg, seedMode: cardSeedMode, fixedSeed: cardFixedSeed, styleTag: inlineStyle }, {
                 prompt: finalScenePrompt,
                 chassisTags,
                 sliderValues,
@@ -1260,7 +1262,7 @@ export function onUpdate() {
             });
         } catch {}
         const processed = applyRoleAgeReplacement(promptText, { refCharName: refChar, roleTagMap, roleSpeciesMap, replaceAge, useQuantifier, quantifierFirstOnly, firstSpecies, replacePrimary });
-        const styleTag = String(cfg?.styleTag || '').trim();
+        const styleTag = cfg?.inlineStyleCleared ? '' : String(cfg?.inlineStyleTag || cfg?.styleTag || '').trim();
         const chips = [];
         if (styleTag) chips.push(`<span class="mv-pv-badge is-style">风格 · ${escapeHtmlAttrText(styleTag)}</span>`);
         if (chassisTags.length) chips.push(`<span class="mv-pv-badge is-chassis">底盘 · ${escapeHtmlAttrText(chassisTags.join(' / '))}</span>`);
@@ -1375,15 +1377,17 @@ export function onUpdate() {
         }
 
         const cards = Array.from(mesText.querySelectorAll('.mv-inline-illus-card'));
+        cards.forEach(cardEl => {
+            if (!cardEl.dataset.origPrompt && cardEl.dataset.prompt) {
+                cardEl.dataset.origPrompt = cardEl.dataset.prompt;
+            }
+            if (!cardEl.innerHTML.trim()) _renderInlineCardPlaceholder(cardEl);
+        });
         const batchKeys = cards.map(c => c.dataset.illusKey || '').filter(Boolean);
         prefetchIllusKeys(batchKeys).then(() => {
-            cards.forEach(cardEl => {
-                if (!cardEl.dataset.origPrompt && cardEl.dataset.prompt) {
-                    cardEl.dataset.origPrompt = cardEl.dataset.prompt;
-                }
-                if (!cardEl.innerHTML.trim()) _renderInlineCardPlaceholder(cardEl);
-                const key = cardEl.dataset.illusKey || '';
-                if (!key) return;
+            batchKeys.forEach(key => {
+                const cardEl = mesText.querySelector(`.mv-inline-illus-card[data-illus-key="${CSS.escape(key)}"]`);
+                if (!cardEl) return;
                 getIllusCache(key).then(cached => {
                     const norm = _normalizeIllusRecord(cached);
                     if (norm) _applyIllusRecordToCardEl(cardEl, norm);
@@ -10379,6 +10383,18 @@ export function onUpdate() {
                             </div>
                         </div>
                     </details>
+                    <details class="mv-chassis-box mv-ed-style-box" style="margin-top:8px;">
+                        <summary>画风库（正文专用 · 不联动生图台）<span class="mv-ed-style-cur">${escapeHtmlAttrText(cfg.inlineStyleCleared ? ' · 无画风' : (cfg.inlineStyleName || cfg.inlineStyleTag || cfg.styleName || cfg.styleTag || ' · 默认'))}</span></summary>
+                        <div class="mv-chassis-body">
+                            <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">
+                                <input type="search" class="mv-studio-input mv-ed-style-search" placeholder="搜索画风名称/标签..." style="flex:1;">
+                                <button type="button" class="mv-rect-btn mv-rect-ghost mv-ed-style-clear">清除画风</button>
+                            </div>
+                            <div class="mv-ed-style-list" style="max-height:130px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:5px;">
+                                <span style="font-size:11px;opacity:0.65;">展开后加载画风列表...</span>
+                            </div>
+                        </div>
+                    </details>
                     <details class="mv-chassis-box mv-ed-chassis-box" style="margin-top:8px;">
                         <summary>角色底盘语料库 <span class="mv-ed-chassis-cnt">${activeChassisSet.size ? `· 已选 ${activeChassisSet.size}` : ''}</span></summary>
                         <div class="mv-chassis-body">
@@ -10415,6 +10431,65 @@ export function onUpdate() {
         const pvBox = edRoot.querySelector('.mv-ed-preview-box');
         const chassisGroupsEl = edRoot.querySelector('.mv-ed-chassis-groups');
         const chassisCntEl = edRoot.querySelector('.mv-ed-chassis-cnt');
+        const styleBoxEl = edRoot.querySelector('.mv-ed-style-box');
+        const styleListEl = edRoot.querySelector('.mv-ed-style-list');
+        const styleSearchEl = edRoot.querySelector('.mv-ed-style-search');
+        const styleCurEl = edRoot.querySelector('.mv-ed-style-cur');
+        let inlineStylesCache = window.__mvInlineStylesCache || null;
+        const renderInlineStyleList = () => {
+            if (!styleListEl) return;
+            if (!inlineStylesCache) {
+                styleListEl.innerHTML = '<span style="font-size:11px;opacity:0.65;">正在加载画风库...</span>';
+                return;
+            }
+            const q = (styleSearchEl?.value || '').trim().toLowerCase();
+            const list = inlineStylesCache.filter(it => !q || `${it.name} ${it.tags} ${it.category}`.toLowerCase().includes(q)).slice(0, 80);
+            const activeSid = cfg.inlineStyleCleared ? '' : (cfg.inlineStyleId || '');
+            styleListEl.innerHTML = list.map(it => {
+                const on = activeSid && String(activeSid) === String(it.id);
+                return `<button type="button" class="mv-chassis-pill${on ? ' is-on' : ''}" data-isid="${escapeHtmlAttrText(it.id)}">${escapeHtmlAttrText(it.name)}</button>`;
+            }).join('') || '<span style="font-size:11px;opacity:0.65;">无匹配画风</span>';
+            styleListEl.querySelectorAll('[data-isid]').forEach(btn => {
+                btn.onclick = (ev) => {
+                    ev.stopPropagation();
+                    const picked = inlineStylesCache.find(x => String(x.id) === String(btn.dataset.isid));
+                    if (!picked) return;
+                    cfg.inlineStyleId = String(picked.id || '');
+                    cfg.inlineStyleName = picked.name || picked.tags || '';
+                    cfg.inlineStyleTag = picked.tags || picked.prompt || picked.name || '';
+                    cfg.inlineStyleCleared = false;
+                    saveSettings();
+                    if (styleCurEl) styleCurEl.textContent = ` · ${cfg.inlineStyleName}`;
+                    renderInlineStyleList();
+                    updateAll(false);
+                };
+            });
+        };
+        styleBoxEl?.addEventListener('toggle', async () => {
+            if (!styleBoxEl.open) return;
+            if (!inlineStylesCache) {
+                try {
+                    const res = await fetchStyleCatalog(sidecarOrigin);
+                    inlineStylesCache = Array.isArray(res?.items) ? res.items : [];
+                    window.__mvInlineStylesCache = inlineStylesCache;
+                } catch {
+                    inlineStylesCache = [];
+                }
+            }
+            renderInlineStyleList();
+        });
+        styleSearchEl?.addEventListener('input', renderInlineStyleList);
+        edRoot.querySelector('.mv-ed-style-clear')?.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            cfg.inlineStyleId = '';
+            cfg.inlineStyleName = '';
+            cfg.inlineStyleTag = '';
+            cfg.inlineStyleCleared = true;
+            saveSettings();
+            if (styleCurEl) styleCurEl.textContent = ' · 无画风';
+            renderInlineStyleList();
+            updateAll(false);
+        });
 
         let persistTimer = 0;
         const collectPatch = () => {
