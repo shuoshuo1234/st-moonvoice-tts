@@ -107,6 +107,8 @@ REFS_DIR = DATA_DIR / "refs"
 PORTRAITS_DIR = DATA_DIR / "portraits"
 # 离线风格图鉴目录（styles.json + thumbs/*.webp）
 STYLES_DIR = DATA_DIR / "styles"
+# 正文插画磁盘缓存目录（按 key 哈希分目录，存 webp 图片与轻量 meta.json）
+ILLUS_CACHE_DIR = DATA_DIR / "illus_cache"
 # 场景音效目录。插件按「场景标签名」找 <名字>.<后缀>，所以文件名必须与提示词里的
 # 场景标签完全一致（含大小写）。原版 IndexTTS 的 api.py 也是放在脚本旁边的 pjy/。
 SCENE_AUDIO_DIR = DATA_DIR / "pjy"
@@ -3012,6 +3014,168 @@ def get_style_thumb(thumb_name: str) -> FileResponse:
     ext = target.suffix.lower()
     media = "image/webp" if ext == ".webp" else ("image/png" if ext == ".png" else "image/jpeg")
     return FileResponse(target, media_type=media, headers={"Cache-Control": "public, max-age=86400"})
+
+
+# ==================== 正文插画侧车磁盘缓存 ====================
+
+def _illus_key_hash(key: str) -> str:
+    return hashlib.sha1(str(key or "").encode("utf-8")).hexdigest()[:24]
+
+
+def _illus_meta_with_urls(meta: dict, khash: str) -> dict:
+    if not isinstance(meta, dict):
+        return {}
+    out = dict(meta)
+    items = out.get("items")
+    if isinstance(items, list):
+        norm_items = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            item_copy = dict(it)
+            fn = item_copy.get("filename") or ""
+            if fn:
+                item_copy["file_url"] = f"/illus/file/{khash}/{quote(fn)}"
+            norm_items.append(item_copy)
+        out["items"] = norm_items
+    return out
+
+
+@app.post("/illus/batch-get")
+def illus_batch_get(payload: dict) -> dict:
+    keys = payload.get("keys")
+    if not isinstance(keys, list):
+        return {"ok": True, "records": {}}
+    records: dict[str, dict] = {}
+    for raw_k in keys[:200]:
+        k = str(raw_k or "").strip()
+        if not k:
+            continue
+        khash = _illus_key_hash(k)
+        mf = ILLUS_CACHE_DIR / khash / "meta.json"
+        if mf.is_file():
+            try:
+                meta = json.loads(mf.read_text(encoding="utf-8"))
+                if isinstance(meta, dict):
+                    records[k] = _illus_meta_with_urls(meta, khash)
+            except Exception:
+                pass
+    return {"ok": True, "records": records}
+
+
+@app.post("/illus/save")
+def illus_save(payload: dict) -> dict:
+    key = str(payload.get("key") or "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="key 不能为空")
+    khash = _illus_key_hash(key)
+    kdir = ILLUS_CACHE_DIR / khash
+    kdir.mkdir(parents=True, exist_ok=True)
+    mf = kdir / "meta.json"
+
+    existing: dict = {}
+    if mf.is_file():
+        try:
+            loaded = json.loads(mf.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except Exception:
+            existing = {}
+
+    rec_patch = payload.get("record")
+    if isinstance(rec_patch, dict):
+        for rk, rv in rec_patch.items():
+            if rk not in ("items", "active") and rv is not None:
+                existing[rk] = rv
+
+    items = list(existing.get("items") or [])
+    new_b64 = str(payload.get("new_image_b64") or "").strip()
+    new_item_meta = payload.get("new_item_meta") if isinstance(payload.get("new_item_meta"), dict) else {}
+    if new_b64:
+        if "," in new_b64:
+            new_b64 = new_b64.split(",", 1)[1]
+        try:
+            raw_bytes = base64.b64decode(new_b64)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"图片解码失败: {exc}") from exc
+
+        fname = f"img_{uuid.uuid4().hex[:10]}.webp"
+        out_path = kdir / fname
+        saved_ok = False
+        try:
+            from PIL import Image  # type: ignore
+            im = Image.open(io.BytesIO(raw_bytes))
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGBA")
+            im.save(out_path, format="WEBP", quality=90, method=4)
+            saved_ok = True
+        except Exception:
+            pass
+        if not saved_ok:
+            fname = f"img_{uuid.uuid4().hex[:10]}.png"
+            out_path = kdir / fname
+            out_path.write_bytes(raw_bytes)
+
+        item_entry = {
+            "filename": fname,
+            "seed": new_item_meta.get("seed"),
+            "prompt": new_item_meta.get("prompt", ""),
+            "refUsed": new_item_meta.get("refUsed", ""),
+            "refMissing": bool(new_item_meta.get("refMissing", False)),
+            "targetChar": new_item_meta.get("targetChar", ""),
+            "createdAt": int(time.time()),
+        }
+        items.append(item_entry)
+        if len(items) > 10:
+            dropped = items[:-10]
+            items = items[-10:]
+            for d in dropped:
+                df = d.get("filename") if isinstance(d, dict) else ""
+                if df:
+                    try:
+                        (kdir / Path(df).name).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+        existing["items"] = items
+        existing["activeIndex"] = len(items) - 1
+    elif isinstance(rec_patch, dict) and "activeIndex" in rec_patch and items:
+        try:
+            ai = int(rec_patch["activeIndex"])
+            existing["activeIndex"] = max(0, min(len(items) - 1, ai))
+        except Exception:
+            pass
+
+    existing["key"] = key
+    mf.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+    return {"ok": True, "record": _illus_meta_with_urls(existing, khash)}
+
+
+@app.get("/illus/file/{khash}/{filename}")
+def illus_get_file(khash: str, filename: str) -> FileResponse:
+    safe_hash = re.sub(r"[^a-zA-Z0-9_-]", "", khash)
+    safe_name = Path(filename).name
+    target = (ILLUS_CACHE_DIR / safe_hash / safe_name).resolve()
+    root_dir = ILLUS_CACHE_DIR.resolve()
+    try:
+        target.relative_to(root_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="非法路径") from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="缓存图片不存在")
+    ext = target.suffix.lower()
+    media = "image/webp" if ext == ".webp" else ("image/png" if ext == ".png" else "image/jpeg")
+    return FileResponse(target, media_type=media, headers={"Cache-Control": "public, max-age=31536000"})
+
+
+@app.post("/illus/delete")
+def illus_delete(payload: dict) -> dict:
+    key = str(payload.get("key") or "").strip()
+    if not key:
+        return {"ok": True}
+    kdir = ILLUS_CACHE_DIR / _illus_key_hash(key)
+    if kdir.is_dir():
+        shutil.rmtree(kdir, ignore_errors=True)
+    return {"ok": True}
 
 
 @app.post("/styles/custom")

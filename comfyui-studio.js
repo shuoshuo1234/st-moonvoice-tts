@@ -243,7 +243,25 @@ export function extractAgeLabelFromTag(tag = '') {
     return age;
 }
 
-export function applyRoleAgeReplacement(promptText, { refCharName = '', roleTagMap = {}, replaceAge = true, useQuantifier = true, replacePrimary = false } = {}) {
+export function extractSpeciesLabel(chassisTags = [], cfg = {}) {
+    const tags = Array.isArray(chassisTags) ? chassisTags.map(t => String(t || '').trim()).filter(Boolean) : [];
+    if (!tags.length) return '';
+    const groups = getChassisGroups(cfg);
+    const speciesGrp = groups.find(g => g.id === 'species' || String(g.label || '').includes('种族'));
+    const speciesSet = new Set(speciesGrp?.tags || []);
+    return tags.find(t => speciesSet.has(t)) || '';
+}
+
+export function applyRoleAgeReplacement(promptText, {
+    refCharName = '',
+    roleTagMap = {},
+    roleSpeciesMap = {},
+    replaceAge = true,
+    useQuantifier = true,
+    quantifierFirstOnly = true,
+    firstSpecies = false,
+    replacePrimary = false,
+} = {}) {
     let text = String(promptText || '').trim();
     if (!text) return '';
     if (replacePrimary && refCharName) {
@@ -261,13 +279,16 @@ export function applyRoleAgeReplacement(promptText, { refCharName = '', roleTagM
         if (!ageWord) continue;
         const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const re = new RegExp(esc, 'g');
+        let occ = 0;
         text = text.replace(re, (match, offset, full) => {
-            if (!useQuantifier) return ageWord;
+            const isFirst = occ === 0;
+            occ += 1;
+            const species = (firstSpecies && isFirst) ? String(roleSpeciesMap?.[name] || '').trim() : '';
+            const wantQuant = useQuantifier && (!quantifierFirstOnly || isFirst);
             const before = full.slice(Math.max(0, offset - 3), offset);
-            if (/(?:[一二两三四五六七八九十几半这那某每]|[位名个只条])$/.test(before)) {
-                return ageWord;
-            }
-            return `一名${ageWord}`;
+            const hasPrevQuant = /(?:[一二两三四五六七八九十几半这那某每]|[位名个只条])$/.test(before);
+            const quant = (wantQuant && !hasPrevQuant) ? (species ? '一个' : '一名') : '';
+            return `${quant}${species}${ageWord}`;
         });
     }
     return text;
@@ -743,6 +764,33 @@ export async function deletePortraitHistory(sidecarOrigin, cardId, charName, ver
         `/portraits/${encodeURIComponent(cardId || 'default')}/${encodeURIComponent(charName)}/history/${encodeURIComponent(versionId)}`,
         { method: 'DELETE' }
     );
+}
+
+export async function batchFetchIllusCache(sidecarOrigin, keys = []) {
+    if (!Array.isArray(keys) || !keys.length) return {};
+    const data = await _sidecarJson(sidecarOrigin, '/illus/batch-get', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keys }),
+    });
+    return data?.records || {};
+}
+
+export async function saveIllusToSidecar(sidecarOrigin, payload) {
+    const data = await _sidecarJson(sidecarOrigin, '/illus/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+    return data?.record || null;
+}
+
+export async function deleteIllusOnSidecar(sidecarOrigin, key) {
+    return _sidecarJson(sidecarOrigin, '/illus/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key }),
+    });
 }
 
 export async function fetchStyleCatalog(sidecarOrigin, q = '', category = '') {

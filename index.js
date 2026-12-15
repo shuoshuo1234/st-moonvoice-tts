@@ -16,7 +16,11 @@ import {
     parseComfyPromptOverrides,
     extractImageDirectives,
     buildComfyWorkflow,
+    extractSpeciesLabel,
     applyRoleAgeReplacement,
+    batchFetchIllusCache,
+    saveIllusToSidecar,
+    deleteIllusOnSidecar,
     CHASSIS_CORPUS_GROUPS,
     getChassisGroups,
     saveChassisGroups,
@@ -233,6 +237,8 @@ export function onUpdate() {
             manualParaIllustrate: true,
             replaceOtherCharAge: true,
             ageQuantifier: true,
+            ageQuantifierFirstOnly: true,
+            firstSpecies: true,
             replacePrimaryChar: true,
             imageFreqMode: 'rich',
             autoScheduleMode: 'image_first',
@@ -698,8 +704,33 @@ export function onUpdate() {
         });
     }
 
+    function _resolveIllusImgSrc(item) {
+        if (!item) return '';
+        if (item.file_url) {
+            const origin = (getSettings().ttsServer || 'http://127.0.0.1:7881').replace(/\/+$/, '');
+            return item.file_url.startsWith('http') ? item.file_url : `${origin}${item.file_url}`;
+        }
+        return mvDataUrlToBlobUrl(item.dataUrl || '');
+    }
+
+    async function prefetchIllusKeys(keys = []) {
+        const missing = [...new Set((keys || []).map(k => String(k || '').trim()).filter(k => k && !mvIllusMem.has(k)))];
+        if (!missing.length) return;
+        try {
+            const origin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+            const recs = await batchFetchIllusCache(origin, missing);
+            for (const [k, v] of Object.entries(recs || {})) {
+                if (v && typeof v === 'object') mvIllusMem.set(k, v);
+            }
+        } catch {}
+    }
+
     async function deleteIllusCache(key) {
         mvIllusMem.delete(key);
+        try {
+            const origin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+            await deleteIllusOnSidecar(origin, key);
+        } catch {}
         const db = await _openIllusDb();
         if (!db) return;
         try {
@@ -723,16 +754,18 @@ export function onUpdate() {
             fixedSeed: raw.fixedSeed,
             replaceSecondary: raw.replaceSecondary,
             quantifier: raw.quantifier,
+            quantifierFirstOnly: raw.quantifierFirstOnly,
+            firstSpecies: raw.firstSpecies,
             replacePrimary: raw.replacePrimary,
             isCollapsed: raw.isCollapsed,
         };
         if (Array.isArray(raw.items) && raw.items.length) {
-            const items = raw.items.filter(x => x && x.dataUrl);
+            const items = raw.items.filter(x => x && (x.dataUrl || x.file_url));
             if (!items.length && !meta.editedPrompt && meta.charName === undefined) return null;
             const activeIndex = items.length ? Math.max(0, Math.min(items.length - 1, Number(raw.activeIndex ?? items.length - 1) || 0)) : 0;
             return { ...meta, activeIndex, items, active: items[activeIndex] || null };
         }
-        if (raw.dataUrl) {
+        if (raw.dataUrl || raw.file_url) {
             return { ...meta, activeIndex: 0, items: [raw], active: raw };
         }
         if (meta.editedPrompt !== undefined || meta.charName !== undefined || meta.fidelity !== undefined) {
@@ -752,6 +785,15 @@ export function onUpdate() {
             activeIndex: existing.activeIndex || 0,
         };
         delete next.active;
+        mvIllusMem.set(key, next);
+        try {
+            const origin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+            const sidecarRec = await saveIllusToSidecar(origin, { key, record: patch });
+            if (sidecarRec) {
+                mvIllusMem.set(key, sidecarRec);
+                return _normalizeIllusRecord(sidecarRec);
+            }
+        } catch {}
         await setIllusCache(key, next);
         return _normalizeIllusRecord(next);
     }
@@ -759,17 +801,38 @@ export function onUpdate() {
     async function appendIllusHistory(key, itemPayload, extraMeta = {}) {
         if (!key || !itemPayload?.dataUrl) return _normalizeIllusRecord(itemPayload);
         const existing = _normalizeIllusRecord(await getIllusCache(key));
-        const items = existing?.items ? [...existing.items, itemPayload] : [itemPayload];
-        if (items.length > 10) items.splice(0, items.length - 10);
         const isPara = String(key).startsWith('para_');
-        const record = {
+        const metaForSave = {
             ...(existing || {}),
             ...extraMeta,
-            activeIndex: items.length - 1,
-            items,
             isCollapsed: extraMeta.isCollapsed !== undefined ? extraMeta.isCollapsed : (existing?.isCollapsed !== undefined ? existing.isCollapsed : isPara),
         };
-        delete record.active;
+        delete metaForSave.active;
+        delete metaForSave.items;
+        try {
+            const origin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+            const sidecarRec = await saveIllusToSidecar(origin, {
+                key,
+                record: metaForSave,
+                new_image_b64: itemPayload.dataUrl,
+                new_item_meta: {
+                    seed: itemPayload.seed,
+                    prompt: itemPayload.prompt,
+                    refUsed: itemPayload.refUsed,
+                    refMissing: itemPayload.refMissing,
+                    targetChar: itemPayload.targetChar,
+                },
+            });
+            if (sidecarRec) {
+                mvIllusMem.set(key, sidecarRec);
+                return _normalizeIllusRecord(sidecarRec);
+            }
+        } catch (err) {
+            console.warn('[MoonVoice Illus] 侧车落盘失败，回退本地缓存:', err);
+        }
+        const items = existing?.items ? [...existing.items, itemPayload] : [itemPayload];
+        if (items.length > 10) items.splice(0, items.length - 10);
+        const record = { ...metaForSave, activeIndex: items.length - 1, items };
         await setIllusCache(key, record);
         return _normalizeIllusRecord(record);
     }
@@ -779,10 +842,7 @@ export function onUpdate() {
         const existing = _normalizeIllusRecord(await getIllusCache(key));
         if (!existing || !existing.items.length) return null;
         const nextIdx = Math.max(0, Math.min(existing.items.length - 1, Number(idx) || 0));
-        const record = { ...existing, activeIndex: nextIdx };
-        delete record.active;
-        await setIllusCache(key, record);
-        return _normalizeIllusRecord(record);
+        return saveIllusEditState(key, { activeIndex: nextIdx });
     }
 
     function _applyIllusRecordToCardEl(cardEl, norm) {
@@ -804,6 +864,8 @@ export function onUpdate() {
         if (norm.fixedSeed !== undefined) cardEl.dataset.fixedSeed = String(norm.fixedSeed);
         if (norm.replaceSecondary !== undefined) cardEl.dataset.replaceAge = norm.replaceSecondary ? '1' : '0';
         if (norm.quantifier !== undefined) cardEl.dataset.ageQuantifier = norm.quantifier ? '1' : '0';
+        if (norm.quantifierFirstOnly !== undefined) cardEl.dataset.ageQuantFirst = norm.quantifierFirstOnly ? '1' : '0';
+        if (norm.firstSpecies !== undefined) cardEl.dataset.firstSpecies = norm.firstSpecies ? '1' : '0';
         if (norm.replacePrimary !== undefined) cardEl.dataset.replacePrimary = norm.replacePrimary ? '1' : '0';
     }
 
@@ -940,16 +1002,27 @@ export function onUpdate() {
             : (refChar ? getCharSliderLoraValues(cfg, cardId, refChar) : {});
         const replaceAge = cardEl.dataset.replaceAge !== undefined ? cardEl.dataset.replaceAge === '1' : (cfg.replaceOtherCharAge !== false);
         const useQuantifier = cardEl.dataset.ageQuantifier !== undefined ? cardEl.dataset.ageQuantifier === '1' : (cfg.ageQuantifier !== false);
+        const quantifierFirstOnly = cardEl.dataset.ageQuantFirst !== undefined ? cardEl.dataset.ageQuantFirst === '1' : (cfg.ageQuantifierFirstOnly !== false);
+        const firstSpecies = cardEl.dataset.firstSpecies !== undefined ? cardEl.dataset.firstSpecies === '1' : (cfg.firstSpecies !== false);
         const replacePrimary = cardEl.dataset.replacePrimary !== undefined ? cardEl.dataset.replacePrimary === '1' : (cfg.replacePrimaryChar !== false);
         const roleTagMap = {};
+        const roleSpeciesMap = {};
         try {
-            (getMergedCharacterList() || []).forEach(c => { if (c?.name && c?.tag) roleTagMap[c.name] = c.tag; });
+            (getMergedCharacterList() || []).forEach(c => {
+                if (!c?.name) return;
+                if (c.tag) roleTagMap[c.name] = c.tag;
+                const sp = extractSpeciesLabel(getCharChassisTags(cfg, cardId, c.name), cfg);
+                if (sp) roleSpeciesMap[c.name] = sp;
+            });
         } catch {}
         const finalScenePrompt = applyRoleAgeReplacement(promptText, {
             refCharName: refChar,
             roleTagMap,
+            roleSpeciesMap,
             replaceAge,
             useQuantifier,
+            quantifierFirstOnly,
+            firstSpecies,
             replacePrimary,
         });
         const cardStrength = cardEl.dataset.strength !== undefined ? parseFloat(cardEl.dataset.strength) : cfg.strength;
@@ -1004,6 +1077,8 @@ export function onUpdate() {
                 fixedSeed: cardFixedSeed,
                 replaceSecondary: replaceAge,
                 quantifier: useQuantifier,
+                quantifierFirstOnly,
+                firstSpecies,
                 replacePrimary,
             }) : _normalizeIllusRecord(payload);
             const shouldCollapse = record?.isCollapsed !== undefined ? Boolean(record.isCollapsed) : isPara;
@@ -1055,11 +1130,11 @@ export function onUpdate() {
 
     function _renderInlineCardImage(cardEl, rawOrRecord) {
         const norm = _normalizeIllusRecord(rawOrRecord);
-        if (!cardEl || !norm?.active?.dataUrl) return;
-        const payload = norm.active;
+        const payload = norm?.active;
+        const imgSrc = _resolveIllusImgSrc(payload);
+        if (!cardEl || !imgSrc) return;
         cardEl._mvRecord = norm;
         cardEl._mvPayload = payload;
-        const imgSrc = mvDataUrlToBlobUrl(payload.dataUrl);
         const key = cardEl.dataset.illusKey || '';
         if (key) mvCollapsedIllusKeys.delete(key);
         delete cardEl.dataset.collapsed;
@@ -1070,14 +1145,14 @@ export function onUpdate() {
             <div class="mv-illus-history-strip" title="点击切换历史生成图">
                 ${norm.items.map((it, i) => `
                     <button type="button" class="mv-illus-hist-thumb${i === norm.activeIndex ? ' is-active' : ''}" data-hidx="${i}" title="历史第 ${i + 1} 张">
-                        <img src="${mvDataUrlToBlobUrl(it.dataUrl)}" alt="">
+                        <img src="${_resolveIllusImgSrc(it)}" alt="" loading="lazy">
                     </button>
                 `).join('')}
             </div>
         ` : '';
         cardEl.innerHTML = `
             <div class="mv-msg-illus-img-wrap${hasHistory ? ' has-history' : ''}">
-                <img class="mv-msg-illus-img" src="${imgSrc}" alt="剧情插画">
+                <img class="mv-msg-illus-img" src="${imgSrc}" alt="剧情插画" loading="lazy">
                 <div class="mv-illus-tl-actions">
                     <button type="button" class="mv-illus-overlay-icon mv-inline-illus-delete" title="删除此图">${mvIcon('trash')}</button>
                 </div>
@@ -1097,10 +1172,10 @@ export function onUpdate() {
         if (!cardEl) return;
         const norm = rawOrRecord ? _normalizeIllusRecord(rawOrRecord) : (cardEl._mvRecord || _normalizeIllusRecord(cardEl._mvPayload));
         const payload = norm?.active;
-        if (!payload?.dataUrl) return;
+        const imgSrc = _resolveIllusImgSrc(payload);
+        if (!imgSrc) return;
         if (norm) cardEl._mvRecord = norm;
         cardEl._mvPayload = payload;
-        const imgSrc = mvDataUrlToBlobUrl(payload.dataUrl);
         const key = cardEl.dataset.illusKey || '';
         if (key) {
             mvCollapsedIllusKeys.add(key);
@@ -1172,12 +1247,19 @@ export function onUpdate() {
         return `<span class="mv-ic-avatar is-fallback" style="background:${escapeHtmlAttrText(color)};">${escapeHtmlAttrText(clean.slice(0, 2))}</span>`;
     }
 
-    function _renderPromptPreviewHtml(cfg, { refChar = '', chassisTags = [], promptText = '', replaceAge = true, useQuantifier = true, replacePrimary = true } = {}) {
+    function _renderPromptPreviewHtml(cfg, { refChar = '', chassisTags = [], promptText = '', replaceAge = true, useQuantifier = true, quantifierFirstOnly = true, firstSpecies = true, replacePrimary = true } = {}) {
+        const cardId = getCardId();
         const roleTagMap = {};
+        const roleSpeciesMap = {};
         try {
-            (getMergedCharacterList() || []).forEach(c => { if (c?.name && c?.tag) roleTagMap[c.name] = c.tag; });
+            (getMergedCharacterList() || []).forEach(c => {
+                if (!c?.name) return;
+                if (c.tag) roleTagMap[c.name] = c.tag;
+                const sp = extractSpeciesLabel(getCharChassisTags(cfg, cardId, c.name), cfg);
+                if (sp) roleSpeciesMap[c.name] = sp;
+            });
         } catch {}
-        const processed = applyRoleAgeReplacement(promptText, { refCharName: refChar, roleTagMap, replaceAge, useQuantifier, replacePrimary });
+        const processed = applyRoleAgeReplacement(promptText, { refCharName: refChar, roleTagMap, roleSpeciesMap, replaceAge, useQuantifier, quantifierFirstOnly, firstSpecies, replacePrimary });
         const styleTag = String(cfg?.styleTag || '').trim();
         const chips = [];
         if (styleTag) chips.push(`<span class="mv-pv-badge is-style">风格 · ${escapeHtmlAttrText(styleTag)}</span>`);
@@ -1292,35 +1374,39 @@ export function onUpdate() {
             mesText.innerHTML = html;
         }
 
-        mesText.querySelectorAll('.mv-inline-illus-card').forEach(cardEl => {
-            if (!cardEl.dataset.origPrompt && cardEl.dataset.prompt) {
-                cardEl.dataset.origPrompt = cardEl.dataset.prompt;
-            }
-            if (!cardEl.innerHTML.trim()) _renderInlineCardPlaceholder(cardEl);
-            const key = cardEl.dataset.illusKey || '';
-            if (!key) return;
-            getIllusCache(key).then(cached => {
-                const norm = _normalizeIllusRecord(cached);
-                if (norm) _applyIllusRecordToCardEl(cardEl, norm);
-                if (norm?.active?.dataUrl) {
-                    const isCollapsed = mvCollapsedIllusKeys.has(key) || cardEl.dataset.collapsed === '1' || (norm.isCollapsed === true && !mvCollapsedIllusKeys.has(`open:${key}`));
-                    if (isCollapsed) {
-                        _collapseInlineCard(cardEl, norm);
+        const cards = Array.from(mesText.querySelectorAll('.mv-inline-illus-card'));
+        const batchKeys = cards.map(c => c.dataset.illusKey || '').filter(Boolean);
+        prefetchIllusKeys(batchKeys).then(() => {
+            cards.forEach(cardEl => {
+                if (!cardEl.dataset.origPrompt && cardEl.dataset.prompt) {
+                    cardEl.dataset.origPrompt = cardEl.dataset.prompt;
+                }
+                if (!cardEl.innerHTML.trim()) _renderInlineCardPlaceholder(cardEl);
+                const key = cardEl.dataset.illusKey || '';
+                if (!key) return;
+                getIllusCache(key).then(cached => {
+                    const norm = _normalizeIllusRecord(cached);
+                    if (norm) _applyIllusRecordToCardEl(cardEl, norm);
+                    if (norm?.active && _resolveIllusImgSrc(norm.active)) {
+                        const isCollapsed = mvCollapsedIllusKeys.has(key) || cardEl.dataset.collapsed === '1' || (norm.isCollapsed === true && !mvCollapsedIllusKeys.has(`open:${key}`));
+                        if (isCollapsed) {
+                            _collapseInlineCard(cardEl, norm);
+                        } else {
+                            _renderInlineCardImage(cardEl, norm);
+                        }
                     } else {
-                        _renderInlineCardImage(cardEl, norm);
-                    }
-                } else {
-                    if (norm && !norm.active?.dataUrl && !cardEl.classList.contains('has-image')) {
-                        _renderInlineCardPlaceholder(cardEl);
-                    }
-                    if (cfg.autoIllustrate && !mvIllusAutoTriggered.has(key)) {
-                        mvIllusAutoTriggered.add(key);
-                        mvUserVoicePreempted = false;
-                        if ((cfg.autoScheduleMode || 'image_first') !== 'interleave') {
-                            enqueueAutoIllustrateCard(cardEl);
+                        if (norm && !norm.active && !cardEl.classList.contains('has-image')) {
+                            _renderInlineCardPlaceholder(cardEl);
+                        }
+                        if (cfg.autoIllustrate && !mvIllusAutoTriggered.has(key)) {
+                            mvIllusAutoTriggered.add(key);
+                            mvUserVoicePreempted = false;
+                            if ((cfg.autoScheduleMode || 'image_first') !== 'interleave') {
+                                enqueueAutoIllustrateCard(cardEl);
+                            }
                         }
                     }
-                }
+                });
             });
         });
     }
@@ -10109,6 +10195,7 @@ export function onUpdate() {
 
         const cardId = getCardId();
         const mesId = getMessageId(msg) || '0';
+        const paraItems = [];
         mesText.querySelectorAll('p').forEach(pEl => {
             if (pEl.closest('.mv-inline-illus-card')) return;
             if (pEl.querySelector('.breezetts2-dialogue, .breezetts2-voice-icon, .breezetts2-char-badge, q')) return;
@@ -10125,27 +10212,35 @@ export function onUpdate() {
 
             const key = `para_${cardId}_${_getIllusChatKey()}_${mesId}_${_mvParaHash(cleanText)}`;
             if (!pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
-                getIllusCache(key).then(cached => {
-                    const norm = _normalizeIllusRecord(cached);
-                    if (norm?.active?.dataUrl && document.body.contains(pEl) && !pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
-                        const cardEl = document.createElement('div');
-                        cardEl.className = 'mv-inline-illus-card mv-para-prep-card';
-                        cardEl.dataset.illusKey = key;
-                        cardEl.dataset.origPrompt = encodeURIComponent(cleanText);
-                        cardEl.dataset.char = encodeURIComponent(norm.charName !== undefined ? (norm.charName || '') : (norm.active.targetChar || ''));
-                        cardEl.dataset.prompt = encodeURIComponent(norm.editedPrompt !== undefined ? norm.editedPrompt : cleanText);
-                        _applyIllusRecordToCardEl(cardEl, norm);
-                        const isCollapsed = mvCollapsedIllusKeys.has(key) || (norm.isCollapsed !== false && !mvCollapsedIllusKeys.has(`open:${key}`));
-                        if (isCollapsed) {
-                            _collapseInlineCard(cardEl, norm);
-                        } else {
-                            _renderInlineCardImage(cardEl, norm);
-                        }
-                        pEl.insertAdjacentElement('afterend', cardEl);
-                    }
-                });
+                paraItems.push({ pEl, cleanText, key });
             }
         });
+        if (paraItems.length) {
+            prefetchIllusKeys(paraItems.map(x => x.key)).then(() => {
+                paraItems.forEach(({ pEl, cleanText, key }) => {
+                    if (!document.body.contains(pEl) || pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) return;
+                    getIllusCache(key).then(cached => {
+                        const norm = _normalizeIllusRecord(cached);
+                        if (norm?.active && _resolveIllusImgSrc(norm.active) && document.body.contains(pEl) && !pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
+                            const cardEl = document.createElement('div');
+                            cardEl.className = 'mv-inline-illus-card mv-para-prep-card';
+                            cardEl.dataset.illusKey = key;
+                            cardEl.dataset.origPrompt = encodeURIComponent(cleanText);
+                            cardEl.dataset.char = encodeURIComponent(norm.charName !== undefined ? (norm.charName || '') : (norm.active.targetChar || ''));
+                            cardEl.dataset.prompt = encodeURIComponent(norm.editedPrompt !== undefined ? norm.editedPrompt : cleanText);
+                            _applyIllusRecordToCardEl(cardEl, norm);
+                            const isCollapsed = mvCollapsedIllusKeys.has(key) || (norm.isCollapsed !== false && !mvCollapsedIllusKeys.has(`open:${key}`));
+                            if (isCollapsed) {
+                                _collapseInlineCard(cardEl, norm);
+                            } else {
+                                _renderInlineCardImage(cardEl, norm);
+                            }
+                            pEl.insertAdjacentElement('afterend', cardEl);
+                        }
+                    });
+                });
+            });
+        }
     }
 
     async function _openInlineCardEditor(cardEl) {
@@ -10158,6 +10253,7 @@ export function onUpdate() {
         const wasCollapsed = cardEl.classList.contains('is-collapsed');
 
         if (key) {
+            await prefetchIllusKeys([key]);
             const norm = _normalizeIllusRecord(await getIllusCache(key));
             if (norm) _applyIllusRecordToCardEl(cardEl, norm);
         }
@@ -10175,6 +10271,8 @@ export function onUpdate() {
         const initFixedSeed = cardEl.dataset.fixedSeed || cfg.fixedSeed || 4242;
         const initRepSec = cardEl.dataset.replaceAge !== undefined ? cardEl.dataset.replaceAge === '1' : (cfg.replaceOtherCharAge !== false);
         const initQuant = cardEl.dataset.ageQuantifier !== undefined ? cardEl.dataset.ageQuantifier === '1' : (cfg.ageQuantifier !== false);
+        const initQuantFirst = cardEl.dataset.ageQuantFirst !== undefined ? cardEl.dataset.ageQuantFirst === '1' : (cfg.ageQuantifierFirstOnly !== false);
+        const initFirstSp = cardEl.dataset.firstSpecies !== undefined ? cardEl.dataset.firstSpecies === '1' : (cfg.firstSpecies !== false);
         const initRepPri = cardEl.dataset.replacePrimary !== undefined ? cardEl.dataset.replacePrimary === '1' : (cfg.replacePrimaryChar !== false);
 
         const portraits = await _getCachedCardPortraits(cardId);
@@ -10240,6 +10338,8 @@ export function onUpdate() {
                     <div class="mv-ci-age-opts">
                         <label><input type="checkbox" class="mv-ed-rep-sec"${initRepSec ? ' checked' : ''}> 次角色替换</label>
                         <label><input type="checkbox" class="mv-ed-quant"${initQuant ? ' checked' : ''}${initRepSec ? '' : ' disabled'}> 量词</label>
+                        <label><input type="checkbox" class="mv-ed-quant-first"${initQuantFirst ? ' checked' : ''}${(initRepSec && initQuant) ? '' : ' disabled'}> 量词首次</label>
+                        <label><input type="checkbox" class="mv-ed-first-sp"${initFirstSp ? ' checked' : ''}${initRepSec ? '' : ' disabled'}> 首次种族</label>
                         <label><input type="checkbox" class="mv-ed-rep-pri"${initRepPri ? ' checked' : ''}> 主角色替换</label>
                     </div>
                     <details class="mv-chassis-box mv-ed-advanced-box" style="margin-top:8px;">
@@ -10300,6 +10400,8 @@ export function onUpdate() {
         const cntEl = edRoot.querySelector('.mv-para-char-count');
         const repSecChk = edRoot.querySelector('.mv-ed-rep-sec');
         const quantChk = edRoot.querySelector('.mv-ed-quant');
+        const quantFirstChk = edRoot.querySelector('.mv-ed-quant-first');
+        const firstSpChk = edRoot.querySelector('.mv-ed-first-sp');
         const repPriChk = edRoot.querySelector('.mv-ed-rep-pri');
         const strIn = edRoot.querySelector('.mv-ed-str');
         const fidIn = edRoot.querySelector('.mv-ed-fid');
@@ -10333,6 +10435,8 @@ export function onUpdate() {
                 fixedSeed: parseInt(seedNumIn?.value || initFixedSeed, 10) || 4242,
                 replaceSecondary: Boolean(repSecChk?.checked),
                 quantifier: Boolean(quantChk?.checked),
+                quantifierFirstOnly: Boolean(quantFirstChk?.checked),
+                firstSpecies: Boolean(firstSpChk?.checked),
                 replacePrimary: Boolean(repPriChk?.checked),
             };
         };
@@ -10350,6 +10454,8 @@ export function onUpdate() {
             cardEl.dataset.fixedSeed = String(patch.fixedSeed);
             cardEl.dataset.replaceAge = patch.replaceSecondary ? '1' : '0';
             cardEl.dataset.ageQuantifier = patch.quantifier ? '1' : '0';
+            cardEl.dataset.ageQuantFirst = patch.quantifierFirstOnly ? '1' : '0';
+            cardEl.dataset.firstSpecies = patch.firstSpecies ? '1' : '0';
             cardEl.dataset.replacePrimary = patch.replacePrimary ? '1' : '0';
         };
         const updateAll = (immediate = false) => {
@@ -10363,6 +10469,8 @@ export function onUpdate() {
                     promptText: patch.editedPrompt,
                     replaceAge: patch.replaceSecondary,
                     useQuantifier: patch.quantifier,
+                    quantifierFirstOnly: patch.quantifierFirstOnly,
+                    firstSpecies: patch.firstSpecies,
                     replacePrimary: patch.replacePrimary,
                 });
             }
@@ -10429,12 +10537,25 @@ export function onUpdate() {
         inp?.addEventListener('input', () => updateAll(false));
         repSecChk?.addEventListener('change', () => {
             if (quantChk) quantChk.disabled = !repSecChk.checked;
+            if (quantFirstChk) quantFirstChk.disabled = !(repSecChk.checked && quantChk?.checked);
+            if (firstSpChk) firstSpChk.disabled = !repSecChk.checked;
             cfg.replaceOtherCharAge = repSecChk.checked;
             saveSettings();
             updateAll(true);
         });
         quantChk?.addEventListener('change', () => {
+            if (quantFirstChk) quantFirstChk.disabled = !(repSecChk?.checked && quantChk.checked);
             cfg.ageQuantifier = quantChk.checked;
+            saveSettings();
+            updateAll(true);
+        });
+        quantFirstChk?.addEventListener('change', () => {
+            cfg.ageQuantifierFirstOnly = quantFirstChk.checked;
+            saveSettings();
+            updateAll(true);
+        });
+        firstSpChk?.addEventListener('change', () => {
+            cfg.firstSpecies = firstSpChk.checked;
             saveSettings();
             updateAll(true);
         });
@@ -10535,6 +10656,7 @@ export function onUpdate() {
         }
         cardEl.dataset.illusKey = key;
         cardEl.dataset.origPrompt = encodeURIComponent(paraText);
+        await prefetchIllusKeys([key]);
         const existing = _normalizeIllusRecord(await getIllusCache(key));
         if (existing) _applyIllusRecordToCardEl(cardEl, existing);
         if (!cardEl.dataset.editedPrompt) cardEl.dataset.editedPrompt = encodeURIComponent(paraText);
@@ -10542,9 +10664,11 @@ export function onUpdate() {
         if (cardEl.dataset.char === undefined) cardEl.dataset.char = encodeURIComponent(preChar || '');
         if (cardEl.dataset.replaceAge === undefined) cardEl.dataset.replaceAge = cfg.replaceOtherCharAge !== false ? '1' : '0';
         if (cardEl.dataset.ageQuantifier === undefined) cardEl.dataset.ageQuantifier = cfg.ageQuantifier !== false ? '1' : '0';
+        if (cardEl.dataset.ageQuantFirst === undefined) cardEl.dataset.ageQuantFirst = cfg.ageQuantifierFirstOnly !== false ? '1' : '0';
+        if (cardEl.dataset.firstSpecies === undefined) cardEl.dataset.firstSpecies = cfg.firstSpecies !== false ? '1' : '0';
         if (cardEl.dataset.replacePrimary === undefined) cardEl.dataset.replacePrimary = cfg.replacePrimaryChar !== false ? '1' : '0';
         await _getCachedCardPortraits(cardId);
-        if (existing?.active?.dataUrl) {
+        if (existing?.active && _resolveIllusImgSrc(existing.active)) {
             const isCollapsed = mvCollapsedIllusKeys.has(key) || (existing.isCollapsed !== false && !mvCollapsedIllusKeys.has(`open:${key}`));
             if (isCollapsed) _collapseInlineCard(cardEl, existing);
             else _renderInlineCardImage(cardEl, existing);
@@ -10665,12 +10789,13 @@ export function onUpdate() {
                         saveIllusEditState(key, { isCollapsed: false });
                     }
                     delete cardEl.dataset.collapsed;
-                    if (cardEl._mvRecord?.active?.dataUrl || cardEl._mvPayload?.dataUrl) {
+                    if (_resolveIllusImgSrc(cardEl._mvRecord?.active || cardEl._mvPayload)) {
                         _renderInlineCardImage(cardEl, cardEl._mvRecord || cardEl._mvPayload);
                     } else if (key) {
+                        await prefetchIllusKeys([key]);
                         const cached = await getIllusCache(key);
                         const norm = _normalizeIllusRecord(cached);
-                        if (norm?.active?.dataUrl) _renderInlineCardImage(cardEl, norm);
+                        if (_resolveIllusImgSrc(norm?.active)) _renderInlineCardImage(cardEl, norm);
                     }
                 }
                 return;
