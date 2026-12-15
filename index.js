@@ -16,6 +16,7 @@ import {
     parseComfyPromptOverrides,
     extractImageDirectives,
     buildComfyWorkflow,
+    applyRoleAgeReplacement,
     CHASSIS_CORPUS_GROUPS,
     getChassisGroups,
     saveChassisGroups,
@@ -230,6 +231,8 @@ export function onUpdate() {
             enabled: true,
             autoIllustrate: false,
             manualParaIllustrate: true,
+            replaceOtherCharAge: true,
+            ageQuantifier: true,
             imageFreqMode: 'rich',
             autoScheduleMode: 'image_first',
             origin: 'http://127.0.0.1:8188',
@@ -861,11 +864,23 @@ export function onUpdate() {
         const sliderValues = (matchedCharName && hasPortrait)
             ? getCharSliderLoraValues(cfg, cardId, matchedCharName)
             : (refChar ? getCharSliderLoraValues(cfg, cardId, refChar) : {});
-        console.log('[MoonVoice Illus] 生图参数:', { cardId, refChar, matchedCharName, hasPortrait, chassisTags, sliderValues, strength: cfg.strength, fidelity: fidStr || cfg.fidelity, styleTag: cfg.styleTag || '' });
+        const replaceAge = cardEl.dataset.replaceAge !== undefined ? cardEl.dataset.replaceAge === '1' : (cfg.replaceOtherCharAge !== false);
+        const useQuantifier = cardEl.dataset.ageQuantifier !== undefined ? cardEl.dataset.ageQuantifier === '1' : (cfg.ageQuantifier !== false);
+        const roleTagMap = {};
+        try {
+            (getMergedCharacterList() || []).forEach(c => { if (c?.name && c?.tag) roleTagMap[c.name] = c.tag; });
+        } catch {}
+        const finalScenePrompt = applyRoleAgeReplacement(promptText, {
+            refCharName: refChar,
+            roleTagMap,
+            replaceAge,
+            useQuantifier,
+        });
+        console.log('[MoonVoice Illus] 生图参数:', { cardId, refChar, matchedCharName, hasPortrait, chassisTags, sliderValues, strength: cfg.strength, fidelity: fidStr || cfg.fidelity, styleTag: cfg.styleTag || '', replaceAge, useQuantifier });
 
         try {
             const built = buildComfyWorkflow(cfg, {
-                prompt: promptText,
+                prompt: finalScenePrompt,
                 chassisTags,
                 sliderValues,
                 fidelity: fidStr ? parseFloat(fidStr) : cfg.fidelity,
@@ -1000,26 +1015,81 @@ export function onUpdate() {
         `;
     }
 
+    const mvCardPortraitsMem = new Map();
+    async function _getCachedCardPortraits(cardId, force = false) {
+        const cid = cardId || 'default';
+        const hit = mvCardPortraitsMem.get(cid);
+        if (!force && hit && (Date.now() - hit.ts < 15000)) return hit.items;
+        try {
+            const sidecarOrigin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+            const res = await fetchCardPortraits(sidecarOrigin, cid);
+            const items = Array.isArray(res?.items) ? res.items : [];
+            mvCardPortraitsMem.set(cid, { ts: Date.now(), items });
+            return items;
+        } catch {
+            return hit?.items || [];
+        }
+    }
+
+    function _renderCharCircleAvatarHtml(charName, portraits = [], sidecarOrigin = '') {
+        const clean = String(charName || '').trim();
+        if (!clean) {
+            return `<span class="mv-ic-avatar is-empty">${mvIcon('camera')}</span>`;
+        }
+        const p = portraits.find(x => x.char_name === clean);
+        const rawUrl = p?.cutout_url || p?.portrait_url || '';
+        if (rawUrl) {
+            const src = rawUrl.startsWith('http') ? rawUrl : `${sidecarOrigin}${rawUrl}`;
+            return `<span class="mv-ic-avatar"><img src="${escapeHtmlAttrText(src)}" alt=""></span>`;
+        }
+        const color = (getRootSettings()?.charColorMap?.[clean]) || '#4a5568';
+        return `<span class="mv-ic-avatar is-fallback" style="background:${escapeHtmlAttrText(color)};">${escapeHtmlAttrText(clean.slice(0, 2))}</span>`;
+    }
+
+    function _renderPromptPreviewHtml(cfg, { refChar = '', chassisTags = [], promptText = '', replaceAge = true, useQuantifier = true } = {}) {
+        const roleTagMap = {};
+        try {
+            (getMergedCharacterList() || []).forEach(c => { if (c?.name && c?.tag) roleTagMap[c.name] = c.tag; });
+        } catch {}
+        const processed = applyRoleAgeReplacement(promptText, { refCharName: refChar, roleTagMap, replaceAge, useQuantifier });
+        const styleTag = String(cfg?.styleTag || '').trim();
+        const chips = [];
+        if (styleTag) chips.push(`<span class="mv-pv-badge is-style">风格 · ${escapeHtmlAttrText(styleTag)}</span>`);
+        if (chassisTags.length) chips.push(`<span class="mv-pv-badge is-chassis">底盘 · ${escapeHtmlAttrText(chassisTags.join(' / '))}</span>`);
+        chips.push(`<span class="mv-pv-badge is-body">正文 · ${escapeHtmlAttrText(processed || '（空）')}</span>`);
+        return chips.join('');
+    }
+
     function _renderInlineCardPlaceholder(cardEl) {
         if (!cardEl) return;
         const refChar = decodeURIComponent(cardEl.dataset.char || '');
-        const fidStr = cardEl.dataset.fidelity || '';
-        const promptText = decodeURIComponent(cardEl.dataset.prompt || '');
-        const metaTag = refChar ? `${escapeHtmlAttrText(refChar)}${fidStr ? ` · F=${fidStr}` : ''}` : '无参考';
-        cardEl.classList.remove('has-image');
+        const sidecarOrigin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+        const cardId = getCardId();
+        const cachedList = mvCardPortraitsMem.get(cardId)?.items || [];
+        const avatarHtml = _renderCharCircleAvatarHtml(refChar, cachedList, sidecarOrigin);
+        cardEl.classList.remove('has-image', 'is-collapsed');
         cardEl.innerHTML = `
-            <div class="mv-ic-placeholder">
-                <div class="mv-ic-head">
-                    <span class="mv-ic-badge">${mvIcon('camera')} 剧情插画 · ${metaTag}</span>
-                    <div class="mv-ic-btns">
-                        <button type="button" class="mv-pill-btn mv-pill-ghost mv-inline-illus-tweak" title="微调参数">微调</button>
-                        <button type="button" class="mv-pill-btn mv-pill-primary mv-inline-illus-gen">${mvIcon('sparkle')} 生成插画</button>
-                    </div>
+            <div class="mv-ic-glass-bar">
+                <div class="mv-ic-left">
+                    ${avatarHtml}
+                    <span class="mv-ic-charname">${escapeHtmlAttrText(refChar || '风景 / 多人')}</span>
                 </div>
-                <div class="mv-ic-status">${escapeHtmlAttrText(promptText.slice(0, 72))}${promptText.length > 72 ? '...' : ''}</div>
-                <div class="mv-ic-progress" aria-hidden="true"></div>
+                <span class="mv-illus-signature is-mini mv-ic-mid" aria-hidden="true"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>
+                <div class="mv-ic-btns">
+                    <button type="button" class="mv-illus-overlay-icon mv-inline-illus-tweak" title="精细化编辑生图参数">${mvIcon('gear')}</button>
+                    <button type="button" class="mv-pill-btn mv-pill-primary mv-inline-illus-gen">${mvIcon('sparkle')} 生图</button>
+                </div>
             </div>
         `;
+        if (refChar && !cachedList.length) {
+            _getCachedCardPortraits(cardId).then(items => {
+                if (!document.body.contains(cardEl) || cardEl.classList.contains('has-image')) return;
+                const leftEl = cardEl.querySelector('.mv-ic-left');
+                if (leftEl) {
+                    leftEl.innerHTML = `${_renderCharCircleAvatarHtml(refChar, items, sidecarOrigin)}<span class="mv-ic-charname">${escapeHtmlAttrText(refChar)}</span>`;
+                }
+            });
+        }
     }
 
     function _getIllusChatKey() {
@@ -3864,6 +3934,11 @@ export function onUpdate() {
                     <div class="mv-field">
                         <label>画面 / 场景提示词（仅当前画面描述）</label>
                         <textarea id="mv-ci-prompt" class="mv-studio-textarea" rows="3">${escapeHtmlAttrText(initialPrompt)}</textarea>
+                        <div class="mv-ci-age-opts">
+                            <label><input type="checkbox" id="mv-ci-replace-age"${(cardCtx?.cardEl?.dataset?.replaceAge !== undefined ? cardCtx.cardEl.dataset.replaceAge === '1' : (cfg.replaceOtherCharAge !== false)) ? ' checked' : ''}> 替换非参考角色为年龄段</label>
+                            <label><input type="checkbox" id="mv-ci-age-quantifier"${(cardCtx?.cardEl?.dataset?.ageQuantifier !== undefined ? cardCtx.cardEl.dataset.ageQuantifier === '1' : (cfg.ageQuantifier !== false)) ? ' checked' : ''}> 补充量词（如：一名青年）</label>
+                        </div>
+                        <div class="mv-prompt-preview-box" id="mv-ci-preview-box"></div>
                         ${cardCtx ? `<label style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:0.76em;opacity:0.78;"><input type="checkbox" id="mv-ci-sync-mes"> 同时更新本楼 [画面|...] 标签源码（不改小说正文与台词，不影响记忆插件）</label>` : ''}
                     </div>
                     <div class="mv-comfy-row-2">
@@ -3901,6 +3976,7 @@ export function onUpdate() {
                 </div>
                 <div class="mv-comfy-modal-foot">
                     <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-ci-cancel">取消</button>
+                    ${cardCtx?.cardEl ? `<button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-ci-save-only">保存参数</button>` : ''}
                     <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-ci-go">${mvIcon('sparkle')} 开始生图</button>
                 </div>
             </div>
@@ -3931,6 +4007,36 @@ export function onUpdate() {
         strIn.oninput = () => { modal.querySelector('#mv-ci-str-val').textContent = parseFloat(strIn.value).toFixed(2); };
         fidIn.oninput = () => { modal.querySelector('#mv-ci-fid-val').textContent = parseFloat(fidIn.value).toFixed(2); };
 
+        const previewBoxEl = modal.querySelector('#mv-ci-preview-box');
+        const promptInpEl = modal.querySelector('#mv-ci-prompt');
+        const repAgeEl = modal.querySelector('#mv-ci-replace-age');
+        const ageQuantEl = modal.querySelector('#mv-ci-age-quantifier');
+        const refreshModalPreview = () => {
+            if (!previewBoxEl) return;
+            const curRef = (modal.querySelector('#mv-ci-ref')?.value || '').trim();
+            previewBoxEl.innerHTML = _renderPromptPreviewHtml(cfg, {
+                refChar: curRef,
+                chassisTags: Array.from(activeChassisSet),
+                promptText: promptInpEl?.value || '',
+                replaceAge: Boolean(repAgeEl?.checked),
+                useQuantifier: Boolean(ageQuantEl?.checked),
+            });
+        };
+        if (ageQuantEl && repAgeEl) ageQuantEl.disabled = !repAgeEl.checked;
+        repAgeEl?.addEventListener('change', () => {
+            if (ageQuantEl) ageQuantEl.disabled = !repAgeEl.checked;
+            cfg.replaceOtherCharAge = repAgeEl.checked;
+            saveSettings();
+            refreshModalPreview();
+        });
+        ageQuantEl?.addEventListener('change', () => {
+            cfg.ageQuantifier = ageQuantEl.checked;
+            saveSettings();
+            refreshModalPreview();
+        });
+        promptInpEl?.addEventListener('input', refreshModalPreview);
+        refreshModalPreview();
+
         const chassisGroupsEl = modal.querySelector('#mv-ci-chassis-groups');
         const chassisCountEl = modal.querySelector('#mv-ci-chassis-count');
         const syncModalChassisNow = () => {
@@ -3952,6 +4058,7 @@ export function onUpdate() {
                     btn.classList.toggle('is-on', activeChassisSet.has(tag));
                     if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
                     syncModalChassisNow();
+                    refreshModalPreview();
                 };
             });
             chassisGroupsEl.querySelectorAll('.mv-chassis-del').forEach(btn => {
@@ -3966,6 +4073,7 @@ export function onUpdate() {
                     bindChassisEvents();
                     if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
                     syncModalChassisNow();
+                    refreshModalPreview();
                 };
             });
         };
@@ -3999,6 +4107,26 @@ export function onUpdate() {
             chassisGroupsEl.innerHTML = buildChassisSectionHtml();
             bindChassisEvents();
             if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
+            refreshModalPreview();
+        });
+
+        modal.querySelector('#mv-ci-save-only')?.addEventListener('click', () => {
+            if (!cardCtx?.cardEl) return;
+            const refChar = modal.querySelector('#mv-ci-ref').value;
+            const promptText = modal.querySelector('#mv-ci-prompt').value.trim();
+            cardCtx.cardEl.dataset.char = encodeURIComponent(refChar || '');
+            cardCtx.cardEl.dataset.prompt = encodeURIComponent(promptText);
+            cardCtx.cardEl.dataset.fidelity = String(parseFloat(fidIn.value));
+            cardCtx.cardEl.dataset.replaceAge = repAgeEl?.checked ? '1' : '0';
+            cardCtx.cardEl.dataset.ageQuantifier = ageQuantEl?.checked ? '1' : '0';
+            cfg.replaceOtherCharAge = Boolean(repAgeEl?.checked);
+            cfg.ageQuantifier = Boolean(ageQuantEl?.checked);
+            saveSettings();
+            if (!cardCtx.cardEl.classList.contains('has-image')) {
+                _renderInlineCardPlaceholder(cardCtx.cardEl);
+            }
+            if (typeof toastr !== 'undefined') toastr.success('已保存本张生图参数');
+            close();
         });
 
         modal.querySelector('#mv-ci-go').onclick = async () => {
@@ -4046,9 +4174,24 @@ export function onUpdate() {
 
                 const hasSelectedPortrait = Boolean(refChar && portraitNameSet.has(refChar));
                 const portraitRefChar = hasSelectedPortrait ? refChar : '';
+                if (cardCtx?.cardEl) {
+                    cardCtx.cardEl.dataset.char = encodeURIComponent(refChar || '');
+                    cardCtx.cardEl.dataset.prompt = encodeURIComponent(promptText);
+                    cardCtx.cardEl.dataset.fidelity = String(parseFloat(fidIn.value));
+                    cardCtx.cardEl.dataset.replaceAge = repAgeEl?.checked ? '1' : '0';
+                    cardCtx.cardEl.dataset.ageQuantifier = ageQuantEl?.checked ? '1' : '0';
+                }
+                const roleTagMap = {};
+                try { (getMergedCharacterList() || []).forEach(c => { if (c?.name && c?.tag) roleTagMap[c.name] = c.tag; }); } catch {}
+                const finalModalPrompt = applyRoleAgeReplacement(promptText, {
+                    refCharName: refChar,
+                    roleTagMap,
+                    replaceAge: Boolean(repAgeEl?.checked),
+                    useQuantifier: Boolean(ageQuantEl?.checked),
+                });
 
                 const built = buildComfyWorkflow(cfg, {
-                    prompt: promptText,
+                    prompt: finalModalPrompt,
                     chassisTags: selectedChassis,
                     sliderValues: getCharSliderLoraValues(cfg, cardId, refChar),
                     width: w,
@@ -9807,24 +9950,145 @@ export function onUpdate() {
         });
     }
 
-    function _startParagraphIllustrate(pEl, msgEl, paraText, refCharName, refVoiceTag = '') {
-        let promptText = String(paraText || '').trim();
-        if (refCharName) {
-            const pronoun = String(refVoiceTag || '').startsWith('女') ? '她' : '他';
-            promptText = promptText.split(refCharName).join(pronoun);
-        }
-        const key = `para_${getCardId()}_${_getIllusChatKey()}_${getMessageId(msgEl) || '0'}_${_mvParaHash(paraText)}`;
+    async function _openParaPrepCard(pEl, msgEl, paraText, preChar = '', preTag = '') {
+        const cfg = getComfyConfig();
+        const cardId = getCardId();
+        const sidecarOrigin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+        const key = `para_${cardId}_${_getIllusChatKey()}_${getMessageId(msgEl) || '0'}_${_mvParaHash(paraText)}`;
         let cardEl = pEl.nextElementSibling;
         if (!cardEl || !cardEl.classList?.contains('mv-inline-illus-card')) {
             cardEl = document.createElement('div');
-            cardEl.className = 'mv-inline-illus-card';
+            cardEl.className = 'mv-inline-illus-card mv-para-prep-card';
             pEl.insertAdjacentElement('afterend', cardEl);
         }
         cardEl.dataset.illusKey = key;
-        cardEl.dataset.char = encodeURIComponent(refCharName || '');
-        cardEl.dataset.prompt = encodeURIComponent(promptText);
-        _renderInlineCardPlaceholder(cardEl);
-        runInlineCardGeneration(cardEl);
+        if (!cardEl.dataset.origPrompt) cardEl.dataset.origPrompt = encodeURIComponent(paraText);
+        if (!cardEl.dataset.editedPrompt) cardEl.dataset.editedPrompt = encodeURIComponent(paraText);
+        if (cardEl.dataset.char === undefined) cardEl.dataset.char = encodeURIComponent(preChar || '');
+        if (cardEl.dataset.replaceAge === undefined) cardEl.dataset.replaceAge = cfg.replaceOtherCharAge !== false ? '1' : '0';
+        if (cardEl.dataset.ageQuantifier === undefined) cardEl.dataset.ageQuantifier = cfg.ageQuantifier !== false ? '1' : '0';
+
+        const portraits = await _getCachedCardPortraits(cardId);
+        const allChars = getMergedCharacterList() || [];
+        const renderParaPrep = (expanded = false) => {
+            const selChar = decodeURIComponent(cardEl.dataset.char || '');
+            const curPrompt = decodeURIComponent(cardEl.dataset.editedPrompt || cardEl.dataset.origPrompt || '');
+            const repAge = cardEl.dataset.replaceAge !== '0';
+            const useQuant = cardEl.dataset.ageQuantifier !== '0';
+            cardEl.dataset.prompt = encodeURIComponent(curPrompt);
+
+            if (!expanded) {
+                const miniAvatars = selChar
+                    ? _renderCharCircleAvatarHtml(selChar, portraits, sidecarOrigin)
+                    : allChars.slice(0, 3).map(c => _renderCharCircleAvatarHtml(c.name, portraits, sidecarOrigin)).join('');
+                cardEl.classList.remove('has-image', 'is-collapsed');
+                cardEl.innerHTML = `
+                    <div class="mv-ic-glass-bar mv-para-prep-mini">
+                        <div class="mv-ic-left">
+                            <div class="mv-para-mini-avatars">${miniAvatars}</div>
+                            <span class="mv-ic-charname">${escapeHtmlAttrText(selChar || '未选主角')}</span>
+                        </div>
+                        <span class="mv-illus-signature is-mini mv-ic-mid" aria-hidden="true"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>
+                        <div class="mv-ic-btns">
+                            <button type="button" class="mv-pill-btn mv-pill-ghost mv-para-toggle-edit">编辑正文</button>
+                            <button type="button" class="mv-pill-btn mv-pill-primary mv-para-go-btn">${mvIcon('sparkle')} 生图</button>
+                        </div>
+                    </div>
+                `;
+                cardEl.querySelector('.mv-para-toggle-edit').onclick = (ev) => { ev.stopPropagation(); renderParaPrep(true); };
+                cardEl.querySelector('.mv-para-go-btn').onclick = (ev) => { ev.stopPropagation(); runInlineCardGeneration(cardEl); };
+                return;
+            }
+
+            // 展开态：上圆形头像（每行最多5个居中，选中白边亮起，未选暗色），细分割线，下提示词编辑 + 还原/字数/生图 + 预览
+            const orderedChars = [];
+            if (selChar) orderedChars.push({ name: selChar });
+            allChars.forEach(c => { if (c?.name && c.name !== selChar) orderedChars.push(c); });
+            const avatarsHtml = orderedChars.map(c => {
+                const isSel = c.name === selChar;
+                return `<button type="button" class="mv-para-avatar-opt${isSel ? ' is-selected' : ' is-dimmed'}" data-pchar="${escapeHtmlAttrText(c.name)}" title="${escapeHtmlAttrText(c.name)}">${_renderCharCircleAvatarHtml(c.name, portraits, sidecarOrigin)}<span class="mv-para-av-name">${escapeHtmlAttrText(c.name)}</span></button>`;
+            }).join('');
+
+            cardEl.classList.remove('has-image', 'is-collapsed');
+            cardEl.innerHTML = `
+                <div class="mv-para-prep-expanded">
+                    <div class="mv-para-avatar-grid">${avatarsHtml || '<span style="font-size:12px;opacity:0.65;">暂无绑定角色（纯风景/自由生图）</span>'}</div>
+                    <div class="mv-para-divider"></div>
+                    <div class="mv-para-edit-area">
+                        <textarea class="mv-studio-textarea mv-para-prompt-inp" rows="3" placeholder="可手动调整这段生图提示词...">${escapeHtmlAttrText(curPrompt)}</textarea>
+                        <div class="mv-para-edit-foot">
+                            <button type="button" class="mv-bare-btn mv-para-reset-btn" title="恢复为原段落正文">${mvIcon('refresh')}<span>复原</span></button>
+                            <button type="button" class="mv-pill-btn mv-pill-primary mv-para-go-btn">${mvIcon('sparkle')} 生图</button>
+                            <span class="mv-para-char-count">${curPrompt.length} 字</span>
+                        </div>
+                    </div>
+                    <div class="mv-ci-age-opts" style="margin-top:6px;">
+                        <label><input type="checkbox" class="mv-para-rep-age"${repAge ? ' checked' : ''}> 替换非参考角色为年龄段</label>
+                        <label><input type="checkbox" class="mv-para-age-quant"${useQuant ? ' checked' : ''}${repAge ? '' : ' disabled'}> 补充量词（如：一名青年）</label>
+                    </div>
+                    <div class="mv-prompt-preview-box mv-para-preview-box"></div>
+                </div>
+            `;
+
+            const inp = cardEl.querySelector('.mv-para-prompt-inp');
+            const cntEl = cardEl.querySelector('.mv-para-char-count');
+            const repChk = cardEl.querySelector('.mv-para-rep-age');
+            const quantChk = cardEl.querySelector('.mv-para-age-quant');
+            const pvBox = cardEl.querySelector('.mv-para-preview-box');
+            const updateParaPreview = () => {
+                const curCh = decodeURIComponent(cardEl.dataset.char || '');
+                const txt = inp?.value || '';
+                if (cntEl) cntEl.textContent = `${txt.length} 字`;
+                cardEl.dataset.editedPrompt = encodeURIComponent(txt);
+                cardEl.dataset.prompt = encodeURIComponent(txt);
+                if (pvBox) {
+                    pvBox.innerHTML = _renderPromptPreviewHtml(cfg, {
+                        refChar: curCh,
+                        chassisTags: curCh ? getCharChassisTags(cfg, cardId, curCh) : [],
+                        promptText: txt,
+                        replaceAge: Boolean(repChk?.checked),
+                        useQuantifier: Boolean(quantChk?.checked),
+                    });
+                }
+            };
+            updateParaPreview();
+            inp?.addEventListener('input', updateParaPreview);
+            repChk?.addEventListener('change', () => {
+                cardEl.dataset.replaceAge = repChk.checked ? '1' : '0';
+                if (quantChk) quantChk.disabled = !repChk.checked;
+                updateParaPreview();
+            });
+            quantChk?.addEventListener('change', () => {
+                cardEl.dataset.ageQuantifier = quantChk.checked ? '1' : '0';
+                updateParaPreview();
+            });
+            cardEl.querySelectorAll('.mv-para-avatar-opt').forEach(btn => {
+                btn.onclick = (ev) => {
+                    ev.stopPropagation();
+                    const picked = btn.dataset.pchar || '';
+                    const curCh = decodeURIComponent(cardEl.dataset.char || '');
+                    const nextCh = (curCh === picked) ? '' : picked;
+                    cardEl.dataset.char = encodeURIComponent(nextCh);
+                    cardEl.querySelectorAll('.mv-para-avatar-opt').forEach(b => {
+                        const on = (b.dataset.pchar || '') === nextCh;
+                        b.classList.toggle('is-selected', on);
+                        b.classList.toggle('is-dimmed', !on);
+                    });
+                    updateParaPreview();
+                };
+            });
+            cardEl.querySelector('.mv-para-reset-btn').onclick = (ev) => {
+                ev.stopPropagation();
+                const orig = decodeURIComponent(cardEl.dataset.origPrompt || '');
+                if (inp) inp.value = orig;
+                updateParaPreview();
+            };
+            cardEl.querySelector('.mv-para-go-btn').onclick = (ev) => {
+                ev.stopPropagation();
+                runInlineCardGeneration(cardEl);
+            };
+        };
+        renderParaPrep(false);
     }
 
     function setupInlineDelegation() {
@@ -9853,34 +10117,9 @@ export function onUpdate() {
                     if (/(?:等|向|看|望|对|朝|给|把|被|听|问|跟|和|与|替|帮|叫|让|令|使|离|靠近|抱住|拉住|牵着|望着|看着|盯着|等待|回应)\s*$/.test(before)) return true;
                     return false;
                 };
-                if (hits.length === 1 && !isAmbiguousSubject(hits[0].name)) {
-                    _startParagraphIllustrate(pEl, msgEl, paraText, hits[0].name, hits[0].tag);
-                    return;
-                }
-                const candidates = hits.length >= 2 ? hits : knownChars;
-                if (!candidates.length) {
-                    _startParagraphIllustrate(pEl, msgEl, paraText, '', '');
-                    return;
-                }
-                const pop = document.createElement('div');
-                pop.className = 'mv-para-ref-popover';
-                const noRefLabel = hits.length >= 2 ? '无参考(多人)' : '无参考(纯风景)';
-                pop.innerHTML = candidates.map(c =>
-                    `<button type="button" class="mv-para-ref-btn" data-char="${escapeHtmlAttrText(c.name)}" data-tag="${escapeHtmlAttrText(c.tag || '')}">${escapeHtmlAttrText(c.name)}</button>`
-                ).join('') + `<button type="button" class="mv-para-ref-btn is-muted" data-char="">${noRefLabel}</button>`;
-                const rect = paraBtn.getBoundingClientRect();
-                pop.style.top = `${Math.max(12, rect.top - 48 + window.scrollY)}px`;
-                pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 280, rect.left - 120 + window.scrollX))}px`;
-                document.body.appendChild(pop);
-                pop.querySelectorAll('.mv-para-ref-btn').forEach(b => {
-                    b.onclick = (ev) => {
-                        ev.stopPropagation();
-                        const ch = b.dataset.char || '';
-                        const tg = b.dataset.tag || '';
-                        pop.remove();
-                        _startParagraphIllustrate(pEl, msgEl, paraText, ch, tg);
-                    };
-                });
+                const autoChar = (hits.length === 1 && !isAmbiguousSubject(hits[0].name)) ? hits[0].name : '';
+                const autoTag = autoChar ? hits[0].tag : '';
+                await _openParaPrepCard(pEl, msgEl, paraText, autoChar, autoTag);
                 return;
             }
             const illusGen = e.target?.closest?.('.mv-inline-illus-gen, .mv-inline-illus-regen');

@@ -234,6 +234,39 @@ export function mergePromptWithChassis({ prompt = '', styleTag = '', chassisTags
     return rawPrompt ? `${headParts.join('，')}，${rawPrompt}` : headParts.join('，');
 }
 
+export function extractAgeLabelFromTag(tag = '') {
+    const clean = String(tag || '').trim();
+    if (!clean || clean === '中性-未定') return '';
+    const parts = clean.split('-');
+    const age = (parts[1] || parts[0] || '').trim();
+    if (!age || age === '未定') return '';
+    return age;
+}
+
+export function applyRoleAgeReplacement(promptText, { refCharName = '', roleTagMap = {}, replaceAge = true, useQuantifier = true } = {}) {
+    let text = String(promptText || '').trim();
+    if (!text) return '';
+    if (!replaceAge || !roleTagMap || typeof roleTagMap !== 'object') return text;
+    const entries = Object.entries(roleTagMap)
+        .filter(([name, tag]) => name && name !== refCharName && extractAgeLabelFromTag(tag))
+        .sort((a, b) => b[0].length - a[0].length);
+    for (const [name, tag] of entries) {
+        const ageWord = extractAgeLabelFromTag(tag);
+        if (!ageWord) continue;
+        const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(esc, 'g');
+        text = text.replace(re, (match, offset, full) => {
+            if (!useQuantifier) return ageWord;
+            const before = full.slice(Math.max(0, offset - 3), offset);
+            if (/(?:[一二两三四五六七八九十几半这那某每]|[位名个只条])$/.test(before)) {
+                return ageWord;
+            }
+            return `一名${ageWord}`;
+        });
+    }
+    return text;
+}
+
 export const DEFAULT_SLIDER_LORAS = [
     { id: 'weight', label: '体重', loraName: '', min: -10, max: 10, step: 0.1 },
     { id: 'muscle', label: '肌肉', loraName: '', min: -10, max: 10, step: 0.1 },

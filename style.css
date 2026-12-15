@@ -6855,6 +6855,248 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     gap: 6px;
 }
 
+.mv-ic-glass-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 12px;
+    background: rgba(18, 22, 34, 0.56);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.mv-inline-illus-card.is-generating .mv-ic-glass-bar::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.18) 50%, transparent 75%);
+    background-size: 200% 100%;
+    animation: mvSweepShimmer 1.35s linear infinite;
+    pointer-events: none;
+}
+
+@keyframes mvSweepShimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}
+
+.mv-ic-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    z-index: 1;
+}
+
+.mv-ic-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    overflow: hidden;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.mv-ic-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top center;
+    display: block;
+}
+
+.mv-ic-avatar.is-fallback {
+    font-size: 11px;
+    font-weight: 700;
+    color: #fff;
+}
+
+.mv-ic-charname {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: rgba(240, 244, 252, 0.92);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mv-ic-mid {
+    opacity: 0.68;
+    pointer-events: none;
+}
+
+.mv-para-mini-avatars {
+    display: flex;
+    align-items: center;
+}
+
+.mv-para-mini-avatars .mv-ic-avatar + .mv-ic-avatar {
+    margin-left: -8px;
+    border: 1.5px solid rgba(18, 22, 34, 0.85);
+}
+
+.mv-para-prep-expanded {
+    padding: 12px;
+    border-radius: 12px;
+    background: rgba(18, 22, 34, 0.62);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.mv-para-avatar-grid {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px 12px;
+    max-width: 310px;
+    margin: 0 auto;
+}
+
+.mv-para-avatar-opt {
+    width: 50px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    transition: transform 0.15s ease, filter 0.15s ease, opacity 0.15s ease;
+}
+
+.mv-para-avatar-opt .mv-ic-avatar {
+    width: 38px;
+    height: 38px;
+}
+
+.mv-para-avatar-opt.is-dimmed {
+    filter: brightness(0.45) saturate(0.75);
+    opacity: 0.72;
+}
+
+.mv-para-avatar-opt.is-selected {
+    filter: none;
+    opacity: 1;
+}
+
+.mv-para-avatar-opt.is-selected .mv-ic-avatar {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+    box-shadow: 0 0 10px rgba(255, 255, 255, 0.35);
+}
+
+.mv-para-av-name {
+    font-size: 10px;
+    color: rgba(235, 240, 250, 0.85);
+    max-width: 50px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mv-para-divider {
+    height: 1px;
+    background: rgba(255, 255, 255, 0.12);
+    margin: 10px 0;
+}
+
+.mv-para-edit-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.mv-para-reset-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.45);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    padding: 2px 4px;
+}
+
+.mv-para-reset-btn:hover {
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.mv-para-char-count {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.48);
+    min-width: 44px;
+    text-align: right;
+}
+
+.mv-ci-age-opts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: rgba(235, 240, 250, 0.82);
+}
+
+.mv-ci-age-opts label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+}
+
+.mv-prompt-preview-box {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(8, 10, 18, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: flex-start;
+    max-height: 110px;
+    overflow-y: auto;
+}
+
+.mv-pv-badge {
+    font-size: 11px;
+    line-height: 1.45;
+    padding: 2px 7px;
+    border-radius: 6px;
+    word-break: break-all;
+}
+
+.mv-pv-badge.is-style {
+    background: rgba(56, 189, 248, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #bae6fd;
+}
+
+.mv-pv-badge.is-chassis {
+    background: rgba(168, 85, 247, 0.18);
+    border: 1px solid rgba(168, 85, 247, 0.38);
+    color: #e9d5ff;
+}
+
+.mv-pv-badge.is-body {
+    background: rgba(34, 197, 94, 0.14);
+    border: 1px solid rgba(34, 197, 94, 0.32);
+    color: #dcfce7;
+}
+
 .mv-ic-btns .mv-pill-btn {
     padding: 4px 10px;
     font-size: 0.78em;
