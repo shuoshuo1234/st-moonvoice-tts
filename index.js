@@ -1080,7 +1080,6 @@ export function onUpdate() {
                 <div class="mv-illus-bl-actions">
                     <button type="button" class="mv-illus-overlay-pill mv-inline-illus-regen" title="重新生图">${mvIcon('refresh')}<span>重绘</span></button>
                 </div>
-                <div class="mv-illus-signature" aria-hidden="true"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></div>
                 ${historyHtml}
             </div>
         `;
@@ -1187,11 +1186,9 @@ export function onUpdate() {
         const cachedList = mvCardPortraitsMem.get(cardId)?.items || [];
         const isPara = String(cardEl.dataset.illusKey || '').startsWith('para_') || cardEl.classList.contains('mv-para-prep-card');
         const allChars = isPara && !refChar ? (getMergedCharacterList() || []).slice(0, 3) : [];
-        const multiCount = isPara && !refChar ? allChars.length : 1;
         const avatarHtml = (isPara && !refChar && allChars.length > 1)
             ? `<div class="mv-para-mini-avatars">${allChars.map(c => _renderCharCircleAvatarHtml(c.name, cachedList, sidecarOrigin)).join('')}</div>`
             : _renderCharCircleAvatarHtml(refChar, cachedList, sidecarOrigin);
-        const showWatermark = multiCount <= 1;
         cardEl.classList.remove('has-image', 'is-collapsed');
         cardEl.innerHTML = `
             <div class="mv-ic-glass-bar">
@@ -1199,7 +1196,6 @@ export function onUpdate() {
                     ${avatarHtml}
                     <span class="mv-ic-charname">${escapeHtmlAttrText(refChar || (isPara ? '未选主角' : '风景 / 多人'))}</span>
                 </div>
-                ${showWatermark ? `<span class="mv-illus-signature is-mini mv-ic-mid" aria-hidden="true"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>` : ''}
                 <div class="mv-ic-btns">
                     ${isPara
                         ? `<button type="button" class="mv-rect-btn mv-rect-ghost mv-inline-illus-tweak">优化</button>`
@@ -1298,10 +1294,7 @@ export function onUpdate() {
             getIllusCache(key).then(cached => {
                 const norm = _normalizeIllusRecord(cached);
                 if (norm) _applyIllusRecordToCardEl(cardEl, norm);
-                const expectedOrigPrompt = decodeURIComponent(cardEl.dataset.origPrompt || cardEl.dataset.prompt || '');
-                const cachedOrig = norm?.origPrompt || norm?.active?.prompt || '';
-                const promptMatches = !cachedOrig || !expectedOrigPrompt || cachedOrig === expectedOrigPrompt;
-                if (norm?.active?.dataUrl && promptMatches) {
+                if (norm?.active?.dataUrl) {
                     const isCollapsed = mvCollapsedIllusKeys.has(key) || cardEl.dataset.collapsed === '1' || (norm.isCollapsed === true && !mvCollapsedIllusKeys.has(`open:${key}`));
                     if (isCollapsed) {
                         _collapseInlineCard(cardEl, norm);
@@ -4401,11 +4394,12 @@ export function onUpdate() {
         const mesText = msg.querySelector('.mes_text');
         if (!mesText) return;
         const settings = getSettings();
-        // 先处理正文中的 [画面|...] 生图指令与段落生图按钮（仅首次或 force 时扫描，避免流式/轮询反复重扫卡顿）
-        if (force || mesText.dataset.mvParaInjected !== '1') {
+        const curChatKey = _getIllusChatKey();
+        if (force || mesText.dataset.mvParaInjected !== '1' || mesText.dataset.mvParaChatKey !== curChatKey) {
             processInlineImageDirectives(msg, mesText);
             _injectParagraphIllusButtons(msg, mesText);
             mesText.dataset.mvParaInjected = '1';
+            mesText.dataset.mvParaChatKey = curChatKey;
         }
         if (settings.ttsEnabled === false || settings.enableInline === false) {
             mesText.dataset.breezetts2Injected = 'true';
@@ -10166,65 +10160,72 @@ export function onUpdate() {
                     <span class="mv-edit-title">${mvIcon('sparkle')} 生图编辑</span>
                     <button type="button" class="mv-edit-close-btn" title="关闭编辑">${mvIcon('close')}</button>
                 </div>
-                <div class="mv-para-avatar-scroll">
-                    <div class="mv-para-avatar-grid">${avatarsHtml || '<span style="font-size:12px;opacity:0.65;">暂无绑定角色（纯风景/自由生图）</span>'}</div>
-                </div>
-                <div class="mv-para-divider"></div>
-                <div class="mv-para-edit-area">
-                    <textarea class="mv-studio-textarea mv-para-prompt-inp" rows="3" placeholder="可手动调整这段生图提示词...">${escapeHtmlAttrText(curPrompt)}</textarea>
-                    <div class="mv-para-edit-foot">
-                        <button type="button" class="mv-bare-btn mv-para-reset-btn" title="恢复为原段落正文">${mvIcon('refresh')}<span>复原</span></button>
-                        <button type="button" class="mv-rect-btn mv-rect-primary mv-para-go-btn">${mvIcon('sparkle')} 生图</button>
-                        <span class="mv-para-char-count">${curPrompt.length} 字</span>
+                <div class="mv-edit-scroll-body">
+                    <div class="mv-para-avatar-scroll">
+                        <div class="mv-para-avatar-grid">${avatarsHtml || '<span style="font-size:12px;opacity:0.65;">暂无绑定角色（纯风景/自由生图）</span>'}</div>
                     </div>
-                </div>
-                <div class="mv-ci-age-opts">
-                    <label><input type="checkbox" class="mv-ed-rep-sec"${initRepSec ? ' checked' : ''}> 次角色替换</label>
-                    <label><input type="checkbox" class="mv-ed-quant"${initQuant ? ' checked' : ''}${initRepSec ? '' : ' disabled'}> 量词</label>
-                    <label><input type="checkbox" class="mv-ed-rep-pri"${initRepPri ? ' checked' : ''}> 主角色替换</label>
-                </div>
-                <div class="mv-edit-row-2">
-                    <div class="mv-edit-cell">
-                        <label>参考强度 <b class="mv-ed-str-val">${initStr.toFixed(2)}</b></label>
-                        <input type="range" class="mv-ed-str" min="0" max="2" step="0.05" value="${initStr}">
-                    </div>
-                    <div class="mv-edit-cell">
-                        <label>保真度 <b class="mv-ed-fid-val">${initFid.toFixed(2)}</b></label>
-                        <input type="range" class="mv-ed-fid" min="0" max="1" step="0.05" value="${initFid}">
-                    </div>
-                </div>
-                <div class="mv-edit-row-2">
-                    <div class="mv-edit-cell">
-                        <label>尺寸预设</label>
-                        <select class="mv-studio-select mv-ed-size">${sizeOpts}</select>
-                    </div>
-                    <div class="mv-edit-cell">
-                        <label>随机种子</label>
-                        <select class="mv-studio-select mv-ed-seed">
-                            <option value="random"${initSeedMode === 'random' ? ' selected' : ''}>每次随机</option>
-                            <option value="lock"${initSeedMode === 'lock' ? ' selected' : ''}>锁定上一个 (${cfg.lastSeed || 4242})</option>
-                            <option value="fixed"${initSeedMode === 'fixed' ? ' selected' : ''}>指定数字</option>
-                        </select>
-                    </div>
-                </div>
-                <div class="mv-edit-row-2 mv-ed-custom-dims" style="${initSize === 'custom' ? '' : 'display:none;'}">
-                    <div class="mv-edit-cell"><label>宽 (16倍数)</label><input type="number" class="mv-studio-input mv-ed-w" step="16" min="256" max="2048" value="${initW}"></div>
-                    <div class="mv-edit-cell"><label>高 (16倍数)</label><input type="number" class="mv-studio-input mv-ed-h" step="16" min="256" max="2048" value="${initH}"></div>
-                </div>
-                <div class="mv-edit-cell mv-ed-fixed-seed-row" style="${initSeedMode === 'fixed' ? '' : 'display:none;'}margin-top:6px;">
-                    <label>固定 Seed 数值</label>
-                    <input type="number" class="mv-studio-input mv-ed-seednum" value="${initFixedSeed}">
-                </div>
-                <details class="mv-chassis-box mv-ed-chassis-box" style="margin-top:8px;">
-                    <summary>角色底盘语料库 <span class="mv-ed-chassis-cnt">${activeChassisSet.size ? `· 已选 ${activeChassisSet.size}` : ''}</span></summary>
-                    <div class="mv-chassis-body">
-                        <div class="mv-ed-chassis-groups">${buildChassisHtml()}</div>
-                        <div class="mv-chassis-add-row">
-                            <input type="text" class="mv-studio-input mv-ed-chassis-new" placeholder="添加自定义底盘词">
-                            <button type="button" class="mv-rect-btn mv-rect-ghost mv-ed-chassis-add">+ 添加</button>
+                    <div class="mv-para-divider"></div>
+                    <div class="mv-para-edit-area">
+                        <textarea class="mv-studio-textarea mv-para-prompt-inp" rows="3" placeholder="可手动调整这段生图提示词...">${escapeHtmlAttrText(curPrompt)}</textarea>
+                        <div class="mv-para-edit-foot">
+                            <button type="button" class="mv-bare-btn mv-para-reset-btn" title="恢复为原段落正文">${mvIcon('refresh')}<span>复原</span></button>
+                            <button type="button" class="mv-rect-btn mv-rect-primary mv-para-go-btn">${mvIcon('sparkle')} 生图</button>
+                            <span class="mv-para-char-count">${curPrompt.length} 字</span>
                         </div>
                     </div>
-                </details>
+                    <div class="mv-ci-age-opts">
+                        <label><input type="checkbox" class="mv-ed-rep-sec"${initRepSec ? ' checked' : ''}> 次角色替换</label>
+                        <label><input type="checkbox" class="mv-ed-quant"${initQuant ? ' checked' : ''}${initRepSec ? '' : ' disabled'}> 量词</label>
+                        <label><input type="checkbox" class="mv-ed-rep-pri"${initRepPri ? ' checked' : ''}> 主角色替换</label>
+                    </div>
+                    <details class="mv-chassis-box mv-ed-advanced-box" style="margin-top:8px;">
+                        <summary>高级选项（强度 / 保真度 / 尺寸 / 种子）</summary>
+                        <div class="mv-chassis-body">
+                            <div class="mv-edit-row-2" style="margin-top:2px;">
+                                <div class="mv-edit-cell">
+                                    <label>参考强度 <b class="mv-ed-str-val">${initStr.toFixed(2)}</b></label>
+                                    <input type="range" class="mv-ed-str" min="0" max="2" step="0.05" value="${initStr}">
+                                </div>
+                                <div class="mv-edit-cell">
+                                    <label>保真度 <b class="mv-ed-fid-val">${initFid.toFixed(2)}</b></label>
+                                    <input type="range" class="mv-ed-fid" min="0" max="1" step="0.05" value="${initFid}">
+                                </div>
+                            </div>
+                            <div class="mv-edit-row-2">
+                                <div class="mv-edit-cell">
+                                    <label>尺寸预设</label>
+                                    <select class="mv-studio-select mv-ed-size">${sizeOpts}</select>
+                                </div>
+                                <div class="mv-edit-cell">
+                                    <label>随机种子</label>
+                                    <select class="mv-studio-select mv-ed-seed">
+                                        <option value="random"${initSeedMode === 'random' ? ' selected' : ''}>每次随机</option>
+                                        <option value="lock"${initSeedMode === 'lock' ? ' selected' : ''}>锁定上一个 (${cfg.lastSeed || 4242})</option>
+                                        <option value="fixed"${initSeedMode === 'fixed' ? ' selected' : ''}>指定数字</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="mv-edit-row-2 mv-ed-custom-dims" style="${initSize === 'custom' ? '' : 'display:none;'}">
+                                <div class="mv-edit-cell"><label>宽 (16倍数)</label><input type="number" class="mv-studio-input mv-ed-w" step="16" min="256" max="2048" value="${initW}"></div>
+                                <div class="mv-edit-cell"><label>高 (16倍数)</label><input type="number" class="mv-studio-input mv-ed-h" step="16" min="256" max="2048" value="${initH}"></div>
+                            </div>
+                            <div class="mv-edit-cell mv-ed-fixed-seed-row" style="${initSeedMode === 'fixed' ? '' : 'display:none;'}margin-top:6px;">
+                                <label>固定 Seed 数值</label>
+                                <input type="number" class="mv-studio-input mv-ed-seednum" value="${initFixedSeed}">
+                            </div>
+                        </div>
+                    </details>
+                    <details class="mv-chassis-box mv-ed-chassis-box" style="margin-top:8px;">
+                        <summary>角色底盘语料库 <span class="mv-ed-chassis-cnt">${activeChassisSet.size ? `· 已选 ${activeChassisSet.size}` : ''}</span></summary>
+                        <div class="mv-chassis-body">
+                            <div class="mv-ed-chassis-groups">${buildChassisHtml()}</div>
+                            <div class="mv-chassis-add-row">
+                                <input type="text" class="mv-studio-input mv-ed-chassis-new" placeholder="添加自定义底盘词">
+                                <button type="button" class="mv-rect-btn mv-rect-ghost mv-ed-chassis-add">+ 添加</button>
+                            </div>
+                        </div>
+                    </details>
+                </div>
                 <div class="mv-prompt-preview-box mv-ed-preview-box"></div>
             </div>
         `;
@@ -10472,6 +10473,12 @@ export function onUpdate() {
         if (cardEl.dataset.ageQuantifier === undefined) cardEl.dataset.ageQuantifier = cfg.ageQuantifier !== false ? '1' : '0';
         if (cardEl.dataset.replacePrimary === undefined) cardEl.dataset.replacePrimary = cfg.replacePrimaryChar !== false ? '1' : '0';
         await _getCachedCardPortraits(cardId);
+        if (existing?.active?.dataUrl) {
+            const isCollapsed = mvCollapsedIllusKeys.has(key) || (existing.isCollapsed !== false && !mvCollapsedIllusKeys.has(`open:${key}`));
+            if (isCollapsed) _collapseInlineCard(cardEl, existing);
+            else _renderInlineCardImage(cardEl, existing);
+            return;
+        }
         _renderInlineCardPlaceholder(cardEl);
     }
 
