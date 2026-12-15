@@ -696,6 +696,40 @@ export function onUpdate() {
         } catch {}
     }
 
+    function _normalizeIllusRecord(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        if (Array.isArray(raw.items) && raw.items.length) {
+            const items = raw.items.filter(x => x && x.dataUrl);
+            if (!items.length) return null;
+            const activeIndex = Math.max(0, Math.min(items.length - 1, Number(raw.activeIndex ?? items.length - 1) || 0));
+            return { activeIndex, items, active: items[activeIndex] };
+        }
+        if (raw.dataUrl) {
+            return { activeIndex: 0, items: [raw], active: raw };
+        }
+        return null;
+    }
+
+    async function appendIllusHistory(key, itemPayload) {
+        if (!key || !itemPayload?.dataUrl) return _normalizeIllusRecord(itemPayload);
+        const existing = _normalizeIllusRecord(await getIllusCache(key));
+        const items = existing ? [...existing.items, itemPayload] : [itemPayload];
+        if (items.length > 10) items.splice(0, items.length - 10);
+        const record = { activeIndex: items.length - 1, items };
+        await setIllusCache(key, record);
+        return _normalizeIllusRecord(record);
+    }
+
+    async function selectIllusHistoryIndex(key, idx) {
+        if (!key) return null;
+        const existing = _normalizeIllusRecord(await getIllusCache(key));
+        if (!existing) return null;
+        const nextIdx = Math.max(0, Math.min(existing.items.length - 1, Number(idx) || 0));
+        const record = { activeIndex: nextIdx, items: existing.items };
+        await setIllusCache(key, record);
+        return _normalizeIllusRecord(record);
+    }
+
     let mvIllusActivePromise = null;
     let mvIllusPendingCards = [];
     let mvIllusDrainRunning = false;
@@ -856,8 +890,8 @@ export function onUpdate() {
                 refMissing: Boolean(refChar && !hasPortrait),
                 targetChar: refChar,
             };
-            if (key) await setIllusCache(key, payload);
-            _renderInlineCardImage(cardEl, payload);
+            const record = key ? await appendIllusHistory(key, payload) : _normalizeIllusRecord(payload);
+            _renderInlineCardImage(cardEl, record);
         } catch (err) {
             if (statusEl) statusEl.textContent = `ComfyUI 生图失败: ${err.message}`;
             if (barTitleEl && prevBarTitle) barTitleEl.textContent = prevBarTitle;
@@ -902,8 +936,11 @@ export function onUpdate() {
         }
     }
 
-    function _renderInlineCardImage(cardEl, payload) {
-        if (!cardEl || !payload?.dataUrl) return;
+    function _renderInlineCardImage(cardEl, rawOrRecord) {
+        const norm = _normalizeIllusRecord(rawOrRecord);
+        if (!cardEl || !norm?.active?.dataUrl) return;
+        const payload = norm.active;
+        cardEl._mvRecord = norm;
         cardEl._mvPayload = payload;
         const imgSrc = mvDataUrlToBlobUrl(payload.dataUrl);
         const key = cardEl.dataset.illusKey || '';
@@ -911,8 +948,18 @@ export function onUpdate() {
         delete cardEl.dataset.collapsed;
         cardEl.classList.add('has-image');
         cardEl.classList.remove('is-collapsed');
+        const hasHistory = norm.items.length > 1;
+        const historyHtml = hasHistory ? `
+            <div class="mv-illus-history-strip" title="点击切换历史生成图">
+                ${norm.items.map((it, i) => `
+                    <button type="button" class="mv-illus-hist-thumb${i === norm.activeIndex ? ' is-active' : ''}" data-hidx="${i}" title="历史第 ${i + 1} 张">
+                        <img src="${mvDataUrlToBlobUrl(it.dataUrl)}" alt="">
+                    </button>
+                `).join('')}
+            </div>
+        ` : '';
         cardEl.innerHTML = `
-            <div class="mv-msg-illus-img-wrap">
+            <div class="mv-msg-illus-img-wrap${hasHistory ? ' has-history' : ''}">
                 <img class="mv-msg-illus-img" src="${imgSrc}" alt="剧情插画">
                 <div class="mv-illus-tl-actions">
                     <button type="button" class="mv-illus-overlay-icon mv-inline-illus-delete" title="删除此图">${mvIcon('trash')}</button>
@@ -925,14 +972,17 @@ export function onUpdate() {
                     <button type="button" class="mv-illus-overlay-pill mv-inline-illus-regen" title="重新生图">${mvIcon('refresh')}<span>重绘</span></button>
                 </div>
                 <div class="mv-illus-signature" aria-hidden="true"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></div>
+                ${historyHtml}
             </div>
         `;
     }
 
-    function _collapseInlineCard(cardEl, payloadOverride = null) {
+    function _collapseInlineCard(cardEl, rawOrRecord = null) {
         if (!cardEl) return;
-        const payload = payloadOverride || cardEl._mvPayload;
+        const norm = rawOrRecord ? _normalizeIllusRecord(rawOrRecord) : (cardEl._mvRecord || _normalizeIllusRecord(cardEl._mvPayload));
+        const payload = norm?.active;
         if (!payload?.dataUrl) return;
+        if (norm) cardEl._mvRecord = norm;
         cardEl._mvPayload = payload;
         const imgSrc = mvDataUrlToBlobUrl(payload.dataUrl);
         const key = cardEl.dataset.illusKey || '';
@@ -1045,13 +1095,14 @@ export function onUpdate() {
             const key = cardEl.dataset.illusKey || '';
             if (!key) return;
             getIllusCache(key).then(cached => {
+                const norm = _normalizeIllusRecord(cached);
                 const expectedPrompt = decodeURIComponent(cardEl.dataset.prompt || '');
-                const promptMatches = !cached?.prompt || !expectedPrompt || cached.prompt === expectedPrompt;
-                if (cached?.dataUrl && promptMatches) {
+                const promptMatches = !norm?.active?.prompt || !expectedPrompt || norm.active.prompt === expectedPrompt;
+                if (norm?.active?.dataUrl && promptMatches) {
                     if (mvCollapsedIllusKeys.has(key) || cardEl.dataset.collapsed === '1') {
-                        _collapseInlineCard(cardEl, cached);
+                        _collapseInlineCard(cardEl, norm);
                     } else {
-                        _renderInlineCardImage(cardEl, cached);
+                        _renderInlineCardImage(cardEl, norm);
                     }
                 } else if (cfg.autoIllustrate && !mvIllusAutoTriggered.has(key)) {
                     mvIllusAutoTriggered.add(key);
@@ -4025,8 +4076,8 @@ export function onUpdate() {
                     refMissing: false,
                 };
                 if (cardCtx?.cardEl) {
-                    if (cardCtx.key) await setIllusCache(cardCtx.key, payload);
-                    _renderInlineCardImage(cardCtx.cardEl, payload);
+                    const record = cardCtx.key ? await appendIllusHistory(cardCtx.key, payload) : _normalizeIllusRecord(payload);
+                    _renderInlineCardImage(cardCtx.cardEl, record);
                 } else {
                     _renderMsgIllustration(msg, dataUrl, built.seed);
                 }
@@ -9737,16 +9788,17 @@ export function onUpdate() {
             const key = `para_${cardId}_${_getIllusChatKey()}_${mesId}_${_mvParaHash(cleanText)}`;
             if (!pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
                 getIllusCache(key).then(cached => {
-                    if (cached?.dataUrl && document.body.contains(pEl) && !pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
+                    const norm = _normalizeIllusRecord(cached);
+                    if (norm?.active?.dataUrl && document.body.contains(pEl) && !pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
                         const cardEl = document.createElement('div');
                         cardEl.className = 'mv-inline-illus-card';
                         cardEl.dataset.illusKey = key;
-                        cardEl.dataset.char = encodeURIComponent(cached.targetChar || '');
+                        cardEl.dataset.char = encodeURIComponent(norm.active.targetChar || '');
                         cardEl.dataset.prompt = encodeURIComponent(cleanText);
                         if (mvCollapsedIllusKeys.has(key)) {
-                            _collapseInlineCard(cardEl, cached);
+                            _collapseInlineCard(cardEl, norm);
                         } else {
-                            _renderInlineCardImage(cardEl, cached);
+                            _renderInlineCardImage(cardEl, norm);
                         }
                         pEl.insertAdjacentElement('afterend', cardEl);
                     }
@@ -9855,6 +9907,24 @@ export function onUpdate() {
                 }
                 return;
             }
+            const illusHistBtn = e.target?.closest?.('.mv-illus-hist-thumb');
+            if (illusHistBtn) {
+                e.stopPropagation();
+                const cardEl = illusHistBtn.closest('.mv-inline-illus-card');
+                const hidx = Number(illusHistBtn.dataset.hidx);
+                if (cardEl && Number.isFinite(hidx)) {
+                    const key = cardEl.dataset.illusKey || '';
+                    if (key) {
+                        const nextRec = await selectIllusHistoryIndex(key, hidx);
+                        if (nextRec) _renderInlineCardImage(cardEl, nextRec);
+                    } else if (cardEl._mvRecord?.items?.[hidx]) {
+                        cardEl._mvRecord.activeIndex = hidx;
+                        cardEl._mvRecord.active = cardEl._mvRecord.items[hidx];
+                        _renderInlineCardImage(cardEl, cardEl._mvRecord);
+                    }
+                }
+                return;
+            }
             const illusDelete = e.target?.closest?.('.mv-inline-illus-delete');
             if (illusDelete) {
                 e.stopPropagation();
@@ -9891,11 +9961,12 @@ export function onUpdate() {
                     const key = cardEl.dataset.illusKey || '';
                     if (key) mvCollapsedIllusKeys.delete(key);
                     delete cardEl.dataset.collapsed;
-                    if (cardEl._mvPayload?.dataUrl) {
-                        _renderInlineCardImage(cardEl, cardEl._mvPayload);
+                    if (cardEl._mvRecord?.active?.dataUrl || cardEl._mvPayload?.dataUrl) {
+                        _renderInlineCardImage(cardEl, cardEl._mvRecord || cardEl._mvPayload);
                     } else if (key) {
                         const cached = await getIllusCache(key);
-                        if (cached?.dataUrl) _renderInlineCardImage(cardEl, cached);
+                        const norm = _normalizeIllusRecord(cached);
+                        if (norm?.active?.dataUrl) _renderInlineCardImage(cardEl, norm);
                     }
                 }
                 return;
