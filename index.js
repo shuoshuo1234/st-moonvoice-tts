@@ -4443,12 +4443,14 @@ export function onUpdate() {
         const mesText = msg.querySelector('.mes_text');
         if (!mesText) return;
         const settings = getSettings();
-        const curChatKey = _getIllusChatKey();
-        if (force || mesText.dataset.mvParaInjected !== '1' || mesText.dataset.mvParaChatKey !== curChatKey) {
+        const curCardChatKey = `${getCardId()}::${_getIllusChatKey()}`;
+        if (force || mesText.dataset.mvParaInjected !== '1' || mesText.dataset.mvParaChatKey !== curCardChatKey) {
             processInlineImageDirectives(msg, mesText);
             _injectParagraphIllusButtons(msg, mesText);
-            mesText.dataset.mvParaInjected = '1';
-            mesText.dataset.mvParaChatKey = curChatKey;
+            if (getCardId() !== 'default' && getContext()?.chatId) {
+                mesText.dataset.mvParaInjected = '1';
+                mesText.dataset.mvParaChatKey = curCardChatKey;
+            }
         }
         if (settings.ttsEnabled === false || settings.enableInline === false) {
             mesText.dataset.breezetts2Injected = 'true';
@@ -9591,6 +9593,12 @@ export function onUpdate() {
                     attachBottomProgress(null);
                     inferenceLocks.clear();
                     handleChatChangedVoiceHistory();
+                    document.querySelectorAll('.mes_text').forEach(mt => {
+                        delete mt.dataset.mvParaInjected;
+                        delete mt.dataset.mvParaChatKey;
+                        delete mt.dataset.breezetts2Injected;
+                    });
+                    setTimeout(() => polling(), 180);
                 });
             }            
         } catch (e) {
@@ -9614,11 +9622,15 @@ export function onUpdate() {
                 lastScrollObserveAt = now;
                 observeChatParagraphsForScroll();
             }
+            const curCardChatKey = `${getCardId()}::${_getIllusChatKey()}`;
             document.querySelectorAll('.mes[is_user="false"]').forEach(msg => {
                 injectMessageButtons(msg);
                 const mesText = msg.querySelector('.mes_text');
                 if (!mesText) return;
-                if (mesText.dataset.breezetts2Injected === 'true') {
+                if (mesText.dataset.mvParaChatKey !== curCardChatKey && getCardId() !== 'default' && getContext()?.chatId) {
+                    delete mesText.dataset.breezetts2Injected;
+                    delete mesText.dataset.mvParaInjected;
+                } else if (mesText.dataset.breezetts2Injected === 'true') {
                     // 只有原本有台词但被外部插件/酒馆重渲染抹掉时才重新注入；纯旁白楼层不反复重扫
                     if (!mesText.dataset.mvNoDialogue && !mesText.querySelector('.breezetts2-dialogue')) {
                         delete mesText.dataset.breezetts2Injected;
