@@ -243,9 +243,15 @@ export function extractAgeLabelFromTag(tag = '') {
     return age;
 }
 
-export function applyRoleAgeReplacement(promptText, { refCharName = '', roleTagMap = {}, replaceAge = true, useQuantifier = true } = {}) {
+export function applyRoleAgeReplacement(promptText, { refCharName = '', roleTagMap = {}, replaceAge = true, useQuantifier = true, replacePrimary = false } = {}) {
     let text = String(promptText || '').trim();
     if (!text) return '';
+    if (replacePrimary && refCharName) {
+        const refTag = String(roleTagMap?.[refCharName] || '');
+        const pronoun = refTag.startsWith('女') ? '她' : '他';
+        const escRef = refCharName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        text = text.replace(new RegExp(escRef, 'g'), pronoun);
+    }
     if (!replaceAge || !roleTagMap || typeof roleTagMap !== 'object') return text;
     const entries = Object.entries(roleTagMap)
         .filter(([name, tag]) => name && name !== refCharName && extractAgeLabelFromTag(tag))

@@ -233,6 +233,7 @@ export function onUpdate() {
             manualParaIllustrate: true,
             replaceOtherCharAge: true,
             ageQuantifier: true,
+            replacePrimaryChar: true,
             imageFreqMode: 'rich',
             autoScheduleMode: 'image_first',
             origin: 'http://127.0.0.1:8188',
@@ -701,24 +702,66 @@ export function onUpdate() {
 
     function _normalizeIllusRecord(raw) {
         if (!raw || typeof raw !== 'object') return null;
+        const meta = {
+            origPrompt: raw.origPrompt,
+            editedPrompt: raw.editedPrompt,
+            charName: raw.charName,
+            fidelity: raw.fidelity,
+            strength: raw.strength,
+            sizePreset: raw.sizePreset,
+            width: raw.width,
+            height: raw.height,
+            seedMode: raw.seedMode,
+            fixedSeed: raw.fixedSeed,
+            replaceSecondary: raw.replaceSecondary,
+            quantifier: raw.quantifier,
+            replacePrimary: raw.replacePrimary,
+            isCollapsed: raw.isCollapsed,
+        };
         if (Array.isArray(raw.items) && raw.items.length) {
             const items = raw.items.filter(x => x && x.dataUrl);
-            if (!items.length) return null;
-            const activeIndex = Math.max(0, Math.min(items.length - 1, Number(raw.activeIndex ?? items.length - 1) || 0));
-            return { activeIndex, items, active: items[activeIndex] };
+            if (!items.length && !meta.editedPrompt && meta.charName === undefined) return null;
+            const activeIndex = items.length ? Math.max(0, Math.min(items.length - 1, Number(raw.activeIndex ?? items.length - 1) || 0)) : 0;
+            return { ...meta, activeIndex, items, active: items[activeIndex] || null };
         }
         if (raw.dataUrl) {
-            return { activeIndex: 0, items: [raw], active: raw };
+            return { ...meta, activeIndex: 0, items: [raw], active: raw };
+        }
+        if (meta.editedPrompt !== undefined || meta.charName !== undefined || meta.fidelity !== undefined) {
+            return { ...meta, activeIndex: 0, items: [], active: null };
         }
         return null;
     }
 
-    async function appendIllusHistory(key, itemPayload) {
+    async function saveIllusEditState(key, patch = {}) {
+        if (!key) return null;
+        const existingRaw = await getIllusCache(key);
+        const existing = _normalizeIllusRecord(existingRaw) || { activeIndex: 0, items: [] };
+        const next = {
+            ...existing,
+            ...patch,
+            items: existing.items || [],
+            activeIndex: existing.activeIndex || 0,
+        };
+        delete next.active;
+        await setIllusCache(key, next);
+        return _normalizeIllusRecord(next);
+    }
+
+    async function appendIllusHistory(key, itemPayload, extraMeta = {}) {
         if (!key || !itemPayload?.dataUrl) return _normalizeIllusRecord(itemPayload);
         const existing = _normalizeIllusRecord(await getIllusCache(key));
-        const items = existing ? [...existing.items, itemPayload] : [itemPayload];
+        const items = existing?.items ? [...existing.items, itemPayload] : [itemPayload];
         if (items.length > 10) items.splice(0, items.length - 10);
-        const record = { activeIndex: items.length - 1, items };
+        const isPara = String(key).startsWith('para_');
+        const record = {
+            ...(existing || {}),
+            ...extraMeta,
+            activeIndex: items.length - 1,
+            items,
+            isCollapsed: extraMeta.isCollapsed !== undefined ? extraMeta.isCollapsed : (existing?.isCollapsed !== undefined ? existing.isCollapsed : isPara),
+        };
+        delete record.active;
         await setIllusCache(key, record);
         return _normalizeIllusRecord(record);
     }
@@ -726,11 +769,34 @@ export function onUpdate() {
     async function selectIllusHistoryIndex(key, idx) {
         if (!key) return null;
         const existing = _normalizeIllusRecord(await getIllusCache(key));
-        if (!existing) return null;
+        if (!existing || !existing.items.length) return null;
         const nextIdx = Math.max(0, Math.min(existing.items.length - 1, Number(idx) || 0));
-        const record = { activeIndex: nextIdx, items: existing.items };
+        const record = { ...existing, activeIndex: nextIdx };
+        delete record.active;
         await setIllusCache(key, record);
         return _normalizeIllusRecord(record);
+    }
+
+    function _applyIllusRecordToCardEl(cardEl, norm) {
+        if (!cardEl || !norm) return;
+        if (norm.origPrompt !== undefined && !cardEl.dataset.origPrompt) {
+            cardEl.dataset.origPrompt = encodeURIComponent(norm.origPrompt);
+        }
+        if (norm.editedPrompt !== undefined) {
+            cardEl.dataset.editedPrompt = encodeURIComponent(norm.editedPrompt);
+            cardEl.dataset.prompt = encodeURIComponent(norm.editedPrompt);
+        }
+        if (norm.charName !== undefined) cardEl.dataset.char = encodeURIComponent(norm.charName || '');
+        if (norm.fidelity !== undefined && norm.fidelity !== null) cardEl.dataset.fidelity = String(norm.fidelity);
+        if (norm.strength !== undefined && norm.strength !== null) cardEl.dataset.strength = String(norm.strength);
+        if (norm.sizePreset !== undefined) cardEl.dataset.sizePreset = String(norm.sizePreset);
+        if (norm.width !== undefined) cardEl.dataset.width = String(norm.width);
+        if (norm.height !== undefined) cardEl.dataset.height = String(norm.height);
+        if (norm.seedMode !== undefined) cardEl.dataset.seedMode = String(norm.seedMode);
+        if (norm.fixedSeed !== undefined) cardEl.dataset.fixedSeed = String(norm.fixedSeed);
+        if (norm.replaceSecondary !== undefined) cardEl.dataset.replaceAge = norm.replaceSecondary ? '1' : '0';
+        if (norm.quantifier !== undefined) cardEl.dataset.ageQuantifier = norm.quantifier ? '1' : '0';
+        if (norm.replacePrimary !== undefined) cardEl.dataset.replacePrimary = norm.replacePrimary ? '1' : '0';
     }
 
     let mvIllusActivePromise = null;
@@ -866,6 +932,7 @@ export function onUpdate() {
             : (refChar ? getCharSliderLoraValues(cfg, cardId, refChar) : {});
         const replaceAge = cardEl.dataset.replaceAge !== undefined ? cardEl.dataset.replaceAge === '1' : (cfg.replaceOtherCharAge !== false);
         const useQuantifier = cardEl.dataset.ageQuantifier !== undefined ? cardEl.dataset.ageQuantifier === '1' : (cfg.ageQuantifier !== false);
+        const replacePrimary = cardEl.dataset.replacePrimary !== undefined ? cardEl.dataset.replacePrimary === '1' : (cfg.replacePrimaryChar !== false);
         const roleTagMap = {};
         try {
             (getMergedCharacterList() || []).forEach(c => { if (c?.name && c?.tag) roleTagMap[c.name] = c.tag; });
@@ -875,14 +942,23 @@ export function onUpdate() {
             roleTagMap,
             replaceAge,
             useQuantifier,
+            replacePrimary,
         });
-        console.log('[MoonVoice Illus] 生图参数:', { cardId, refChar, matchedCharName, hasPortrait, chassisTags, sliderValues, strength: cfg.strength, fidelity: fidStr || cfg.fidelity, styleTag: cfg.styleTag || '', replaceAge, useQuantifier });
+        const cardStrength = cardEl.dataset.strength !== undefined ? parseFloat(cardEl.dataset.strength) : cfg.strength;
+        const cardWidth = cardEl.dataset.width !== undefined ? alignDim16(cardEl.dataset.width, 768) : cfg.width;
+        const cardHeight = cardEl.dataset.height !== undefined ? alignDim16(cardEl.dataset.height, 1024) : cfg.height;
+        const cardSeedMode = cardEl.dataset.seedMode || cfg.seedMode;
+        const cardFixedSeed = cardEl.dataset.fixedSeed !== undefined ? (parseInt(cardEl.dataset.fixedSeed, 10) || cfg.fixedSeed) : cfg.fixedSeed;
+        console.log('[MoonVoice Illus] 生图参数:', { cardId, refChar, matchedCharName, hasPortrait, chassisTags, sliderValues, strength: cardStrength, fidelity: fidStr || cfg.fidelity, styleTag: cfg.styleTag || '', replaceAge, useQuantifier, replacePrimary });
 
         try {
-            const built = buildComfyWorkflow(cfg, {
+            const built = buildComfyWorkflow({ ...cfg, seedMode: cardSeedMode, fixedSeed: cardFixedSeed }, {
                 prompt: finalScenePrompt,
                 chassisTags,
                 sliderValues,
+                width: cardWidth,
+                height: cardHeight,
+                strength: cardStrength,
                 fidelity: fidStr ? parseFloat(fidStr) : cfg.fidelity,
                 disableReference: !(matchedCharName && hasPortrait),
             });
@@ -905,8 +981,26 @@ export function onUpdate() {
                 refMissing: Boolean(refChar && !hasPortrait),
                 targetChar: refChar,
             };
-            const record = key ? await appendIllusHistory(key, payload) : _normalizeIllusRecord(payload);
-            _renderInlineCardImage(cardEl, record);
+            const origPromptVal = decodeURIComponent(cardEl.dataset.origPrompt || '') || promptText;
+            const isPara = String(key).startsWith('para_');
+            const record = key ? await appendIllusHistory(key, payload, {
+                origPrompt: origPromptVal,
+                editedPrompt: promptText,
+                charName: refChar,
+                fidelity: fidStr ? parseFloat(fidStr) : cfg.fidelity,
+                strength: cardStrength,
+                sizePreset: cardEl.dataset.sizePreset || cfg.sizePreset,
+                width: cardWidth,
+                height: cardHeight,
+                seedMode: cardSeedMode,
+                fixedSeed: cardFixedSeed,
+                replaceSecondary: replaceAge,
+                quantifier: useQuantifier,
+                replacePrimary,
+            }) : _normalizeIllusRecord(payload);
+            const shouldCollapse = record?.isCollapsed !== undefined ? Boolean(record.isCollapsed) : isPara;
+            if (shouldCollapse) _collapseInlineCard(cardEl, record);
+            else _renderInlineCardImage(cardEl, record);
         } catch (err) {
             if (statusEl) statusEl.textContent = `ComfyUI 生图失败: ${err.message}`;
             if (barTitleEl && prevBarTitle) barTitleEl.textContent = prevBarTitle;
@@ -1001,18 +1095,43 @@ export function onUpdate() {
         cardEl._mvPayload = payload;
         const imgSrc = mvDataUrlToBlobUrl(payload.dataUrl);
         const key = cardEl.dataset.illusKey || '';
-        if (key) mvCollapsedIllusKeys.add(key);
+        if (key) {
+            mvCollapsedIllusKeys.add(key);
+            mvCollapsedIllusKeys.delete(`open:${key}`);
+        }
         cardEl.dataset.collapsed = '1';
         cardEl.classList.add('has-image', 'is-collapsed');
+        const refChar = decodeURIComponent(cardEl.dataset.char || '') || payload.targetChar || payload.refUsed || '';
+        const sidecarOrigin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+        const cardId = getCardId();
+        const portraits = mvCardPortraitsMem.get(cardId)?.items || [];
+        const hasRef = Boolean(refChar);
         cardEl.innerHTML = `
-            <div class="mv-msg-illus-collapsed" title="点击展开插画">
+            <div class="mv-msg-illus-collapsed${hasRef ? '' : ' is-noref'}" title="点击展开插画">
                 <img class="mv-msg-illus-collapsed-bg" src="${imgSrc}" alt="" aria-hidden="true">
                 <div class="mv-msg-illus-collapsed-fg">
-                    <span class="mv-illus-signature is-mini"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>
+                    ${hasRef ? `
+                        <div class="mv-ic-left mv-collapsed-ref">
+                            ${_renderCharCircleAvatarHtml(refChar, portraits, sidecarOrigin)}
+                            <span class="mv-ic-charname">${escapeHtmlAttrText(refChar)}</span>
+                        </div>
+                        <span class="mv-illus-signature is-mini"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>
+                    ` : `
+                        <span class="mv-illus-signature is-mini"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>
+                    `}
                     <span class="mv-illus-expand-hint">点击展开 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
                 </div>
             </div>
         `;
+        if (hasRef && !portraits.length) {
+            _getCachedCardPortraits(cardId).then(items => {
+                if (!document.body.contains(cardEl) || !cardEl.classList.contains('is-collapsed')) return;
+                const leftEl = cardEl.querySelector('.mv-collapsed-ref');
+                if (leftEl) {
+                    leftEl.innerHTML = `${_renderCharCircleAvatarHtml(refChar, items, sidecarOrigin)}<span class="mv-ic-charname">${escapeHtmlAttrText(refChar)}</span>`;
+                }
+            });
+        }
     }
 
     const mvCardPortraitsMem = new Map();
@@ -1046,12 +1165,12 @@ export function onUpdate() {
         return `<span class="mv-ic-avatar is-fallback" style="background:${escapeHtmlAttrText(color)};">${escapeHtmlAttrText(clean.slice(0, 2))}</span>`;
     }
 
-    function _renderPromptPreviewHtml(cfg, { refChar = '', chassisTags = [], promptText = '', replaceAge = true, useQuantifier = true } = {}) {
+    function _renderPromptPreviewHtml(cfg, { refChar = '', chassisTags = [], promptText = '', replaceAge = true, useQuantifier = true, replacePrimary = true } = {}) {
         const roleTagMap = {};
         try {
             (getMergedCharacterList() || []).forEach(c => { if (c?.name && c?.tag) roleTagMap[c.name] = c.tag; });
         } catch {}
-        const processed = applyRoleAgeReplacement(promptText, { refCharName: refChar, roleTagMap, replaceAge, useQuantifier });
+        const processed = applyRoleAgeReplacement(promptText, { refCharName: refChar, roleTagMap, replaceAge, useQuantifier, replacePrimary });
         const styleTag = String(cfg?.styleTag || '').trim();
         const chips = [];
         if (styleTag) chips.push(`<span class="mv-pv-badge is-style">风格 · ${escapeHtmlAttrText(styleTag)}</span>`);
@@ -1066,24 +1185,33 @@ export function onUpdate() {
         const sidecarOrigin = getSettings().ttsServer || 'http://127.0.0.1:7881';
         const cardId = getCardId();
         const cachedList = mvCardPortraitsMem.get(cardId)?.items || [];
-        const avatarHtml = _renderCharCircleAvatarHtml(refChar, cachedList, sidecarOrigin);
+        const isPara = String(cardEl.dataset.illusKey || '').startsWith('para_') || cardEl.classList.contains('mv-para-prep-card');
+        const allChars = isPara && !refChar ? (getMergedCharacterList() || []).slice(0, 3) : [];
+        const multiCount = isPara && !refChar ? allChars.length : 1;
+        const avatarHtml = (isPara && !refChar && allChars.length > 1)
+            ? `<div class="mv-para-mini-avatars">${allChars.map(c => _renderCharCircleAvatarHtml(c.name, cachedList, sidecarOrigin)).join('')}</div>`
+            : _renderCharCircleAvatarHtml(refChar, cachedList, sidecarOrigin);
+        const showWatermark = multiCount <= 1;
         cardEl.classList.remove('has-image', 'is-collapsed');
         cardEl.innerHTML = `
             <div class="mv-ic-glass-bar">
                 <div class="mv-ic-left">
                     ${avatarHtml}
-                    <span class="mv-ic-charname">${escapeHtmlAttrText(refChar || '风景 / 多人')}</span>
+                    <span class="mv-ic-charname">${escapeHtmlAttrText(refChar || (isPara ? '未选主角' : '风景 / 多人'))}</span>
                 </div>
-                <span class="mv-illus-signature is-mini mv-ic-mid" aria-hidden="true"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>
+                ${showWatermark ? `<span class="mv-illus-signature is-mini mv-ic-mid" aria-hidden="true"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>` : ''}
                 <div class="mv-ic-btns">
-                    <button type="button" class="mv-illus-overlay-icon mv-inline-illus-tweak" title="精细化编辑生图参数">${mvIcon('gear')}</button>
-                    <button type="button" class="mv-pill-btn mv-pill-primary mv-inline-illus-gen">${mvIcon('sparkle')} 生图</button>
+                    ${isPara
+                        ? `<button type="button" class="mv-rect-btn mv-rect-ghost mv-inline-illus-tweak">优化</button>`
+                        : `<button type="button" class="mv-illus-gear-bare mv-inline-illus-tweak" title="编辑生图参数">${mvIcon('gear')}</button>`
+                    }
+                    <button type="button" class="mv-rect-btn mv-rect-primary mv-inline-illus-gen">${mvIcon('sparkle')} 生图</button>
                 </div>
             </div>
         `;
         if (refChar && !cachedList.length) {
             _getCachedCardPortraits(cardId).then(items => {
-                if (!document.body.contains(cardEl) || cardEl.classList.contains('has-image')) return;
+                if (!document.body.contains(cardEl) || cardEl.classList.contains('has-image') || cardEl.querySelector('.mv-para-prep-expanded')) return;
                 const leftEl = cardEl.querySelector('.mv-ic-left');
                 if (leftEl) {
                     leftEl.innerHTML = `${_renderCharCircleAvatarHtml(refChar, items, sidecarOrigin)}<span class="mv-ic-charname">${escapeHtmlAttrText(refChar)}</span>`;
@@ -1161,24 +1289,35 @@ export function onUpdate() {
         }
 
         mesText.querySelectorAll('.mv-inline-illus-card').forEach(cardEl => {
+            if (!cardEl.dataset.origPrompt && cardEl.dataset.prompt) {
+                cardEl.dataset.origPrompt = cardEl.dataset.prompt;
+            }
             if (!cardEl.innerHTML.trim()) _renderInlineCardPlaceholder(cardEl);
             const key = cardEl.dataset.illusKey || '';
             if (!key) return;
             getIllusCache(key).then(cached => {
                 const norm = _normalizeIllusRecord(cached);
-                const expectedPrompt = decodeURIComponent(cardEl.dataset.prompt || '');
-                const promptMatches = !norm?.active?.prompt || !expectedPrompt || norm.active.prompt === expectedPrompt;
+                if (norm) _applyIllusRecordToCardEl(cardEl, norm);
+                const expectedOrigPrompt = decodeURIComponent(cardEl.dataset.origPrompt || cardEl.dataset.prompt || '');
+                const cachedOrig = norm?.origPrompt || norm?.active?.prompt || '';
+                const promptMatches = !cachedOrig || !expectedOrigPrompt || cachedOrig === expectedOrigPrompt;
                 if (norm?.active?.dataUrl && promptMatches) {
-                    if (mvCollapsedIllusKeys.has(key) || cardEl.dataset.collapsed === '1') {
+                    const isCollapsed = mvCollapsedIllusKeys.has(key) || cardEl.dataset.collapsed === '1' || (norm.isCollapsed === true && !mvCollapsedIllusKeys.has(`open:${key}`));
+                    if (isCollapsed) {
                         _collapseInlineCard(cardEl, norm);
                     } else {
                         _renderInlineCardImage(cardEl, norm);
                     }
-                } else if (cfg.autoIllustrate && !mvIllusAutoTriggered.has(key)) {
-                    mvIllusAutoTriggered.add(key);
-                    mvUserVoicePreempted = false;
-                    if ((cfg.autoScheduleMode || 'image_first') !== 'interleave') {
-                        enqueueAutoIllustrateCard(cardEl);
+                } else {
+                    if (norm && !norm.active?.dataUrl && !cardEl.classList.contains('has-image')) {
+                        _renderInlineCardPlaceholder(cardEl);
+                    }
+                    if (cfg.autoIllustrate && !mvIllusAutoTriggered.has(key)) {
+                        mvIllusAutoTriggered.add(key);
+                        mvUserVoicePreempted = false;
+                        if ((cfg.autoScheduleMode || 'image_first') !== 'interleave') {
+                            enqueueAutoIllustrateCard(cardEl);
+                        }
                     }
                 }
             });
@@ -9912,7 +10051,6 @@ export function onUpdate() {
         const cfg = getComfyConfig();
         const manualMode = cfg.enabled !== false && cfg.manualParaIllustrate !== false;
         mesText.querySelectorAll('.mv-para-illus-btn').forEach(el => el.remove());
-        if (!manualMode) return;
 
         const cardId = getCardId();
         const mesId = getMessageId(msg) || '0';
@@ -9921,12 +10059,14 @@ export function onUpdate() {
             if (pEl.querySelector('.breezetts2-dialogue, .breezetts2-voice-icon, .breezetts2-char-badge, q')) return;
             const cleanText = _extractCleanParaText(pEl);
             if (cleanText.length < 15 || parseVNLine(cleanText)) return;
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'mv-para-illus-btn';
-            btn.title = '为此段生图';
-            btn.innerHTML = mvIcon('camera');
-            pEl.appendChild(btn);
+            if (manualMode) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'mv-para-illus-btn';
+                btn.title = '为此段生图';
+                btn.innerHTML = mvIcon('camera');
+                pEl.appendChild(btn);
+            }
 
             const key = `para_${cardId}_${_getIllusChatKey()}_${mesId}_${_mvParaHash(cleanText)}`;
             if (!pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
@@ -9934,11 +10074,14 @@ export function onUpdate() {
                     const norm = _normalizeIllusRecord(cached);
                     if (norm?.active?.dataUrl && document.body.contains(pEl) && !pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
                         const cardEl = document.createElement('div');
-                        cardEl.className = 'mv-inline-illus-card';
+                        cardEl.className = 'mv-inline-illus-card mv-para-prep-card';
                         cardEl.dataset.illusKey = key;
-                        cardEl.dataset.char = encodeURIComponent(norm.active.targetChar || '');
-                        cardEl.dataset.prompt = encodeURIComponent(cleanText);
-                        if (mvCollapsedIllusKeys.has(key)) {
+                        cardEl.dataset.origPrompt = encodeURIComponent(cleanText);
+                        cardEl.dataset.char = encodeURIComponent(norm.charName !== undefined ? (norm.charName || '') : (norm.active.targetChar || ''));
+                        cardEl.dataset.prompt = encodeURIComponent(norm.editedPrompt !== undefined ? norm.editedPrompt : cleanText);
+                        _applyIllusRecordToCardEl(cardEl, norm);
+                        const isCollapsed = mvCollapsedIllusKeys.has(key) || (norm.isCollapsed !== false && !mvCollapsedIllusKeys.has(`open:${key}`));
+                        if (isCollapsed) {
                             _collapseInlineCard(cardEl, norm);
                         } else {
                             _renderInlineCardImage(cardEl, norm);
@@ -9950,10 +10093,367 @@ export function onUpdate() {
         });
     }
 
-    async function _openParaPrepCard(pEl, msgEl, paraText, preChar = '', preTag = '') {
+    async function _openInlineCardEditor(cardEl) {
+        if (!cardEl) return;
         const cfg = getComfyConfig();
         const cardId = getCardId();
         const sidecarOrigin = getSettings().ttsServer || 'http://127.0.0.1:7881';
+        const key = cardEl.dataset.illusKey || '';
+        const wasHasImage = cardEl.classList.contains('has-image');
+        const wasCollapsed = cardEl.classList.contains('is-collapsed');
+
+        if (key) {
+            const norm = _normalizeIllusRecord(await getIllusCache(key));
+            if (norm) _applyIllusRecordToCardEl(cardEl, norm);
+        }
+
+        const origPrompt = decodeURIComponent(cardEl.dataset.origPrompt || cardEl.dataset.prompt || '');
+        if (!cardEl.dataset.origPrompt && origPrompt) cardEl.dataset.origPrompt = encodeURIComponent(origPrompt);
+        const curPrompt = decodeURIComponent(cardEl.dataset.editedPrompt || cardEl.dataset.prompt || origPrompt);
+        const selCharInit = decodeURIComponent(cardEl.dataset.char || '');
+        const initFid = cardEl.dataset.fidelity !== undefined ? parseFloat(cardEl.dataset.fidelity) : Number(cfg.fidelity ?? 0.65);
+        const initStr = cardEl.dataset.strength !== undefined ? parseFloat(cardEl.dataset.strength) : Number(cfg.strength ?? 1.0);
+        const initSize = cardEl.dataset.sizePreset || cfg.sizePreset || '768x1024';
+        const initW = cardEl.dataset.width || cfg.width || 768;
+        const initH = cardEl.dataset.height || cfg.height || 1024;
+        const initSeedMode = cardEl.dataset.seedMode || cfg.seedMode || 'random';
+        const initFixedSeed = cardEl.dataset.fixedSeed || cfg.fixedSeed || 4242;
+        const initRepSec = cardEl.dataset.replaceAge !== undefined ? cardEl.dataset.replaceAge === '1' : (cfg.replaceOtherCharAge !== false);
+        const initQuant = cardEl.dataset.ageQuantifier !== undefined ? cardEl.dataset.ageQuantifier === '1' : (cfg.ageQuantifier !== false);
+        const initRepPri = cardEl.dataset.replacePrimary !== undefined ? cardEl.dataset.replacePrimary === '1' : (cfg.replacePrimaryChar !== false);
+
+        const portraits = await _getCachedCardPortraits(cardId);
+        const allChars = getMergedCharacterList() || [];
+        const orderedChars = [];
+        const seen = new Set();
+        const pushChar = (c) => {
+            if (c?.name && !seen.has(c.name)) {
+                seen.add(c.name);
+                orderedChars.push(c);
+            }
+        };
+        if (selCharInit) pushChar(allChars.find(c => c.name === selCharInit) || { name: selCharInit });
+        allChars.forEach(c => { if (c?.name && origPrompt.includes(c.name)) pushChar(c); });
+        allChars.forEach(pushChar);
+        portraits.forEach(p => pushChar({ name: p.char_name }));
+
+        const avatarsHtml = orderedChars.map(c => {
+            const isSel = c.name === selCharInit;
+            return `<button type="button" class="mv-para-avatar-opt${isSel ? ' is-selected' : ' is-dimmed'}" data-pchar="${escapeHtmlAttrText(c.name)}" title="${escapeHtmlAttrText(c.name)}">${_renderCharCircleAvatarHtml(c.name, portraits, sidecarOrigin)}<span class="mv-para-av-name">${escapeHtmlAttrText(c.name)}</span></button>`;
+        }).join('');
+
+        const sizeOpts = COMFY_SIZE_PRESETS.map(p =>
+            `<option value="${p.id}"${p.id === initSize ? ' selected' : ''}>${p.label}</option>`
+        ).join('');
+
+        const activeChassisSet = new Set(selCharInit ? getCharChassisTags(cfg, cardId, selCharInit) : []);
+        const buildChassisHtml = () => {
+            const groups = getChassisGroups(cfg);
+            return groups.map(g => `
+                <div class="mv-chassis-group">
+                    <span class="mv-chassis-glabel">${escapeHtmlAttrText(g.label)}</span>
+                    <div class="mv-chassis-pills">
+                        ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeChassisSet.has(t) ? ' is-on' : ''}" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button>`).join('')}
+                    </div>
+                </div>
+            `).join('');
+        };
+
+        cardEl.classList.remove('has-image', 'is-collapsed');
+        cardEl.innerHTML = `
+            <div class="mv-inline-edit-panel">
+                <div class="mv-edit-head">
+                    <span class="mv-edit-title">${mvIcon('sparkle')} 生图编辑</span>
+                    <button type="button" class="mv-edit-close-btn" title="关闭编辑">${mvIcon('close')}</button>
+                </div>
+                <div class="mv-para-avatar-scroll">
+                    <div class="mv-para-avatar-grid">${avatarsHtml || '<span style="font-size:12px;opacity:0.65;">暂无绑定角色（纯风景/自由生图）</span>'}</div>
+                </div>
+                <div class="mv-para-divider"></div>
+                <div class="mv-para-edit-area">
+                    <textarea class="mv-studio-textarea mv-para-prompt-inp" rows="3" placeholder="可手动调整这段生图提示词...">${escapeHtmlAttrText(curPrompt)}</textarea>
+                    <div class="mv-para-edit-foot">
+                        <button type="button" class="mv-bare-btn mv-para-reset-btn" title="恢复为原段落正文">${mvIcon('refresh')}<span>复原</span></button>
+                        <button type="button" class="mv-rect-btn mv-rect-primary mv-para-go-btn">${mvIcon('sparkle')} 生图</button>
+                        <span class="mv-para-char-count">${curPrompt.length} 字</span>
+                    </div>
+                </div>
+                <div class="mv-ci-age-opts">
+                    <label><input type="checkbox" class="mv-ed-rep-sec"${initRepSec ? ' checked' : ''}> 次角色替换</label>
+                    <label><input type="checkbox" class="mv-ed-quant"${initQuant ? ' checked' : ''}${initRepSec ? '' : ' disabled'}> 量词</label>
+                    <label><input type="checkbox" class="mv-ed-rep-pri"${initRepPri ? ' checked' : ''}> 主角色替换</label>
+                </div>
+                <div class="mv-edit-row-2">
+                    <div class="mv-edit-cell">
+                        <label>参考强度 <b class="mv-ed-str-val">${initStr.toFixed(2)}</b></label>
+                        <input type="range" class="mv-ed-str" min="0" max="2" step="0.05" value="${initStr}">
+                    </div>
+                    <div class="mv-edit-cell">
+                        <label>保真度 <b class="mv-ed-fid-val">${initFid.toFixed(2)}</b></label>
+                        <input type="range" class="mv-ed-fid" min="0" max="1" step="0.05" value="${initFid}">
+                    </div>
+                </div>
+                <div class="mv-edit-row-2">
+                    <div class="mv-edit-cell">
+                        <label>尺寸预设</label>
+                        <select class="mv-studio-select mv-ed-size">${sizeOpts}</select>
+                    </div>
+                    <div class="mv-edit-cell">
+                        <label>随机种子</label>
+                        <select class="mv-studio-select mv-ed-seed">
+                            <option value="random"${initSeedMode === 'random' ? ' selected' : ''}>每次随机</option>
+                            <option value="lock"${initSeedMode === 'lock' ? ' selected' : ''}>锁定上一个 (${cfg.lastSeed || 4242})</option>
+                            <option value="fixed"${initSeedMode === 'fixed' ? ' selected' : ''}>指定数字</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="mv-edit-row-2 mv-ed-custom-dims" style="${initSize === 'custom' ? '' : 'display:none;'}">
+                    <div class="mv-edit-cell"><label>宽 (16倍数)</label><input type="number" class="mv-studio-input mv-ed-w" step="16" min="256" max="2048" value="${initW}"></div>
+                    <div class="mv-edit-cell"><label>高 (16倍数)</label><input type="number" class="mv-studio-input mv-ed-h" step="16" min="256" max="2048" value="${initH}"></div>
+                </div>
+                <div class="mv-edit-cell mv-ed-fixed-seed-row" style="${initSeedMode === 'fixed' ? '' : 'display:none;'}margin-top:6px;">
+                    <label>固定 Seed 数值</label>
+                    <input type="number" class="mv-studio-input mv-ed-seednum" value="${initFixedSeed}">
+                </div>
+                <details class="mv-chassis-box mv-ed-chassis-box" style="margin-top:8px;">
+                    <summary>角色底盘语料库 <span class="mv-ed-chassis-cnt">${activeChassisSet.size ? `· 已选 ${activeChassisSet.size}` : ''}</span></summary>
+                    <div class="mv-chassis-body">
+                        <div class="mv-ed-chassis-groups">${buildChassisHtml()}</div>
+                        <div class="mv-chassis-add-row">
+                            <input type="text" class="mv-studio-input mv-ed-chassis-new" placeholder="添加自定义底盘词">
+                            <button type="button" class="mv-rect-btn mv-rect-ghost mv-ed-chassis-add">+ 添加</button>
+                        </div>
+                    </div>
+                </details>
+                <div class="mv-prompt-preview-box mv-ed-preview-box"></div>
+            </div>
+        `;
+
+        const inp = cardEl.querySelector('.mv-para-prompt-inp');
+        const cntEl = cardEl.querySelector('.mv-para-char-count');
+        const repSecChk = cardEl.querySelector('.mv-ed-rep-sec');
+        const quantChk = cardEl.querySelector('.mv-ed-quant');
+        const repPriChk = cardEl.querySelector('.mv-ed-rep-pri');
+        const strIn = cardEl.querySelector('.mv-ed-str');
+        const fidIn = cardEl.querySelector('.mv-ed-fid');
+        const sizeSel = cardEl.querySelector('.mv-ed-size');
+        const seedSel = cardEl.querySelector('.mv-ed-seed');
+        const wIn = cardEl.querySelector('.mv-ed-w');
+        const hIn = cardEl.querySelector('.mv-ed-h');
+        const seedNumIn = cardEl.querySelector('.mv-ed-seednum');
+        const customDimsEl = cardEl.querySelector('.mv-ed-custom-dims');
+        const fixedSeedRow = cardEl.querySelector('.mv-ed-fixed-seed-row');
+        const pvBox = cardEl.querySelector('.mv-ed-preview-box');
+        const chassisGroupsEl = cardEl.querySelector('.mv-ed-chassis-groups');
+        const chassisCntEl = cardEl.querySelector('.mv-ed-chassis-cnt');
+
+        let persistTimer = 0;
+        const collectPatch = () => {
+            const curCh = decodeURIComponent(cardEl.dataset.char || '');
+            const txt = inp?.value ?? '';
+            const wVal = alignDim16(wIn?.value || initW, 768);
+            const hVal = alignDim16(hIn?.value || initH, 1024);
+            return {
+                origPrompt,
+                editedPrompt: txt,
+                charName: curCh,
+                strength: parseFloat(strIn?.value ?? initStr),
+                fidelity: parseFloat(fidIn?.value ?? initFid),
+                sizePreset: sizeSel?.value || initSize,
+                width: wVal,
+                height: hVal,
+                seedMode: seedSel?.value || initSeedMode,
+                fixedSeed: parseInt(seedNumIn?.value || initFixedSeed, 10) || 4242,
+                replaceSecondary: Boolean(repSecChk?.checked),
+                quantifier: Boolean(quantChk?.checked),
+                replacePrimary: Boolean(repPriChk?.checked),
+            };
+        };
+        const syncCardDataset = (patch) => {
+            cardEl.dataset.origPrompt = encodeURIComponent(patch.origPrompt);
+            cardEl.dataset.editedPrompt = encodeURIComponent(patch.editedPrompt);
+            cardEl.dataset.prompt = encodeURIComponent(patch.editedPrompt);
+            cardEl.dataset.char = encodeURIComponent(patch.charName || '');
+            cardEl.dataset.strength = String(patch.strength);
+            cardEl.dataset.fidelity = String(patch.fidelity);
+            cardEl.dataset.sizePreset = patch.sizePreset;
+            cardEl.dataset.width = String(patch.width);
+            cardEl.dataset.height = String(patch.height);
+            cardEl.dataset.seedMode = patch.seedMode;
+            cardEl.dataset.fixedSeed = String(patch.fixedSeed);
+            cardEl.dataset.replaceAge = patch.replaceSecondary ? '1' : '0';
+            cardEl.dataset.ageQuantifier = patch.quantifier ? '1' : '0';
+            cardEl.dataset.replacePrimary = patch.replacePrimary ? '1' : '0';
+        };
+        const updateAll = (immediate = false) => {
+            const patch = collectPatch();
+            syncCardDataset(patch);
+            if (cntEl) cntEl.textContent = `${patch.editedPrompt.length} 字`;
+            if (pvBox) {
+                pvBox.innerHTML = _renderPromptPreviewHtml(cfg, {
+                    refChar: patch.charName,
+                    chassisTags: Array.from(activeChassisSet),
+                    promptText: patch.editedPrompt,
+                    replaceAge: patch.replaceSecondary,
+                    useQuantifier: patch.quantifier,
+                    replacePrimary: patch.replacePrimary,
+                });
+            }
+            if (key) {
+                if (immediate) saveIllusEditState(key, patch);
+                else {
+                    clearTimeout(persistTimer);
+                    persistTimer = setTimeout(() => saveIllusEditState(key, collectPatch()), 260);
+                }
+            }
+        };
+
+        const bindChassisPills = () => {
+            if (!chassisGroupsEl) return;
+            chassisGroupsEl.querySelectorAll('.mv-chassis-pill').forEach(btn => {
+                btn.onclick = (ev) => {
+                    ev.stopPropagation();
+                    const tag = btn.dataset.tag || '';
+                    if (!tag) return;
+                    if (activeChassisSet.has(tag)) activeChassisSet.delete(tag);
+                    else activeChassisSet.add(tag);
+                    btn.classList.toggle('is-on', activeChassisSet.has(tag));
+                    if (chassisCntEl) chassisCntEl.textContent = activeChassisSet.size ? `· 已选 ${activeChassisSet.size}` : '';
+                    const curCh = decodeURIComponent(cardEl.dataset.char || '');
+                    if (curCh) {
+                        setCharChassisTags(cfg, cardId, curCh, Array.from(activeChassisSet));
+                        saveSettings();
+                        window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: curCh, source: 'inline-editor' } }));
+                    }
+                    updateAll();
+                };
+            });
+        };
+        bindChassisPills();
+        cardEl.querySelector('.mv-ed-chassis-add')?.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const cInp = cardEl.querySelector('.mv-ed-chassis-new');
+            const val = (cInp?.value || '').trim();
+            if (!val) return;
+            const groups = getChassisGroups(cfg);
+            let customGrp = groups.find(g => g.id === 'custom' || g.label === '自定义词条');
+            if (!customGrp) {
+                customGrp = { id: 'custom', label: '自定义词条', tags: [] };
+                groups.push(customGrp);
+            }
+            if (!customGrp.tags.includes(val)) customGrp.tags.push(val);
+            saveChassisGroups(cfg, groups);
+            activeChassisSet.add(val);
+            saveSettings();
+            if (cInp) cInp.value = '';
+            chassisGroupsEl.innerHTML = buildChassisHtml();
+            bindChassisPills();
+            if (chassisCntEl) chassisCntEl.textContent = activeChassisSet.size ? `· 已选 ${activeChassisSet.size}` : '';
+            const curCh = decodeURIComponent(cardEl.dataset.char || '');
+            if (curCh) {
+                setCharChassisTags(cfg, cardId, curCh, Array.from(activeChassisSet));
+                saveSettings();
+                window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: curCh, source: 'inline-editor' } }));
+            }
+            updateAll();
+        });
+
+        updateAll(false);
+        inp?.addEventListener('input', () => updateAll(false));
+        repSecChk?.addEventListener('change', () => {
+            if (quantChk) quantChk.disabled = !repSecChk.checked;
+            cfg.replaceOtherCharAge = repSecChk.checked;
+            saveSettings();
+            updateAll(true);
+        });
+        quantChk?.addEventListener('change', () => {
+            cfg.ageQuantifier = quantChk.checked;
+            saveSettings();
+            updateAll(true);
+        });
+        repPriChk?.addEventListener('change', () => {
+            cfg.replacePrimaryChar = repPriChk.checked;
+            saveSettings();
+            updateAll(true);
+        });
+        strIn?.addEventListener('input', () => {
+            cardEl.querySelector('.mv-ed-str-val').textContent = parseFloat(strIn.value).toFixed(2);
+            updateAll(false);
+        });
+        fidIn?.addEventListener('input', () => {
+            cardEl.querySelector('.mv-ed-fid-val').textContent = parseFloat(fidIn.value).toFixed(2);
+            updateAll(false);
+        });
+        sizeSel?.addEventListener('change', () => {
+            if (customDimsEl) customDimsEl.style.display = sizeSel.value === 'custom' ? '' : 'none';
+            const preset = COMFY_SIZE_PRESETS.find(p => p.id === sizeSel.value);
+            if (preset && preset.id !== 'custom') {
+                if (wIn) wIn.value = preset.width;
+                if (hIn) hIn.value = preset.height;
+            }
+            updateAll(true);
+        });
+        seedSel?.addEventListener('change', () => {
+            if (fixedSeedRow) fixedSeedRow.style.display = seedSel.value === 'fixed' ? '' : 'none';
+            updateAll(true);
+        });
+        wIn?.addEventListener('change', () => updateAll(true));
+        hIn?.addEventListener('change', () => updateAll(true));
+        seedNumIn?.addEventListener('change', () => updateAll(true));
+
+        cardEl.querySelectorAll('.mv-para-avatar-opt').forEach(btn => {
+            btn.onclick = (ev) => {
+                ev.stopPropagation();
+                const picked = btn.dataset.pchar || '';
+                const curCh = decodeURIComponent(cardEl.dataset.char || '');
+                const nextCh = (curCh === picked) ? '' : picked;
+                cardEl.dataset.char = encodeURIComponent(nextCh);
+                cardEl.querySelectorAll('.mv-para-avatar-opt').forEach(b => {
+                    const on = (b.dataset.pchar || '') === nextCh;
+                    b.classList.toggle('is-selected', on);
+                    b.classList.toggle('is-dimmed', !on);
+                });
+                activeChassisSet.clear();
+                if (nextCh) getCharChassisTags(cfg, cardId, nextCh).forEach(t => activeChassisSet.add(t));
+                chassisGroupsEl.innerHTML = buildChassisHtml();
+                bindChassisPills();
+                if (chassisCntEl) chassisCntEl.textContent = activeChassisSet.size ? `· 已选 ${activeChassisSet.size}` : '';
+                updateAll(true);
+            };
+        });
+
+        cardEl.querySelector('.mv-para-reset-btn').onclick = (ev) => {
+            ev.stopPropagation();
+            if (inp) inp.value = origPrompt;
+            updateAll(true);
+        };
+        cardEl.querySelector('.mv-edit-close-btn').onclick = async (ev) => {
+            ev.stopPropagation();
+            clearTimeout(persistTimer);
+            const patch = collectPatch();
+            syncCardDataset(patch);
+            if (key) await saveIllusEditState(key, patch);
+            if (wasHasImage && (cardEl._mvRecord?.active?.dataUrl || cardEl._mvPayload?.dataUrl)) {
+                if (wasCollapsed) _collapseInlineCard(cardEl, cardEl._mvRecord || cardEl._mvPayload);
+                else _renderInlineCardImage(cardEl, cardEl._mvRecord || cardEl._mvPayload);
+            } else {
+                _renderInlineCardPlaceholder(cardEl);
+            }
+        };
+        cardEl.querySelector('.mv-para-go-btn').onclick = async (ev) => {
+            ev.stopPropagation();
+            clearTimeout(persistTimer);
+            const patch = collectPatch();
+            syncCardDataset(patch);
+            if (key) await saveIllusEditState(key, patch);
+            _renderInlineCardPlaceholder(cardEl);
+            runInlineCardGeneration(cardEl);
+        };
+    }
+
+    async function _openParaPrepCard(pEl, msgEl, paraText, preChar = '', preTag = '') {
+        const cfg = getComfyConfig();
+        const cardId = getCardId();
         const key = `para_${cardId}_${_getIllusChatKey()}_${getMessageId(msgEl) || '0'}_${_mvParaHash(paraText)}`;
         let cardEl = pEl.nextElementSibling;
         if (!cardEl || !cardEl.classList?.contains('mv-inline-illus-card')) {
@@ -9962,133 +10462,17 @@ export function onUpdate() {
             pEl.insertAdjacentElement('afterend', cardEl);
         }
         cardEl.dataset.illusKey = key;
-        if (!cardEl.dataset.origPrompt) cardEl.dataset.origPrompt = encodeURIComponent(paraText);
+        cardEl.dataset.origPrompt = encodeURIComponent(paraText);
+        const existing = _normalizeIllusRecord(await getIllusCache(key));
+        if (existing) _applyIllusRecordToCardEl(cardEl, existing);
         if (!cardEl.dataset.editedPrompt) cardEl.dataset.editedPrompt = encodeURIComponent(paraText);
+        if (!cardEl.dataset.prompt) cardEl.dataset.prompt = cardEl.dataset.editedPrompt;
         if (cardEl.dataset.char === undefined) cardEl.dataset.char = encodeURIComponent(preChar || '');
         if (cardEl.dataset.replaceAge === undefined) cardEl.dataset.replaceAge = cfg.replaceOtherCharAge !== false ? '1' : '0';
         if (cardEl.dataset.ageQuantifier === undefined) cardEl.dataset.ageQuantifier = cfg.ageQuantifier !== false ? '1' : '0';
-
-        const portraits = await _getCachedCardPortraits(cardId);
-        const allChars = getMergedCharacterList() || [];
-        const renderParaPrep = (expanded = false) => {
-            const selChar = decodeURIComponent(cardEl.dataset.char || '');
-            const curPrompt = decodeURIComponent(cardEl.dataset.editedPrompt || cardEl.dataset.origPrompt || '');
-            const repAge = cardEl.dataset.replaceAge !== '0';
-            const useQuant = cardEl.dataset.ageQuantifier !== '0';
-            cardEl.dataset.prompt = encodeURIComponent(curPrompt);
-
-            if (!expanded) {
-                const miniAvatars = selChar
-                    ? _renderCharCircleAvatarHtml(selChar, portraits, sidecarOrigin)
-                    : allChars.slice(0, 3).map(c => _renderCharCircleAvatarHtml(c.name, portraits, sidecarOrigin)).join('');
-                cardEl.classList.remove('has-image', 'is-collapsed');
-                cardEl.innerHTML = `
-                    <div class="mv-ic-glass-bar mv-para-prep-mini">
-                        <div class="mv-ic-left">
-                            <div class="mv-para-mini-avatars">${miniAvatars}</div>
-                            <span class="mv-ic-charname">${escapeHtmlAttrText(selChar || '未选主角')}</span>
-                        </div>
-                        <span class="mv-illus-signature is-mini mv-ic-mid" aria-hidden="true"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>
-                        <div class="mv-ic-btns">
-                            <button type="button" class="mv-pill-btn mv-pill-ghost mv-para-toggle-edit">编辑正文</button>
-                            <button type="button" class="mv-pill-btn mv-pill-primary mv-para-go-btn">${mvIcon('sparkle')} 生图</button>
-                        </div>
-                    </div>
-                `;
-                cardEl.querySelector('.mv-para-toggle-edit').onclick = (ev) => { ev.stopPropagation(); renderParaPrep(true); };
-                cardEl.querySelector('.mv-para-go-btn').onclick = (ev) => { ev.stopPropagation(); runInlineCardGeneration(cardEl); };
-                return;
-            }
-
-            // 展开态：上圆形头像（每行最多5个居中，选中白边亮起，未选暗色），细分割线，下提示词编辑 + 还原/字数/生图 + 预览
-            const orderedChars = [];
-            if (selChar) orderedChars.push({ name: selChar });
-            allChars.forEach(c => { if (c?.name && c.name !== selChar) orderedChars.push(c); });
-            const avatarsHtml = orderedChars.map(c => {
-                const isSel = c.name === selChar;
-                return `<button type="button" class="mv-para-avatar-opt${isSel ? ' is-selected' : ' is-dimmed'}" data-pchar="${escapeHtmlAttrText(c.name)}" title="${escapeHtmlAttrText(c.name)}">${_renderCharCircleAvatarHtml(c.name, portraits, sidecarOrigin)}<span class="mv-para-av-name">${escapeHtmlAttrText(c.name)}</span></button>`;
-            }).join('');
-
-            cardEl.classList.remove('has-image', 'is-collapsed');
-            cardEl.innerHTML = `
-                <div class="mv-para-prep-expanded">
-                    <div class="mv-para-avatar-grid">${avatarsHtml || '<span style="font-size:12px;opacity:0.65;">暂无绑定角色（纯风景/自由生图）</span>'}</div>
-                    <div class="mv-para-divider"></div>
-                    <div class="mv-para-edit-area">
-                        <textarea class="mv-studio-textarea mv-para-prompt-inp" rows="3" placeholder="可手动调整这段生图提示词...">${escapeHtmlAttrText(curPrompt)}</textarea>
-                        <div class="mv-para-edit-foot">
-                            <button type="button" class="mv-bare-btn mv-para-reset-btn" title="恢复为原段落正文">${mvIcon('refresh')}<span>复原</span></button>
-                            <button type="button" class="mv-pill-btn mv-pill-primary mv-para-go-btn">${mvIcon('sparkle')} 生图</button>
-                            <span class="mv-para-char-count">${curPrompt.length} 字</span>
-                        </div>
-                    </div>
-                    <div class="mv-ci-age-opts" style="margin-top:6px;">
-                        <label><input type="checkbox" class="mv-para-rep-age"${repAge ? ' checked' : ''}> 替换非参考角色为年龄段</label>
-                        <label><input type="checkbox" class="mv-para-age-quant"${useQuant ? ' checked' : ''}${repAge ? '' : ' disabled'}> 补充量词（如：一名青年）</label>
-                    </div>
-                    <div class="mv-prompt-preview-box mv-para-preview-box"></div>
-                </div>
-            `;
-
-            const inp = cardEl.querySelector('.mv-para-prompt-inp');
-            const cntEl = cardEl.querySelector('.mv-para-char-count');
-            const repChk = cardEl.querySelector('.mv-para-rep-age');
-            const quantChk = cardEl.querySelector('.mv-para-age-quant');
-            const pvBox = cardEl.querySelector('.mv-para-preview-box');
-            const updateParaPreview = () => {
-                const curCh = decodeURIComponent(cardEl.dataset.char || '');
-                const txt = inp?.value || '';
-                if (cntEl) cntEl.textContent = `${txt.length} 字`;
-                cardEl.dataset.editedPrompt = encodeURIComponent(txt);
-                cardEl.dataset.prompt = encodeURIComponent(txt);
-                if (pvBox) {
-                    pvBox.innerHTML = _renderPromptPreviewHtml(cfg, {
-                        refChar: curCh,
-                        chassisTags: curCh ? getCharChassisTags(cfg, cardId, curCh) : [],
-                        promptText: txt,
-                        replaceAge: Boolean(repChk?.checked),
-                        useQuantifier: Boolean(quantChk?.checked),
-                    });
-                }
-            };
-            updateParaPreview();
-            inp?.addEventListener('input', updateParaPreview);
-            repChk?.addEventListener('change', () => {
-                cardEl.dataset.replaceAge = repChk.checked ? '1' : '0';
-                if (quantChk) quantChk.disabled = !repChk.checked;
-                updateParaPreview();
-            });
-            quantChk?.addEventListener('change', () => {
-                cardEl.dataset.ageQuantifier = quantChk.checked ? '1' : '0';
-                updateParaPreview();
-            });
-            cardEl.querySelectorAll('.mv-para-avatar-opt').forEach(btn => {
-                btn.onclick = (ev) => {
-                    ev.stopPropagation();
-                    const picked = btn.dataset.pchar || '';
-                    const curCh = decodeURIComponent(cardEl.dataset.char || '');
-                    const nextCh = (curCh === picked) ? '' : picked;
-                    cardEl.dataset.char = encodeURIComponent(nextCh);
-                    cardEl.querySelectorAll('.mv-para-avatar-opt').forEach(b => {
-                        const on = (b.dataset.pchar || '') === nextCh;
-                        b.classList.toggle('is-selected', on);
-                        b.classList.toggle('is-dimmed', !on);
-                    });
-                    updateParaPreview();
-                };
-            });
-            cardEl.querySelector('.mv-para-reset-btn').onclick = (ev) => {
-                ev.stopPropagation();
-                const orig = decodeURIComponent(cardEl.dataset.origPrompt || '');
-                if (inp) inp.value = orig;
-                updateParaPreview();
-            };
-            cardEl.querySelector('.mv-para-go-btn').onclick = (ev) => {
-                ev.stopPropagation();
-                runInlineCardGeneration(cardEl);
-            };
-        };
-        renderParaPrep(false);
+        if (cardEl.dataset.replacePrimary === undefined) cardEl.dataset.replacePrimary = cfg.replacePrimaryChar !== false ? '1' : '0';
+        await _getCachedCardPortraits(cardId);
+        _renderInlineCardPlaceholder(cardEl);
     }
 
     function setupInlineDelegation() {
@@ -10134,15 +10518,10 @@ export function onUpdate() {
                 e.stopPropagation();
                 const msgEl = illusTweak.closest('.mes');
                 const cardEl = illusTweak.closest('.mv-inline-illus-card');
-                if (msgEl) {
-                    const cardCtx = cardEl ? {
-                        cardEl,
-                        key: cardEl.dataset.illusKey || '',
-                        charName: decodeURIComponent(cardEl.dataset.char || ''),
-                        fidelity: cardEl.dataset.fidelity ? parseFloat(cardEl.dataset.fidelity) : null,
-                        prompt: decodeURIComponent(cardEl.dataset.prompt || ''),
-                    } : null;
-                    openMsgIllustrateModal(msgEl, cardCtx);
+                if (cardEl) {
+                    await _openInlineCardEditor(cardEl);
+                } else if (msgEl) {
+                    openMsgIllustrateModal(msgEl, null);
                 }
                 return;
             }
@@ -10189,7 +10568,11 @@ export function onUpdate() {
             if (illusCollapse) {
                 e.stopPropagation();
                 const cardEl = illusCollapse.closest('.mv-inline-illus-card');
-                if (cardEl) _collapseInlineCard(cardEl);
+                if (cardEl) {
+                    const key = cardEl.dataset.illusKey || '';
+                    if (key) saveIllusEditState(key, { isCollapsed: true });
+                    _collapseInlineCard(cardEl);
+                }
                 return;
             }
             const illusExpand = e.target?.closest?.('.mv-msg-illus-collapsed');
@@ -10198,7 +10581,11 @@ export function onUpdate() {
                 const cardEl = illusExpand.closest('.mv-inline-illus-card');
                 if (cardEl) {
                     const key = cardEl.dataset.illusKey || '';
-                    if (key) mvCollapsedIllusKeys.delete(key);
+                    if (key) {
+                        mvCollapsedIllusKeys.delete(key);
+                        mvCollapsedIllusKeys.add(`open:${key}`);
+                        saveIllusEditState(key, { isCollapsed: false });
+                    }
                     delete cardEl.dataset.collapsed;
                     if (cardEl._mvRecord?.active?.dataUrl || cardEl._mvPayload?.dataUrl) {
                         _renderInlineCardImage(cardEl, cardEl._mvRecord || cardEl._mvPayload);
