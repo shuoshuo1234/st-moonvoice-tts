@@ -783,7 +783,7 @@ export function onUpdate() {
             ...existing,
             ...patch,
             items: existing.items || [],
-            activeIndex: existing.activeIndex || 0,
+            activeIndex: patch.activeIndex !== undefined ? patch.activeIndex : (existing.activeIndex || 0),
         };
         delete next.active;
         mvIllusMem.set(key, next);
@@ -10221,11 +10221,21 @@ export function onUpdate() {
         });
         if (paraItems.length) {
             prefetchIllusKeys(paraItems.map(x => x.key)).then(() => {
+                const chatKey = _getIllusChatKey();
                 paraItems.forEach(({ pEl, cleanText, key }) => {
-                    if (!document.body.contains(pEl) || pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) return;
+                    let targetP = pEl;
+                    if (!document.body.contains(targetP)) {
+                        const expectedHash = _mvParaHash(cleanText);
+                        const expectedKey = `para_${cardId}_${chatKey}_${mesId}_${expectedHash}`;
+                        targetP = Array.from(mesText.querySelectorAll('p')).find(cand => {
+                            if (cand.closest('.mv-inline-illus-card')) return false;
+                            return `para_${cardId}_${chatKey}_${mesId}_${_mvParaHash(_extractCleanParaText(cand))}` === expectedKey;
+                        }) || null;
+                    }
+                    if (!targetP || !document.body.contains(targetP) || targetP.nextElementSibling?.classList?.contains('mv-inline-illus-card')) return;
                     getIllusCache(key).then(cached => {
                         const norm = _normalizeIllusRecord(cached);
-                        if (norm?.active && _resolveIllusImgSrc(norm.active) && document.body.contains(pEl) && !pEl.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
+                        if (norm?.active && _resolveIllusImgSrc(norm.active) && document.body.contains(targetP) && !targetP.nextElementSibling?.classList?.contains('mv-inline-illus-card')) {
                             const cardEl = document.createElement('div');
                             cardEl.className = 'mv-inline-illus-card mv-para-prep-card';
                             cardEl.dataset.illusKey = key;
@@ -10239,7 +10249,7 @@ export function onUpdate() {
                             } else {
                                 _renderInlineCardImage(cardEl, norm);
                             }
-                            pEl.insertAdjacentElement('afterend', cardEl);
+                            targetP.insertAdjacentElement('afterend', cardEl);
                         }
                     });
                 });
@@ -10390,8 +10400,8 @@ export function onUpdate() {
                                 <input type="search" class="mv-studio-input mv-ed-style-search" placeholder="搜索画风名称/标签..." style="flex:1;">
                                 <button type="button" class="mv-rect-btn mv-rect-ghost mv-ed-style-clear">清除画风</button>
                             </div>
-                            <div class="mv-ed-style-list" style="max-height:130px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:5px;">
-                                <span style="font-size:11px;opacity:0.65;">展开后加载画风列表...</span>
+                            <div class="mv-ed-style-list" style="max-height:220px;overflow-y:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;">
+                                <span style="font-size:11px;opacity:0.65;grid-column:1/-1;">展开后加载画风列表...</span>
                             </div>
                         </div>
                     </details>
@@ -10447,8 +10457,23 @@ export function onUpdate() {
             const activeSid = cfg.inlineStyleCleared ? '' : (cfg.inlineStyleId || '');
             styleListEl.innerHTML = list.map(it => {
                 const on = activeSid && String(activeSid) === String(it.id);
-                return `<button type="button" class="mv-chassis-pill${on ? ' is-on' : ''}" data-isid="${escapeHtmlAttrText(it.id)}">${escapeHtmlAttrText(it.name)}</button>`;
-            }).join('') || '<span style="font-size:11px;opacity:0.65;">无匹配画风</span>';
+                const thumbSrc = it.thumb_url ? `${sidecarOrigin}${it.thumb_url}` : '';
+                const tagText = it.tags || it.prompt || it.name || '';
+                return `
+                    <div class="mv-style-card${on ? ' is-selected' : ''}" role="button" tabindex="0" data-isid="${escapeHtmlAttrText(it.id)}" title="${escapeHtmlAttrText(tagText)}" style="cursor:pointer;">
+                        <div class="mv-style-card-media">
+                            ${thumbSrc
+                                ? `<img class="mv-style-card-img" src="${escapeHtmlAttrText(thumbSrc)}" alt="${escapeHtmlAttrText(it.name || '')}" loading="lazy">`
+                                : `<div class="mv-style-card-noimg">${mvIcon('palette')}</div>`}
+                            ${on ? `<span class="mv-style-card-badge">已选</span>` : ''}
+                        </div>
+                        <div class="mv-style-card-meta">
+                            <div class="mv-style-card-name">${escapeHtmlAttrText(it.name || '')}</div>
+                            <div class="mv-style-card-tag">${escapeHtmlAttrText(tagText)}</div>
+                        </div>
+                    </div>
+                `;
+            }).join('') || '<span style="font-size:11px;opacity:0.65;grid-column:1/-1;">无匹配画风</span>';
             styleListEl.querySelectorAll('[data-isid]').forEach(btn => {
                 btn.onclick = (ev) => {
                     ev.stopPropagation();
