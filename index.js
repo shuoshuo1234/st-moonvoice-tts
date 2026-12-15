@@ -17,6 +17,8 @@ import {
     extractImageDirectives,
     buildComfyWorkflow,
     CHASSIS_CORPUS_GROUPS,
+    getChassisGroups,
+    saveChassisGroups,
     getCharChassisTags,
     setCharChassisTags,
     buildChassisCorpusPromptText,
@@ -871,10 +873,39 @@ export function onUpdate() {
     }
 
     const mvCollapsedIllusKeys = new Set();
+    const mvBlobUrlCache = new Map();
+
+    function mvDataUrlToBlobUrl(dataUrl) {
+        if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return dataUrl || '';
+        const cached = mvBlobUrlCache.get(dataUrl);
+        if (cached) return cached;
+        try {
+            const comma = dataUrl.indexOf(',');
+            if (comma < 0) return dataUrl;
+            const meta = dataUrl.slice(5, comma);
+            const mime = meta.split(';')[0] || 'image/png';
+            const b64 = dataUrl.slice(comma + 1);
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+            if (mvBlobUrlCache.size > 80) {
+                const firstKey = mvBlobUrlCache.keys().next().value;
+                const oldUrl = mvBlobUrlCache.get(firstKey);
+                if (oldUrl) try { URL.revokeObjectURL(oldUrl); } catch {}
+                mvBlobUrlCache.delete(firstKey);
+            }
+            mvBlobUrlCache.set(dataUrl, blobUrl);
+            return blobUrl;
+        } catch {
+            return dataUrl;
+        }
+    }
 
     function _renderInlineCardImage(cardEl, payload) {
         if (!cardEl || !payload?.dataUrl) return;
         cardEl._mvPayload = payload;
+        const imgSrc = mvDataUrlToBlobUrl(payload.dataUrl);
         const key = cardEl.dataset.illusKey || '';
         if (key) mvCollapsedIllusKeys.delete(key);
         delete cardEl.dataset.collapsed;
@@ -882,7 +913,7 @@ export function onUpdate() {
         cardEl.classList.remove('is-collapsed');
         cardEl.innerHTML = `
             <div class="mv-msg-illus-img-wrap">
-                <img class="mv-msg-illus-img" src="${payload.dataUrl}" alt="剧情插画">
+                <img class="mv-msg-illus-img" src="${imgSrc}" alt="剧情插画">
                 <div class="mv-illus-tl-actions">
                     <button type="button" class="mv-illus-overlay-icon mv-inline-illus-delete" title="删除此图">${mvIcon('trash')}</button>
                 </div>
@@ -903,13 +934,14 @@ export function onUpdate() {
         const payload = payloadOverride || cardEl._mvPayload;
         if (!payload?.dataUrl) return;
         cardEl._mvPayload = payload;
+        const imgSrc = mvDataUrlToBlobUrl(payload.dataUrl);
         const key = cardEl.dataset.illusKey || '';
         if (key) mvCollapsedIllusKeys.add(key);
         cardEl.dataset.collapsed = '1';
         cardEl.classList.add('has-image', 'is-collapsed');
         cardEl.innerHTML = `
             <div class="mv-msg-illus-collapsed" title="点击展开插画">
-                <img class="mv-msg-illus-collapsed-bg" src="${payload.dataUrl}" alt="" aria-hidden="true">
+                <img class="mv-msg-illus-collapsed-bg" src="${imgSrc}" alt="" aria-hidden="true">
                 <div class="mv-msg-illus-collapsed-fg">
                     <span class="mv-illus-signature is-mini"><span class="mv-sig-cn">月声</span><span class="mv-sig-en">by</span><span class="mv-sig-cn">么有</span></span>
                     <span class="mv-illus-expand-hint">点击展开 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
@@ -3739,24 +3771,15 @@ export function onUpdate() {
 
         const activeChassisSet = new Set(getCharChassisTags(cfg, cardId, preselectChar));
         const buildChassisSectionHtml = () => {
-            const customList = Array.isArray(cfg.customChassisTags) ? cfg.customChassisTags : [];
-            const groupsHtml = CHASSIS_CORPUS_GROUPS.map(g => `
+            const groups = getChassisGroups(cfg);
+            return groups.map(g => `
                 <div class="mv-chassis-group">
-                    <span class="mv-chassis-glabel">${g.label}</span>
+                    <span class="mv-chassis-glabel">${escapeHtmlAttrText(g.label)}</span>
                     <div class="mv-chassis-pills">
                         ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeChassisSet.has(t) ? ' is-on' : ''}" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button>`).join('')}
                     </div>
                 </div>
             `).join('');
-            const customHtml = `
-                <div class="mv-chassis-group">
-                    <span class="mv-chassis-glabel">自定义词条</span>
-                    <div class="mv-chassis-pills">
-                        ${customList.map(t => `<span class="mv-chassis-custom-wrap"><button type="button" class="mv-chassis-pill${activeChassisSet.has(t) ? ' is-on' : ''}" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button><button type="button" class="mv-chassis-del" data-del-tag="${escapeHtmlAttrText(t)}" title="删除自定义词">×</button></span>`).join('')}
-                    </div>
-                </div>
-            `;
-            return groupsHtml + customHtml;
         };
 
         const modal = document.createElement('div');
@@ -3901,8 +3924,14 @@ export function onUpdate() {
             const inp = modal.querySelector('#mv-ci-chassis-new');
             const val = (inp?.value || '').trim();
             if (!val) return;
-            if (!Array.isArray(cfg.customChassisTags)) cfg.customChassisTags = [];
-            if (!cfg.customChassisTags.includes(val)) cfg.customChassisTags.push(val);
+            const groups = getChassisGroups(cfg);
+            let customGrp = groups.find(g => g.id === 'custom' || g.label === '自定义词条');
+            if (!customGrp) {
+                customGrp = { id: 'custom', label: '自定义词条', tags: [] };
+                groups.push(customGrp);
+            }
+            if (!customGrp.tags.includes(val)) customGrp.tags.push(val);
+            saveChassisGroups(cfg, groups);
             activeChassisSet.add(val);
             saveSettings();
             if (inp) inp.value = '';
@@ -4039,20 +4068,28 @@ export function onUpdate() {
         const mesText = msg.querySelector('.mes_text');
         if (!mesText) return;
         const settings = getSettings();
-        // 先处理正文中的 [画面|...] 生图指令（即使关闭语音或听书模式也照常渲染）
-        processInlineImageDirectives(msg, mesText);
-        _injectParagraphIllusButtons(msg, mesText);
-        if (settings.ttsEnabled === false || settings.enableInline === false) { mesText.dataset.breezetts2Injected = 'true'; return; }
+        // 先处理正文中的 [画面|...] 生图指令与段落生图按钮（仅首次或 force 时扫描，避免流式/轮询反复重扫卡顿）
+        if (force || mesText.dataset.mvParaInjected !== '1') {
+            processInlineImageDirectives(msg, mesText);
+            _injectParagraphIllusButtons(msg, mesText);
+            mesText.dataset.mvParaInjected = '1';
+        }
+        if (settings.ttsEnabled === false || settings.enableInline === false) {
+            mesText.dataset.breezetts2Injected = 'true';
+            mesText.dataset.mvNoDialogue = '1';
+            return;
+        }
 
         const mode = settings.parsingMode || 'gal';
         // 听书模式和RP模式不注入行内按钮
         if (mode === 'audiobook' || mode === 'rp') {
             mesText.dataset.breezetts2Injected = 'true';
+            mesText.dataset.mvNoDialogue = '1';
             return;
         }
 
         if (!force && mesText.dataset.breezetts2Injected === 'true') {
-            if (mesText.querySelector('.breezetts2-dialogue')) return;
+            if (mesText.dataset.mvNoDialogue === '1' || mesText.querySelector('.breezetts2-dialogue')) return;
         }
 
         const voiceMap = getVoiceMap();
@@ -4176,6 +4213,8 @@ export function onUpdate() {
             // 点击事件已统一由 init() 中的事件委托处理（防止其他插件克隆/重写 .mes_text DOM 后 data-bound 残留导致 onclick 失效）
             updateOverflowMarks(mesText);
         }
+        if (!mesText.querySelector('.breezetts2-dialogue')) mesText.dataset.mvNoDialogue = '1';
+        else delete mesText.dataset.mvNoDialogue;
         mesText.dataset.breezetts2Injected = 'true';
     }
 
@@ -9187,19 +9226,29 @@ export function onUpdate() {
     let observerSuppressed = false;
     let pollPending = false;
     let chatObserver = null;
+    let lastScrollObserveAt = 0;
 
     function polling() {
         observerSuppressed = true;
         try {
             injectSettingsPanel();
             injectMagicWandMenu();
-            observeChatParagraphsForScroll();
+            const now = Date.now();
+            if (now - lastScrollObserveAt > 1200) {
+                lastScrollObserveAt = now;
+                observeChatParagraphsForScroll();
+            }
             document.querySelectorAll('.mes[is_user="false"]').forEach(msg => {
                 injectMessageButtons(msg);
                 const mesText = msg.querySelector('.mes_text');
-                if (mesText && mesText.dataset.breezetts2Injected === 'true') {
-                    if (!mesText.querySelector('.breezetts2-dialogue')) {
+                if (!mesText) return;
+                if (mesText.dataset.breezetts2Injected === 'true') {
+                    // 只有原本有台词但被外部插件/酒馆重渲染抹掉时才重新注入；纯旁白楼层不反复重扫
+                    if (!mesText.dataset.mvNoDialogue && !mesText.querySelector('.breezetts2-dialogue')) {
                         delete mesText.dataset.breezetts2Injected;
+                        delete mesText.dataset.mvParaInjected;
+                    } else {
+                        return;
                     }
                 }
                 injectInlineButtons(msg);
@@ -9212,14 +9261,13 @@ export function onUpdate() {
     }
 
     function scheduleObserverPolling() {
-        // 节流：变化风暴期间最多 300ms 触发一次全量 polling
+        // 节流：变化风暴期间最多 500ms 触发一次 polling
         if (observerSuppressed || pollPending) return;
         pollPending = true;
         setTimeout(() => {
             pollPending = false;
             polling();
-            observeChatParagraphsForScroll();
-        }, 300);
+        }, 500);
     }
 
     function setupMutationObserver() {

@@ -23,6 +23,8 @@ import {
 import {
     COMFY_SIZE_PRESETS,
     CHASSIS_CORPUS_GROUPS,
+    getChassisGroups,
+    saveChassisGroups,
     getCharChassisTags,
     setCharChassisTags,
     getSliderLoraDefs,
@@ -166,7 +168,7 @@ let _stylesCategoriesCache = [];
 let _stylesCatalogLoaded = false;
 let _imgLabMemLoaded = false;
 
-const IMGLAB_PERSIST_OBJ_KEYS = ['charChassisMap', 'customChassisTags', 'charSliderLoraMap', 'sliderLoraDefs'];
+const IMGLAB_PERSIST_OBJ_KEYS = ['charChassisMap', 'customChassisTags', 'chassisGroups', 'charSliderLoraMap', 'sliderLoraDefs'];
 
 function _getComfyCfg() {
     const liveCfg = (_ctx && typeof _ctx.getComfyConfig === 'function') ? _ctx.getComfyConfig() : null;
@@ -1309,32 +1311,25 @@ function _drawCropperPreview() {
 }
 
 function _renderChassisBoxHtml(cfg, activeSet, prefix, extraFooterHtml = '') {
-    const customList = Array.isArray(cfg.customChassisTags) ? cfg.customChassisTags : [];
-    const groupsHtml = CHASSIS_CORPUS_GROUPS.map(g => `
-        <div class="mv-chassis-group">
+    const groups = getChassisGroups(cfg);
+    const groupsHtml = groups.map(g => `
+        <div class="mv-chassis-group" data-grp-id="${_esc(g.id)}">
             <span class="mv-chassis-glabel">${_esc(g.label)}</span>
             <div class="mv-chassis-pills">
                 ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeSet.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button>`).join('')}
             </div>
         </div>
     `).join('');
-    const customHtml = `
-        <div class="mv-chassis-group">
-            <span class="mv-chassis-glabel">自定义词条</span>
-            <div class="mv-chassis-pills">
-                ${customList.map(t => `<span class="mv-chassis-custom-wrap"><button type="button" class="mv-chassis-pill${activeSet.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button><button type="button" class="mv-chassis-del" data-del-tag="${_esc(t)}" title="删除自定义词">×</button></span>`).join('')}
-            </div>
-        </div>
-    `;
     const summaryText = activeSet.size ? ` · 已选 ${Array.from(activeSet).join('、')}` : '';
     return `
         <details class="mv-chassis-box" id="${prefix}-chassis-box">
-            <summary>角色底盘语料库（种族 / 年龄 / 体型 / 头身比 / 材质状态）<span id="${prefix}-chassis-summary">${_esc(summaryText)}</span></summary>
+            <summary>角色底盘语料库（可自定义分类/词条）<span id="${prefix}-chassis-summary">${_esc(summaryText)}</span></summary>
             <div class="mv-chassis-body">
-                <div id="${prefix}-chassis-groups">${groupsHtml + customHtml}</div>
+                <div id="${prefix}-chassis-groups">${groupsHtml}</div>
                 <div class="mv-chassis-add-row">
-                    <input type="text" id="${prefix}-chassis-new" class="mv-studio-input" placeholder="添加自定义底盘词（如：九尾狐、二头身、透明幽灵）">
+                    <input type="text" id="${prefix}-chassis-new" class="mv-studio-input" placeholder="添加底盘词（如：九尾狐、二头身、透明幽灵）">
                     <button type="button" class="mv-pill-btn mv-pill-ghost" id="${prefix}-chassis-add">+ 添加</button>
+                    <button type="button" class="mv-pill-btn mv-pill-ghost" id="${prefix}-chassis-manage" title="编辑/新增分类与词条">✎ 管理</button>
                 </div>
                 ${extraFooterHtml}
             </div>
@@ -1345,31 +1340,49 @@ function _renderChassisBoxHtml(cfg, activeSet, prefix, extraFooterHtml = '') {
 function _bindChassisBoxEvents(root, { cfg, activeSet, prefix, onChange }) {
     const groupsEl = root.querySelector(`#${prefix}-chassis-groups`);
     const summaryEl = root.querySelector(`#${prefix}-chassis-summary`);
+    const manageBtn = root.querySelector(`#${prefix}-chassis-manage`);
+    let manageMode = false;
     const updateSummary = () => {
         if (summaryEl) summaryEl.textContent = activeSet.size ? ` · 已选 ${Array.from(activeSet).join('、')}` : '';
     };
+    const commitGroups = (groups) => {
+        saveChassisGroups(cfg, groups);
+        _saveComfySettings();
+        reRenderGroups();
+        onChange?.();
+    };
     const reRenderGroups = () => {
         if (!groupsEl) return;
-        const customList = Array.isArray(cfg.customChassisTags) ? cfg.customChassisTags : [];
-        const groupsHtml = CHASSIS_CORPUS_GROUPS.map(g => `
-            <div class="mv-chassis-group">
-                <span class="mv-chassis-glabel">${_esc(g.label)}</span>
+        const groups = getChassisGroups(cfg);
+        const groupsHtml = groups.map((g, gi) => `
+            <div class="mv-chassis-group" data-grp-idx="${gi}">
+                <div class="mv-chassis-ghead">
+                    <span class="mv-chassis-glabel">${_esc(g.label)}</span>
+                    ${manageMode ? `
+                        <span class="mv-chassis-gacts">
+                            <button type="button" class="mv-bare-btn mv-chassis-gedit" data-gidx="${gi}" title="重命名分类">✎</button>
+                            <button type="button" class="mv-bare-btn mv-chassis-gaddtag" data-gidx="${gi}" title="在此分类下新增词条">+词</button>
+                            ${groups.length > 1 ? `<button type="button" class="mv-bare-btn mv-chassis-gdel" data-gidx="${gi}" title="删除此分类">×</button>` : ''}
+                        </span>
+                    ` : ''}
+                </div>
                 <div class="mv-chassis-pills">
-                    ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeSet.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button>`).join('')}
+                    ${g.tags.map((t, ti) => manageMode
+                        ? `<span class="mv-chassis-custom-wrap"><button type="button" class="mv-chassis-pill${activeSet.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button><button type="button" class="mv-chassis-tag-edit" data-gidx="${gi}" data-tidx="${ti}" title="修改词条">✎</button><button type="button" class="mv-chassis-del" data-gidx="${gi}" data-tidx="${ti}" title="删除词条">×</button></span>`
+                        : `<button type="button" class="mv-chassis-pill${activeSet.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button>`
+                    ).join('')}
                 </div>
             </div>
         `).join('');
-        const customHtml = `
-            <div class="mv-chassis-group">
-                <span class="mv-chassis-glabel">自定义词条</span>
-                <div class="mv-chassis-pills">
-                    ${customList.map(t => `<span class="mv-chassis-custom-wrap"><button type="button" class="mv-chassis-pill${activeSet.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button><button type="button" class="mv-chassis-del" data-del-tag="${_esc(t)}" title="删除自定义词">×</button></span>`).join('')}
-                </div>
+        const manageFooterHtml = manageMode ? `
+            <div class="mv-chassis-manage-bar">
+                <input type="text" id="${prefix}-chassis-newcat" class="mv-studio-input" placeholder="输入新分类名（如：武器/瞳色）">
+                <button type="button" class="mv-pill-btn mv-pill-ghost" id="${prefix}-chassis-addcat">+ 新建分类</button>
+                <button type="button" class="mv-pill-btn mv-pill-ghost" id="${prefix}-chassis-reset">恢复默认</button>
             </div>
-        `;
-        groupsEl.innerHTML = groupsHtml + customHtml;
-        if (groupsEl && !groupsEl.children.length) reRenderGroups();
-    else bindPills();
+        ` : '';
+        groupsEl.innerHTML = groupsHtml + manageFooterHtml;
+        bindPills();
         updateSummary();
     };
     const bindPills = () => {
@@ -1388,30 +1401,114 @@ function _bindChassisBoxEvents(root, { cfg, activeSet, prefix, onChange }) {
         groupsEl.querySelectorAll('.mv-chassis-del').forEach(btn => {
             btn.onclick = (e) => {
                 e.stopPropagation();
-                const t = btn.dataset.delTag || '';
-                if (!t) return;
-                cfg.customChassisTags = (cfg.customChassisTags || []).filter(x => x !== t);
-                activeSet.delete(t);
-                _saveComfySettings();
-                reRenderGroups();
-                onChange?.();
+                const gi = Number(btn.dataset.gidx);
+                const ti = Number(btn.dataset.tidx);
+                const groups = getChassisGroups(cfg);
+                if (!groups[gi]) return;
+                const removed = groups[gi].tags.splice(ti, 1)[0];
+                if (removed) activeSet.delete(removed);
+                commitGroups(groups);
             };
         });
+        groupsEl.querySelectorAll('.mv-chassis-tag-edit').forEach(btn => {
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                const gi = Number(btn.dataset.gidx);
+                const ti = Number(btn.dataset.tidx);
+                const groups = getChassisGroups(cfg);
+                const oldTag = groups[gi]?.tags?.[ti];
+                if (!oldTag) return;
+                const next = (window.prompt('修改词条名称：', oldTag) || '').trim();
+                if (!next || next === oldTag) return;
+                groups[gi].tags[ti] = next;
+                if (activeSet.has(oldTag)) {
+                    activeSet.delete(oldTag);
+                    activeSet.add(next);
+                }
+                commitGroups(groups);
+            };
+        });
+        groupsEl.querySelectorAll('.mv-chassis-gedit').forEach(btn => {
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                const gi = Number(btn.dataset.gidx);
+                const groups = getChassisGroups(cfg);
+                if (!groups[gi]) return;
+                const next = (window.prompt('修改分类名称：', groups[gi].label) || '').trim();
+                if (!next) return;
+                groups[gi].label = next;
+                commitGroups(groups);
+            };
+        });
+        groupsEl.querySelectorAll('.mv-chassis-gaddtag').forEach(btn => {
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                const gi = Number(btn.dataset.gidx);
+                const groups = getChassisGroups(cfg);
+                if (!groups[gi]) return;
+                const next = (window.prompt(`在「${groups[gi].label}」下添加词条：`, '') || '').trim();
+                if (!next) return;
+                if (!groups[gi].tags.includes(next)) groups[gi].tags.push(next);
+                activeSet.add(next);
+                commitGroups(groups);
+            };
+        });
+        groupsEl.querySelectorAll('.mv-chassis-gdel').forEach(btn => {
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                const gi = Number(btn.dataset.gidx);
+                const groups = getChassisGroups(cfg);
+                if (!groups[gi] || !window.confirm(`确定删除分类「${groups[gi].label}」？`)) return;
+                (groups[gi].tags || []).forEach(t => activeSet.delete(t));
+                groups.splice(gi, 1);
+                commitGroups(groups);
+            };
+        });
+        groupsEl.querySelector(`#${prefix}-chassis-addcat`)?.addEventListener('click', () => {
+            const inp = groupsEl.querySelector(`#${prefix}-chassis-newcat`);
+            const label = (inp?.value || '').trim();
+            if (!label) return;
+            const groups = getChassisGroups(cfg);
+            groups.push({ id: `cat_${Date.now().toString(36)}`, label, tags: [] });
+            commitGroups(groups);
+        });
+        groupsEl.querySelector(`#${prefix}-chassis-reset`)?.addEventListener('click', () => {
+            if (!window.confirm('恢复为默认语料库分类与词条？（已选中的词条会保留）')) return;
+            delete cfg.chassisGroups;
+            cfg.customChassisTags = [];
+            _saveComfySettings();
+            reRenderGroups();
+            onChange?.();
+        });
     };
+    if (manageBtn) {
+        manageBtn.onclick = () => {
+            manageMode = !manageMode;
+            manageBtn.classList.toggle('is-active', manageMode);
+            manageBtn.textContent = manageMode ? '✓ 完成' : '✎ 管理';
+            reRenderGroups();
+        };
+    }
     if (groupsEl && !groupsEl.children.length) reRenderGroups();
     else bindPills();
-    root.querySelector(`#${prefix}-chassis-add`)?.addEventListener('click', () => {
-        const inp = root.querySelector(`#${prefix}-chassis-new`);
-        const val = (inp?.value || '').trim();
-        if (!val) return;
-        if (!Array.isArray(cfg.customChassisTags)) cfg.customChassisTags = [];
-        if (!cfg.customChassisTags.includes(val)) cfg.customChassisTags.push(val);
-        activeSet.add(val);
-        _saveComfySettings();
-        if (inp) inp.value = '';
-        reRenderGroups();
-        onChange?.();
-    });
+    const addBtn = root.querySelector(`#${prefix}-chassis-add`);
+    if (addBtn) {
+        addBtn.onclick = () => {
+            const inp = root.querySelector(`#${prefix}-chassis-new`);
+            const val = (inp?.value || '').trim();
+            if (!val) return;
+            const groups = getChassisGroups(cfg);
+            let customGrp = groups.find(g => g.id === 'custom' || g.label === '自定义词条');
+            if (!customGrp) {
+                customGrp = { id: 'custom', label: '自定义词条', tags: [] };
+                groups.push(customGrp);
+            }
+            if (!customGrp.tags.includes(val)) customGrp.tags.push(val);
+            activeSet.add(val);
+            if (inp) inp.value = '';
+            commitGroups(groups);
+        };
+    }
     return { reRenderGroups, updateSummary };
 }
 
@@ -2638,8 +2735,9 @@ export function renderImageTab() {
                     <div class="mv-chassis-body">
                         <div id="mv-il-chassis-groups"></div>
                         <div class="mv-chassis-add-row">
-                            <input type="text" id="mv-il-chassis-new" class="mv-studio-input" placeholder="添加自定义底盘词（如：九尾狐、二头身、透明幽灵）">
+                            <input type="text" id="mv-il-chassis-new" class="mv-studio-input" placeholder="添加底盘词（如：九尾狐、二头身、透明幽灵）">
                             <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-il-chassis-add">+ 添加</button>
+                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-il-chassis-manage" title="编辑/新增分类与词条">✎ 管理</button>
                         </div>
                         <div class="mv-chassis-opts-row">
                             <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-il-chassis-save-char">保存为当前绑定角色的底盘</button>
@@ -2803,93 +2901,28 @@ export function renderImageTab() {
     root.querySelector('#mv-il-gen-btn')?.addEventListener('click', () => _setTypingCollapsed(false));
     const activeCharForChassis = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar || '';
     const chassisState = new Set(getCharChassisTags(cfg, cardId, activeCharForChassis));
-    const chassisGroupsEl = root.querySelector('#mv-il-chassis-groups');
-    const chassisSummaryEl = root.querySelector('#mv-il-chassis-summary');
-    const renderChassisUi = () => {
-        if (!chassisGroupsEl) return;
-        const customList = Array.isArray(cfg.customChassisTags) ? cfg.customChassisTags : [];
-        const groupsHtml = CHASSIS_CORPUS_GROUPS.map(g => `
-            <div class="mv-chassis-group">
-                <span class="mv-chassis-glabel">${_esc(g.label)}</span>
-                <div class="mv-chassis-pills">
-                    ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${chassisState.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button>`).join('')}
-                </div>
-            </div>
-        `).join('');
-        const customHtml = `
-            <div class="mv-chassis-group">
-                <span class="mv-chassis-glabel">自定义词条</span>
-                <div class="mv-chassis-pills">
-                    ${customList.map(t => `<span class="mv-chassis-custom-wrap"><button type="button" class="mv-chassis-pill${chassisState.has(t) ? ' is-on' : ''}" data-tag="${_esc(t)}">${_esc(t)}</button><button type="button" class="mv-chassis-del" data-del-tag="${_esc(t)}" title="删除自定义词">×</button></span>`).join('')}
-                </div>
-            </div>
-        `;
-        chassisGroupsEl.innerHTML = groupsHtml + customHtml;
-        if (chassisSummaryEl) {
-            chassisSummaryEl.textContent = chassisState.size ? ` · 已选 ${Array.from(chassisState).join('、')}` : '';
-        }
-        chassisGroupsEl.querySelectorAll('.mv-chassis-pill').forEach(btn => {
-            btn.onclick = () => {
-                const t = btn.dataset.tag || '';
-                if (!t) return;
-                if (chassisState.has(t)) chassisState.delete(t);
-                else chassisState.add(t);
-                btn.classList.toggle('is-on', chassisState.has(t));
-                if (chassisSummaryEl) chassisSummaryEl.textContent = chassisState.size ? ` · 已选 ${Array.from(chassisState).join('、')}` : '';
-                const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar;
-                if (ch) {
-                    setCharChassisTags(cfg, cardId, ch, Array.from(chassisState));
-                    _saveComfySettings();
-                    renderCastTab();
-                    window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: ch, source: 'imglab' } }));
-                }
-            };
-        });
-        chassisGroupsEl.querySelectorAll('.mv-chassis-del').forEach(btn => {
-            btn.onclick = (e) => {
-                e.stopPropagation();
-                const t = btn.dataset.delTag || '';
-                if (!t) return;
-                cfg.customChassisTags = (cfg.customChassisTags || []).filter(x => x !== t);
-                chassisState.delete(t);
-                const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar;
-                if (ch) {
-                    setCharChassisTags(cfg, cardId, ch, Array.from(chassisState));
-                    renderCastTab();
-                    window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: ch, source: 'imglab' } }));
-                }
+    const { reRenderGroups: renderChassisUi } = _bindChassisBoxEvents(root, {
+        cfg,
+        activeSet: chassisState,
+        prefix: 'mv-il',
+        onChange: () => {
+            const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar;
+            if (ch) {
+                setCharChassisTags(cfg, cardId, ch, Array.from(chassisState));
                 _saveComfySettings();
-                renderChassisUi();
-            };
-        });
-    };
-    renderChassisUi();
+                renderCastTab();
+                window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: ch, source: 'imglab' } }));
+            }
+        },
+    });
     window.__mvSyncImgLabChassis = (detail = {}) => {
         if (detail.source === 'imglab') return;
         const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar || '';
-        if (!ch || (detail.charName && detail.charName !== ch)) return;
+        if (detail.charName && ch && detail.charName !== ch) return;
         chassisState.clear();
-        getCharChassisTags(cfg, cardId, ch).forEach(t => chassisState.add(t));
+        if (ch) getCharChassisTags(cfg, cardId, ch).forEach(t => chassisState.add(t));
         renderChassisUi();
     };
-
-    root.querySelector('#mv-il-chassis-add')?.addEventListener('click', () => {
-        const inp = root.querySelector('#mv-il-chassis-new');
-        const val = (inp?.value || '').trim();
-        if (!val) return;
-        if (!Array.isArray(cfg.customChassisTags)) cfg.customChassisTags = [];
-        if (!cfg.customChassisTags.includes(val)) cfg.customChassisTags.push(val);
-        chassisState.add(val);
-        const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar;
-        if (ch) {
-            setCharChassisTags(cfg, cardId, ch, Array.from(chassisState));
-            renderCastTab();
-            window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: ch, source: 'imglab' } }));
-        }
-        _saveComfySettings();
-        if (inp) inp.value = '';
-        renderChassisUi();
-    });
 
     root.querySelector('#mv-il-chassis-save-char')?.addEventListener('click', () => {
         const ch = root.querySelector('#mv-il-bind-char')?.value || _imgLabBindChar;
@@ -3191,6 +3224,7 @@ function _syncFloatWorkbenchBtn() {
 async function _renderPortraitLibraryView(root) {
     if (!root) return;
     _syncFloatWorkbenchBtn();
+    const cfg = _getComfyCfg();
     const sidecarOrigin = getSidecarOrigin(_ctx?.getSettings?.());
     const cardId = typeof _ctx?.getCardId === 'function' ? _ctx.getCardId() : 'default';
     const characters = _ctx?.getMergedCharacterList?.()?.map(c => c.name) || [];
@@ -3347,6 +3381,7 @@ async function _renderPortraitLibraryView(root) {
                                         <div class="mv-chassis-add-row">
                                             <input type="text" id="mv-lcm-chassis-new" class="mv-studio-input" placeholder="添加自定义底盘词">
                                             <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-chassis-add">+ 添加</button>
+                                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lcm-chassis-manage" title="编辑/新增分类与词条">✎ 管理</button>
                                         </div>
                                     </div>
                                 </details>

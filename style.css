@@ -8295,6 +8295,66 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     z-index: 4;
 }
 
+.mv-chassis-ghead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.mv-chassis-gacts {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.mv-chassis-gacts .mv-bare-btn {
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    color: rgba(255, 255, 255, 0.65);
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.mv-chassis-gacts .mv-bare-btn:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.14);
+}
+
+.mv-chassis-tag-edit {
+    border: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.6);
+    font-size: 10px;
+    padding: 0 2px;
+    cursor: pointer;
+}
+
+.mv-chassis-tag-edit:hover {
+    color: #fff;
+}
+
+.mv-chassis-manage-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed rgba(255, 255, 255, 0.12);
+    flex-wrap: wrap;
+}
+
+.mv-chassis-manage-bar .mv-studio-input {
+    flex: 1;
+    min-width: 120px;
+}
+
+.mv-chassis-add-row .mv-pill-btn.is-active {
+    background: rgba(94, 139, 255, 0.25);
+    border-color: rgba(94, 139, 255, 0.55);
+    color: #fff;
+}
+
 .mv-illus-tl-actions {
     position: absolute;
     top: 8px;

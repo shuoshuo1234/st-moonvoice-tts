@@ -153,6 +153,42 @@ export const CHASSIS_CORPUS_GROUPS = [
     },
 ];
 
+export function getChassisGroups(cfg = {}) {
+    const raw = Array.isArray(cfg?.chassisGroups) && cfg.chassisGroups.length
+        ? cfg.chassisGroups
+        : CHASSIS_CORPUS_GROUPS;
+    const groups = raw.map((g, idx) => ({
+        id: String(g?.id || `grp_${idx}`).trim(),
+        label: String(g?.label || '未命名分类').trim(),
+        tags: [...new Set((Array.isArray(g?.tags) ? g.tags : []).map(t => String(t || '').trim()).filter(Boolean))],
+    }));
+    const legacyCustom = Array.isArray(cfg?.customChassisTags)
+        ? cfg.customChassisTags.map(t => String(t || '').trim()).filter(Boolean)
+        : [];
+    if (legacyCustom.length) {
+        let customGrp = groups.find(g => g.id === 'custom' || g.label === '自定义词条');
+        if (!customGrp) {
+            customGrp = { id: 'custom', label: '自定义词条', tags: [] };
+            groups.push(customGrp);
+        }
+        for (const t of legacyCustom) {
+            if (!customGrp.tags.includes(t)) customGrp.tags.push(t);
+        }
+    }
+    return groups;
+}
+
+export function saveChassisGroups(cfg = {}, groups = []) {
+    if (!cfg || typeof cfg !== 'object') return;
+    cfg.chassisGroups = (Array.isArray(groups) ? groups : []).map((g, idx) => ({
+        id: String(g?.id || `grp_${idx}`).trim(),
+        label: String(g?.label || '未命名分类').trim(),
+        tags: [...new Set((Array.isArray(g?.tags) ? g.tags : []).map(t => String(t || '').trim()).filter(Boolean))],
+    }));
+    const customGrp = cfg.chassisGroups.find(g => g.id === 'custom' || g.label === '自定义词条');
+    cfg.customChassisTags = customGrp ? [...customGrp.tags] : [];
+}
+
 export function getCharChassisTags(cfg = {}, cardId = 'default', charName = '') {
     const cleanName = String(charName || '').trim();
     if (!cleanName) return [];
@@ -258,9 +294,8 @@ export function buildActiveSliderLoraSlots(cfg = {}, valuesObj = {}) {
 }
 
 export function buildChassisCorpusPromptText(cfg = {}, cardId = 'default') {
-    const custom = Array.isArray(cfg?.customChassisTags) ? cfg.customChassisTags.filter(Boolean) : [];
-    const lines = CHASSIS_CORPUS_GROUPS.map(g => `- **${g.label}**：${g.tags.join(' / ')}`);
-    if (custom.length) lines.push(`- **自定义补充**：${custom.join(' / ')}`);
+    const groups = getChassisGroups(cfg);
+    const lines = groups.filter(g => g.tags.length).map(g => `- **${g.label}**：${g.tags.join(' / ')}`);
 
     const boundMap = cfg?.charChassisMap?.[cardId || 'default'];
     if (boundMap && typeof boundMap === 'object') {
