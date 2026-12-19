@@ -153,6 +153,66 @@ export const CHASSIS_CORPUS_GROUPS = [
     },
 ];
 
+export const BUILTIN_CHASSIS_GROUP_IDS = new Set(['species', 'age', 'build', 'ratio', 'texture']);
+const _escCh = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+export function renderSelectedChassisBarHtml(activeSet) {
+    const tags = Array.from(activeSet || []).filter(Boolean);
+    if (!tags.length) return '<span class="mv-chassis-sel-empty">暂未选择底盘词</span>';
+    return tags.map((t, i) => `<span class="mv-chassis-sel-chip" data-tag="${_escCh(t)}" data-idx="${i}" title="按住拖拽调整顺序"><span class="mv-chassis-sel-grip">⋮⋮</span><span class="mv-chassis-sel-text">${_escCh(t)}</span><button type="button" class="mv-chassis-sel-rm" data-rm-tag="${_escCh(t)}" title="移除">×</button></span>`).join('');
+}
+
+export function bindSelectedChassisBarEvents(barEl, activeSet, onMutate) {
+    if (!barEl) return;
+    barEl.querySelectorAll('.mv-chassis-sel-rm').forEach(btn => {
+        btn.addEventListener('pointerdown', e => e.stopPropagation());
+        btn.onclick = e => { e.stopPropagation(); const t = btn.dataset.rmTag || ''; if (t) { activeSet.delete(t); onMutate?.(); } };
+    });
+    barEl.querySelectorAll('.mv-chassis-sel-chip').forEach(chip => {
+        chip.onpointerdown = e => {
+            if ((e.button !== 0 && e.pointerType === 'mouse') || e.target.closest('.mv-chassis-sel-rm')) return;
+            const from = Number(chip.dataset.idx);
+            if (!Number.isInteger(from)) return;
+            const sx = e.clientX, sy = e.clientY;
+            let drag = false, over = -1;
+            const clr = () => barEl.querySelectorAll('.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+            const hit = (x, y) => {
+                let idx = -1, best = Infinity;
+                barEl.querySelectorAll('.mv-chassis-sel-chip').forEach((el, i) => {
+                    const r = el.getBoundingClientRect();
+                    const d = (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) ? 0 : Math.hypot(x - (r.left + r.right) / 2, y - (r.top + r.bottom) / 2);
+                    if (d < best) { best = d; idx = i; }
+                });
+                return idx;
+            };
+            const onMove = ev => {
+                if (!drag && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
+                if (!drag) { drag = true; chip.classList.add('is-dragging'); try { chip.setPointerCapture(ev.pointerId); } catch {} }
+                ev.preventDefault();
+                const i = hit(ev.clientX, ev.clientY);
+                if (i !== over) { clr(); over = i; if (over >= 0 && over !== from) barEl.querySelectorAll('.mv-chassis-sel-chip')[over]?.classList.add('is-drag-over'); }
+            };
+            const onUp = ev => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+                window.removeEventListener('pointercancel', onUp);
+                if (!drag) return;
+                chip.classList.remove('is-dragging'); clr();
+                try { chip.releasePointerCapture(ev.pointerId); } catch {}
+                const to = over >= 0 ? over : hit(ev.clientX, ev.clientY);
+                if (to >= 0 && to !== from) {
+                    const arr = Array.from(activeSet);
+                    const [mv] = arr.splice(from, 1);
+                    if (mv !== undefined) { arr.splice(to, 0, mv); activeSet.clear(); arr.forEach(t => activeSet.add(t)); onMutate?.(); }
+                }
+            };
+            window.addEventListener('pointermove', onMove, { passive: false });
+            window.addEventListener('pointerup', onUp);
+            window.addEventListener('pointercancel', onUp);
+        };
+    });
+}
+
 export function getChassisGroups(cfg = {}) {
     const raw = Array.isArray(cfg?.chassisGroups) && cfg.chassisGroups.length
         ? cfg.chassisGroups

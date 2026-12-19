@@ -7306,8 +7306,8 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
 }
 
 .mv-inline-illus-card.is-generating {
-    border-color: rgba(94, 139, 255, 0.45);
-    box-shadow: 0 0 0 1px rgba(94, 139, 255, 0.16);
+    border-color: transparent;
+    box-shadow: none;
 }
 
 .mv-inline-illus-card.is-generating .mv-ic-progress {
@@ -9030,4 +9030,154 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
 
 .mv-lib-grid {
     padding-bottom: 68px;
+}
+
+
+/* === Gemini Bridge dark glass button probe === */
+#mv-il-gen-btn.mv-glass-dark-btn, .mv-glass-dark-btn { background: rgba(15, 23, 42, 0.78) !important; color: #f8fafc !important; border: 1px solid rgba(148, 163, 184, 0.35) !important; backdrop-filter: blur(12px) saturate(140%); -webkit-backdrop-filter: blur(12px) saturate(140%); box-shadow: 0 8px 24px rgba(2, 6, 23, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important; }
+#mv-il-gen-btn.mv-glass-dark-btn:hover, .mv-glass-dark-btn:hover { background: rgba(30, 41, 59, 0.9) !important; border-color: rgba(226, 232, 240, 0.5) !important; }
+
+
+/* === Chassis fold & selected sortable chips === */
+.mv-chassis-wrap { display: flex; flex-direction: column; gap: 8px; }
+.mv-chassis-box > summary { display: flex; align-items: center; gap: 6px; }
+.mv-chassis-box > summary::before { content: '▸'; font-size: 0.9em; opacity: 0.72; transition: transform 0.16s ease; }
+.mv-chassis-box[open] > summary::before { transform: rotate(90deg); }
+.mv-chassis-group-fold { border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; background: rgba(255,255,255,0.025); padding: 5px 8px; }
+.mv-chassis-group-fold + .mv-chassis-group-fold { margin-top: 6px; }
+.mv-chassis-group-fold > summary.mv-chassis-ghead { cursor: pointer; list-style: none; user-select: none; padding: 2px 0; }
+.mv-chassis-group-fold > summary.mv-chassis-ghead::-webkit-details-marker { display: none; }
+.mv-chassis-group-fold > summary.mv-chassis-ghead .mv-chassis-glabel { display: inline-flex; align-items: center; gap: 5px; font-size: 0.78em; font-weight: 600; opacity: 0.88; }
+.mv-chassis-group-fold > summary.mv-chassis-ghead .mv-chassis-glabel::before { content: '▸'; font-size: 0.88em; opacity: 0.65; transition: transform 0.14s ease; }
+.mv-chassis-group-fold[open] > summary.mv-chassis-ghead .mv-chassis-glabel::before { transform: rotate(90deg); }
+.mv-chassis-group-fold > .mv-chassis-pills { margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(255,255,255,0.08); }
+.mv-chassis-selected-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-height: 38px; padding: 7px 9px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.035); }
+.mv-chassis-sel-empty { font-size: 0.76em; color: rgba(235,239,248,0.45); padding: 2px 4px; user-select: none; }
+.mv-chassis-sel-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 8px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--mv-accent, #5e8bff) 62%, rgba(255,255,255,0.22)); background: linear-gradient(135deg, rgba(94,139,255,0.3), rgba(139,92,246,0.24)); color: #f8fafc; font-size: 0.84em; font-weight: 600; line-height: 1.25; cursor: grab; user-select: none; touch-action: none; box-shadow: 0 2px 8px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.15); transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease, opacity 0.12s ease; }
+.mv-chassis-sel-chip:hover { border-color: rgba(255,255,255,0.48); background: linear-gradient(135deg, rgba(94,139,255,0.38), rgba(139,92,246,0.32)); }
+.mv-chassis-sel-chip.is-dragging { cursor: grabbing; opacity: 0.55; transform: scale(0.96); box-shadow: 0 6px 18px rgba(0,0,0,0.36); }
+.mv-chassis-sel-chip.is-drag-over { border-color: #fbbf24 !important; box-shadow: 0 0 0 2px rgba(251,191,36,0.45), 0 4px 12px rgba(0,0,0,0.3); transform: translateY(-1px); }
+.mv-chassis-sel-grip { font-size: 0.85em; opacity: 0.62; letter-spacing: -2px; line-height: 1; }
+.mv-chassis-sel-text { white-space: nowrap; }
+.mv-chassis-sel-rm { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-left: 1px; border-radius: 999px; border: none; background: rgba(0,0,0,0.3); color: rgba(255,255,255,0.85); font-size: 13px; line-height: 1; cursor: pointer; padding: 0; transition: background 0.12s ease, color 0.12s ease; }
+.mv-chassis-sel-rm:hover { background: rgba(239,68,68,0.88); color: #fff; }
+
+
+/* === Plain icon-only header buttons === */
+.mv-icon-plain-btn,
+.mv-icon-plain-btn.mv-studio-close,
+.mv-icon-plain-btn.mv-wiz-back-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px !important;
+    height: 40px !important;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0 !important;
+    border: none !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    color: rgba(238, 241, 247, 0.86);
+    cursor: pointer;
+    flex: 0 0 auto;
+    -webkit-tap-highlight-color: transparent;
+    transition: color 0.14s ease, transform 0.12s ease, opacity 0.14s ease;
+}
+
+.mv-icon-plain-btn .mv-ico,
+.mv-icon-plain-btn svg {
+    width: 22px !important;
+    height: 22px !important;
+    display: block;
+}
+
+.mv-icon-plain-btn:hover {
+    color: #fff;
+    transform: scale(1.08);
+}
+
+.mv-icon-plain-btn:active {
+    transform: scale(0.92);
+    opacity: 0.75;
+}
+
+
+/* === Inline illus swipe isolation === */
+.mv-inline-illus-card.has-image .mv-msg-illus-img-wrap {
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.mv-inline-illus-card.has-image .mv-msg-illus-img {
+    -webkit-user-drag: none;
+    user-select: none;
+}
+
+
+/* === Inline illus glass bar frosted backdrop & sweep light === */
+.mv-inline-illus-card:not(.has-image) {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+
+.mv-ic-glass-bar {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    background: rgba(15, 18, 26, 0.56);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.mv-ic-glass-bar::before {
+    content: '';
+    position: absolute;
+    inset: -12px;
+    z-index: 0;
+    pointer-events: none;
+    background:
+        radial-gradient(65% 140% at 12% 30%, rgba(120, 146, 186, 0.34) 0%, transparent 64%),
+        radial-gradient(55% 130% at 86% 78%, rgba(168, 148, 132, 0.24) 0%, transparent 62%),
+        radial-gradient(48% 120% at 52% 18%, rgba(138, 132, 168, 0.22) 0%, transparent 60%),
+        linear-gradient(135deg, #161a24 0%, #1d212d 50%, #171b23 100%);
+    filter: blur(20px) saturate(1.08) brightness(0.76);
+    transform: scale(1.16);
+}
+
+.mv-ic-glass-bar.has-char-bg::before {
+    opacity: 0.35;
+}
+
+.mv-ic-glass-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    object-fit: cover;
+    object-position: center 22%;
+    filter: blur(20px) saturate(1.18) brightness(0.54);
+    transform: scale(1.26);
+    pointer-events: none;
+}
+
+.mv-inline-illus-card.is-generating .mv-ic-glass-bar::after {
+    content: '';
+    position: absolute;
+    inset: -45%;
+    z-index: 3;
+    pointer-events: none;
+    background: linear-gradient(115deg, transparent 36%, rgba(255, 255, 255, 0.26) 50%, transparent 64%);
+    background-size: auto;
+    transform: translateX(-75%);
+    animation: mvIllusSweep45 1.45s ease-in-out infinite;
+}
+
+.mv-ic-glass-bar > .mv-ic-left,
+.mv-ic-glass-bar > .mv-ic-btns {
+    position: relative;
+    z-index: 2;
 }

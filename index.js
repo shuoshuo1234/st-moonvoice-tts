@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Thirteen-Moons
+﻿// Copyright (c) 2026 Thirteen-Moons
 // Licensed under AGPL-3.0; see LICENSE for full terms
 // Derivative works must retain attribution to Thirteen-Moons
 // v1.2.7
@@ -24,6 +24,8 @@ import {
     CHASSIS_CORPUS_GROUPS,
     getChassisGroups,
     saveChassisGroups,
+    renderSelectedChassisBarHtml,
+    bindSelectedChassisBarEvents,
     getCharChassisTags,
     setCharChassisTags,
     buildChassisCorpusPromptText,
@@ -446,7 +448,9 @@ export function onUpdate() {
         if (!active.comfyui || typeof active.comfyui !== 'object') {
             active.comfyui = { ...defaultSettings.comfyui };
         } else {
-            active.comfyui = { ...defaultSettings.comfyui, ...active.comfyui };
+            for (const [k, v] of Object.entries(defaultSettings.comfyui)) {
+                if (active.comfyui[k] === undefined) active.comfyui[k] = v;
+            }
         }
         return active;
     }
@@ -1168,6 +1172,71 @@ export function onUpdate() {
                 ${historyHtml}
             </div>
         `;
+        const wrapEl = cardEl.querySelector('.mv-msg-illus-img-wrap');
+        if (wrapEl) _bindInlineIllusSwipe(cardEl, wrapEl);
+    }
+
+    function _bindInlineIllusSwipe(cardEl, wrapEl) {
+        if (!cardEl || !wrapEl) return;
+        let sx = 0, sy = 0, st = 0, tracking = false, mouseDown = false;
+        const isCtrl = (el) => Boolean(el?.closest?.('button, .mv-illus-history-strip, .mv-illus-tl-actions, .mv-illus-tr-actions, .mv-illus-bl-actions'));
+        const stepHist = async (delta) => {
+            const rec = cardEl._mvRecord;
+            if (!rec || !Array.isArray(rec.items) || rec.items.length <= 1) return;
+            const cur = Number.isFinite(rec.activeIndex) ? rec.activeIndex : 0;
+            const nextIdx = cur + delta;
+            if (nextIdx < 0 || nextIdx >= rec.items.length) return;
+            const key = cardEl.dataset.illusKey || '';
+            if (key) {
+                const nextRec = await selectIllusHistoryIndex(key, nextIdx);
+                if (nextRec) _renderInlineCardImage(cardEl, nextRec);
+            } else if (rec.items[nextIdx]) {
+                rec.activeIndex = nextIdx;
+                rec.active = rec.items[nextIdx];
+                _renderInlineCardImage(cardEl, rec);
+            }
+        };
+        wrapEl.addEventListener('touchstart', (e) => {
+            e.stopPropagation();
+            if (!e.touches || e.touches.length !== 1 || isCtrl(e.target)) { tracking = false; return; }
+            sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now(); tracking = true;
+        }, { passive: true });
+        wrapEl.addEventListener('touchmove', (e) => { e.stopPropagation(); }, { passive: true });
+        wrapEl.addEventListener('touchend', (e) => {
+            e.stopPropagation();
+            if (!tracking || !e.changedTouches?.length) { tracking = false; return; }
+            tracking = false;
+            const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
+            if (Date.now() - st <= 900 && Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                stepHist(dx < 0 ? 1 : -1);
+            }
+        }, { passive: true });
+        wrapEl.addEventListener('touchcancel', (e) => { e.stopPropagation(); tracking = false; }, { passive: true });
+        wrapEl.addEventListener('mousedown', (e) => {
+            if (e.button !== 0 || isCtrl(e.target)) return;
+            mouseDown = true; sx = e.clientX; sy = e.clientY; st = Date.now();
+        });
+        wrapEl.addEventListener('mouseup', (e) => {
+            if (!mouseDown) return;
+            mouseDown = false;
+            const dx = e.clientX - sx, dy = e.clientY - sy;
+            if (Date.now() - st <= 900 && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                stepHist(dx < 0 ? 1 : -1);
+            }
+        });
+    }
+
+    if (!window.__mvIllusSwipeGuardBound) {
+        window.__mvIllusSwipeGuardBound = true;
+        const _blockStSwipeOnIllus = (e) => {
+            if (e.target?.closest?.('.mv-inline-illus-card, .mv-msg-illus-img-wrap')) {
+                e.stopImmediatePropagation();
+                e.stopPropagation();
+            }
+        };
+        document.addEventListener('swiped-left', _blockStSwipeOnIllus, true);
+        document.addEventListener('swiped-right', _blockStSwipeOnIllus, true);
+        document.addEventListener('swiped', _blockStSwipeOnIllus, true);
     }
 
     function _collapseInlineCard(cardEl, rawOrRecord = null) {
@@ -1278,12 +1347,23 @@ export function onUpdate() {
         const cachedList = mvCardPortraitsMem.get(cardId)?.items || [];
         const isPara = String(cardEl.dataset.illusKey || '').startsWith('para_') || cardEl.classList.contains('mv-para-prep-card');
         const allChars = isPara && !refChar ? _getActiveChatCharacters().slice(0, 3) : [];
+        const _resolveCharBgUrl = (charName, list) => {
+            const clean = String(charName || '').trim();
+            if (!clean) return '';
+            const p = (list || []).find(x => x.char_name === clean);
+            const rawUrl = p?.portrait_url || p?.cutout_url || '';
+            if (!rawUrl) return '';
+            return rawUrl.startsWith('http') ? rawUrl : `${sidecarOrigin}${rawUrl}`;
+        };
+        const bgSrc = _resolveCharBgUrl(refChar, cachedList) || (allChars.length ? _resolveCharBgUrl(allChars[0].name, cachedList) : '');
+        const bgHtml = bgSrc ? `<img class="mv-ic-glass-bg" src="${escapeHtmlAttrText(bgSrc)}" alt="" aria-hidden="true">` : '';
         const avatarHtml = (isPara && !refChar && allChars.length > 1)
             ? `<div class="mv-para-mini-avatars">${allChars.map(c => _renderCharCircleAvatarHtml(c.name, cachedList, sidecarOrigin)).join('')}</div>`
             : _renderCharCircleAvatarHtml(refChar, cachedList, sidecarOrigin);
         cardEl.classList.remove('has-image', 'is-collapsed');
         cardEl.innerHTML = `
-            <div class="mv-ic-glass-bar">
+            <div class="mv-ic-glass-bar${bgSrc ? ' has-char-bg' : ''}">
+                ${bgHtml}
                 <div class="mv-ic-left">
                     ${avatarHtml}
                     <span class="mv-ic-charname">${escapeHtmlAttrText(refChar || (isPara ? '未选主角' : '风景 / 多人'))}</span>
@@ -1303,6 +1383,17 @@ export function onUpdate() {
                 const leftEl = cardEl.querySelector('.mv-ic-left');
                 if (leftEl) {
                     leftEl.innerHTML = `${_renderCharCircleAvatarHtml(refChar, items, sidecarOrigin)}<span class="mv-ic-charname">${escapeHtmlAttrText(refChar)}</span>`;
+                }
+                const barEl = cardEl.querySelector('.mv-ic-glass-bar');
+                const asyncBg = _resolveCharBgUrl(refChar, items);
+                if (barEl && asyncBg && !barEl.querySelector('.mv-ic-glass-bg')) {
+                    const img = document.createElement('img');
+                    img.className = 'mv-ic-glass-bg';
+                    img.src = asyncBg;
+                    img.alt = '';
+                    img.setAttribute('aria-hidden', 'true');
+                    barEl.prepend(img);
+                    barEl.classList.add('has-char-bg');
                 }
             });
         }
@@ -4164,14 +4255,20 @@ export function onUpdate() {
         const activeChassisSet = new Set(getCharChassisTags(cfg, cardId, preselectChar));
         const buildChassisSectionHtml = () => {
             const groups = getChassisGroups(cfg);
+            const knownTags = new Set(groups.flatMap(g => g.tags || []));
+            const orphanTags = Array.from(activeChassisSet).filter(t => t && !knownTags.has(t));
+            const orphanHtml = orphanTags.length ? `
+                <details class="mv-chassis-group mv-chassis-group-fold" data-grp-id="__orphan__" open>
+                    <summary class="mv-chassis-ghead"><span class="mv-chassis-glabel">已选（未在词库，点一下可移除）</span></summary>
+                    <div class="mv-chassis-pills">${orphanTags.map(t => `<button type="button" class="mv-chassis-pill is-on" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button>`).join('')}</div>
+                </details>
+            ` : '';
             return groups.map(g => `
-                <div class="mv-chassis-group">
-                    <span class="mv-chassis-glabel">${escapeHtmlAttrText(g.label)}</span>
-                    <div class="mv-chassis-pills">
-                        ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeChassisSet.has(t) ? ' is-on' : ''}" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button>`).join('')}
-                    </div>
-                </div>
-            `).join('');
+                <details class="mv-chassis-group mv-chassis-group-fold" data-grp-id="${escapeHtmlAttrText(g.id)}">
+                    <summary class="mv-chassis-ghead"><span class="mv-chassis-glabel">${escapeHtmlAttrText(g.label)}</span></summary>
+                    <div class="mv-chassis-pills">${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeChassisSet.has(t) ? ' is-on' : ''}" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button>`).join('')}</div>
+                </details>
+            `).join('') + orphanHtml;
         };
 
         const modal = document.createElement('div');
@@ -4189,8 +4286,9 @@ export function onUpdate() {
                         <select id="mv-ci-ref" class="mv-studio-select">${charOpts}</select>
                         <div class="mv-hint" style="margin-top:4px;font-size:0.76em;opacity:0.72;">${autoRefNote}</div>
                     </div>
+                    <div class="mv-chassis-wrap">
                     <details class="mv-chassis-box">
-                        <summary>角色底盘语料库（种族 / 年龄 / 体型 / 头身比 / 材质状态）<span id="mv-ci-chassis-count">${activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : ''}</span></summary>
+                        <summary>角色底盘语料库</summary>
                         <div class="mv-chassis-body">
                             <div id="mv-ci-chassis-groups">${buildChassisSectionHtml()}</div>
                             <div class="mv-chassis-add-row">
@@ -4202,6 +4300,8 @@ export function onUpdate() {
                             </div>
                         </div>
                     </details>
+                    <div class="mv-chassis-selected-bar" id="mv-ci-chassis-selected">${renderSelectedChassisBarHtml(activeChassisSet)}</div>
+                    </div>
                     <div class="mv-field">
                         <label>画面 / 场景提示词（仅当前画面描述）</label>
                         <textarea id="mv-ci-prompt" class="mv-studio-textarea" rows="3">${escapeHtmlAttrText(initialPrompt)}</textarea>
@@ -4318,8 +4418,18 @@ export function onUpdate() {
             saveSettings();
             window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: saveTarget, source: 'inline-modal' } }));
         };
+        const ciSelectedEl = modal.querySelector('#mv-ci-chassis-selected');
+        const refreshCiSelectedBar = () => {
+            if (!ciSelectedEl) return;
+            ciSelectedEl.innerHTML = renderSelectedChassisBarHtml(activeChassisSet);
+            bindSelectedChassisBarEvents(ciSelectedEl, activeChassisSet, () => {
+                chassisGroupsEl?.querySelectorAll('.mv-chassis-pill').forEach(b => b.classList.toggle('is-on', activeChassisSet.has(b.dataset.tag || '')));
+                refreshCiSelectedBar(); syncModalChassisNow(); refreshModalPreview();
+            });
+        };
         const bindChassisEvents = () => {
             if (!chassisGroupsEl) return;
+            refreshCiSelectedBar();
             chassisGroupsEl.querySelectorAll('.mv-chassis-pill').forEach(btn => {
                 btn.onclick = () => {
                     const tag = btn.dataset.tag || '';
@@ -4327,7 +4437,7 @@ export function onUpdate() {
                     if (activeChassisSet.has(tag)) activeChassisSet.delete(tag);
                     else activeChassisSet.add(tag);
                     btn.classList.toggle('is-on', activeChassisSet.has(tag));
-                    if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
+                    refreshCiSelectedBar();
                     syncModalChassisNow();
                     refreshModalPreview();
                 };
@@ -4337,12 +4447,14 @@ export function onUpdate() {
                     e.stopPropagation();
                     const tag = btn.dataset.delTag || '';
                     if (!tag) return;
-                    cfg.customChassisTags = (cfg.customChassisTags || []).filter(t => t !== tag);
+                    const groups = getChassisGroups(cfg);
+                    groups.forEach(g => { g.tags = (g.tags || []).filter(t => t !== tag); });
+                    saveChassisGroups(cfg, groups);
                     activeChassisSet.delete(tag);
                     saveSettings();
                     chassisGroupsEl.innerHTML = buildChassisSectionHtml();
                     bindChassisEvents();
-                    if (chassisCountEl) chassisCountEl.textContent = activeChassisSet.size ? ` · 已选 ${activeChassisSet.size}` : '';
+                    refreshCiSelectedBar();
                     syncModalChassisNow();
                     refreshModalPreview();
                 };
@@ -8887,6 +8999,7 @@ export function onUpdate() {
                             portraits: assets.portraits || [],
                             charChassisMap: comfy.charChassisMap || {},
                             customChassisTags: comfy.customChassisTags || [],
+                            chassisGroups: Array.isArray(comfy.chassisGroups) ? comfy.chassisGroups : [],
                             charSliderLoraMap: comfy.charSliderLoraMap || {},
                             sliderLoraDefs: comfy.sliderLoraDefs || [],
                             charColorMap: root?.charColorMap || {},
@@ -9063,6 +9176,9 @@ export function onUpdate() {
                     if (picked.has('charResources') && mods.charResources) {
                         const comfy = getComfyConfig();
                         if (mods.charResources.charChassisMap) comfy.charChassisMap = { ...(comfy.charChassisMap || {}), ...mods.charResources.charChassisMap };
+                        if (Array.isArray(mods.charResources.chassisGroups) && mods.charResources.chassisGroups.length) {
+                            saveChassisGroups(comfy, mods.charResources.chassisGroups);
+                        }
                         if (Array.isArray(mods.charResources.customChassisTags)) {
                             comfy.customChassisTags = [...new Set([...(comfy.customChassisTags || []), ...mods.charResources.customChassisTags])];
                         }
@@ -10315,14 +10431,20 @@ export function onUpdate() {
         const activeChassisSet = new Set(selCharInit ? getCharChassisTags(cfg, cardId, selCharInit) : []);
         const buildChassisHtml = () => {
             const groups = getChassisGroups(cfg);
+            const knownTags = new Set(groups.flatMap(g => g.tags || []));
+            const orphanTags = Array.from(activeChassisSet).filter(t => t && !knownTags.has(t));
+            const orphanHtml = orphanTags.length ? `
+                <details class="mv-chassis-group mv-chassis-group-fold" data-grp-id="__orphan__" open>
+                    <summary class="mv-chassis-ghead"><span class="mv-chassis-glabel">已选（未在词库，点一下可移除）</span></summary>
+                    <div class="mv-chassis-pills">${orphanTags.map(t => `<button type="button" class="mv-chassis-pill is-on" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button>`).join('')}</div>
+                </details>
+            ` : '';
             return groups.map(g => `
-                <div class="mv-chassis-group">
-                    <span class="mv-chassis-glabel">${escapeHtmlAttrText(g.label)}</span>
-                    <div class="mv-chassis-pills">
-                        ${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeChassisSet.has(t) ? ' is-on' : ''}" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button>`).join('')}
-                    </div>
-                </div>
-            `).join('');
+                <details class="mv-chassis-group mv-chassis-group-fold" data-grp-id="${escapeHtmlAttrText(g.id)}">
+                    <summary class="mv-chassis-ghead"><span class="mv-chassis-glabel">${escapeHtmlAttrText(g.label)}</span></summary>
+                    <div class="mv-chassis-pills">${g.tags.map(t => `<button type="button" class="mv-chassis-pill${activeChassisSet.has(t) ? ' is-on' : ''}" data-tag="${escapeHtmlAttrText(t)}">${escapeHtmlAttrText(t)}</button>`).join('')}</div>
+                </details>
+            `).join('') + orphanHtml;
         };
 
         const oldBackdrop = document.getElementById('mv-inline-edit-backdrop');
@@ -10405,8 +10527,9 @@ export function onUpdate() {
                             </div>
                         </div>
                     </details>
-                    <details class="mv-chassis-box mv-ed-chassis-box" style="margin-top:8px;">
-                        <summary>角色底盘语料库 <span class="mv-ed-chassis-cnt">${activeChassisSet.size ? `· 已选 ${activeChassisSet.size}` : ''}</span></summary>
+                    <div class="mv-chassis-wrap" style="margin-top:8px;">
+                    <details class="mv-chassis-box mv-ed-chassis-box">
+                        <summary>角色底盘语料库</summary>
                         <div class="mv-chassis-body">
                             <div class="mv-ed-chassis-groups">${buildChassisHtml()}</div>
                             <div class="mv-chassis-add-row">
@@ -10415,6 +10538,8 @@ export function onUpdate() {
                             </div>
                         </div>
                     </details>
+                    <div class="mv-chassis-selected-bar mv-ed-chassis-selected">${renderSelectedChassisBarHtml(activeChassisSet)}</div>
+                    </div>
                 </div>
                 <div class="mv-prompt-preview-box mv-ed-preview-box"></div>
             </div>
@@ -10583,8 +10708,25 @@ export function onUpdate() {
             }
         };
 
+        const edSelectedEl = edRoot.querySelector('.mv-ed-chassis-selected');
+        const refreshEdSelectedBar = () => {
+            if (!edSelectedEl) return;
+            edSelectedEl.innerHTML = renderSelectedChassisBarHtml(activeChassisSet);
+            bindSelectedChassisBarEvents(edSelectedEl, activeChassisSet, () => {
+                chassisGroupsEl?.querySelectorAll('.mv-chassis-pill').forEach(b => b.classList.toggle('is-on', activeChassisSet.has(b.dataset.tag || '')));
+                refreshEdSelectedBar();
+                const curCh = decodeURIComponent(cardEl.dataset.char || '');
+                if (curCh) {
+                    setCharChassisTags(cfg, cardId, curCh, Array.from(activeChassisSet));
+                    saveSettings();
+                    window.dispatchEvent(new CustomEvent('mv-chassis-updated', { detail: { cardId, charName: curCh, source: 'inline-editor' } }));
+                }
+                updateAll();
+            });
+        };
         const bindChassisPills = () => {
             if (!chassisGroupsEl) return;
+            refreshEdSelectedBar();
             chassisGroupsEl.querySelectorAll('.mv-chassis-pill').forEach(btn => {
                 btn.onclick = (ev) => {
                     ev.stopPropagation();
@@ -10593,7 +10735,7 @@ export function onUpdate() {
                     if (activeChassisSet.has(tag)) activeChassisSet.delete(tag);
                     else activeChassisSet.add(tag);
                     btn.classList.toggle('is-on', activeChassisSet.has(tag));
-                    if (chassisCntEl) chassisCntEl.textContent = activeChassisSet.size ? `· 已选 ${activeChassisSet.size}` : '';
+                    refreshEdSelectedBar();
                     const curCh = decodeURIComponent(cardEl.dataset.char || '');
                     if (curCh) {
                         setCharChassisTags(cfg, cardId, curCh, Array.from(activeChassisSet));
