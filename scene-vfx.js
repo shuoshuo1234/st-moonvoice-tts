@@ -221,8 +221,8 @@ function matchKeywordList(text, keywords, { minLen = 1 } = {}) {
 function parseSceneTier(text) {
     if (!text || typeof text !== 'string') return { cleanText: '', tier: 1 };
     let maxTier = 1;
-    const cleanText = text.replace(/[-－_]?([1-4])\s*档/g, (_, num) => {
-        const n = parseInt(num, 10);
+    const cleanText = text.replace(/[-－_\s]*([1-9])\s*档/g, (_, num) => {
+        const n = Math.min(4, Math.max(1, parseInt(num, 10) || 1));
         if (n > maxTier) maxTier = n;
         return '';
     }).trim();
@@ -1706,22 +1706,44 @@ export const SceneVfx = (function () {
 
     function matchTextAgainstRegistry(text, { minLen = 1 } = {}) {
         if (!text || typeof text !== 'string') return { ambient: null, impulses: [], tier: 1 };
-        const { cleanText, tier } = parseSceneTier(text);
-        if (!cleanText) return { ambient: null, impulses: [], tier };
+        const rawTokens = text.split(/[、,，|+＋/]+/).map(s => s.trim()).filter(Boolean);
+        const segments = rawTokens.length > 1 ? rawTokens : [text.trim()];
+
+        const catRank = (def) => {
+            if (!def) return 0;
+            if (def.category === 'intimate') return 3;
+            if (def.category === 'mood') return 2;
+            return 1;
+        };
 
         let ambient = null;
+        let ambientTier = 1;
+        let maxTier = 1;
         const impulses = [];
-        for (const def of VFX_REGISTRY) {
-            const cfg = getEffectiveConfig(def);
-            if (!cfg.enabled) continue;
-            if (!matchKeywordList(cleanText, cfg.keywordsList, { minLen }) && !matchKeywordList(text, cfg.keywordsList, { minLen })) continue;
-            if (def.mode === 'impulse') {
-                impulses.push(def);
-            } else if (!ambient) {
-                ambient = def;
+
+        for (const seg of segments) {
+            if (!seg) continue;
+            const { cleanText, tier: segTier } = parseSceneTier(seg);
+            if (segTier > maxTier) maxTier = segTier;
+            if (!cleanText) continue;
+
+            for (const def of VFX_REGISTRY) {
+                const cfg = getEffectiveConfig(def);
+                if (!cfg.enabled) continue;
+                if (!matchKeywordList(cleanText, cfg.keywordsList, { minLen }) && !matchKeywordList(seg, cfg.keywordsList, { minLen })) continue;
+                if (def.mode === 'impulse') {
+                    if (!impulses.includes(def)) impulses.push(def);
+                } else {
+                    if (!ambient || catRank(def) > catRank(ambient)) {
+                        ambient = def;
+                        ambientTier = segTier;
+                    } else if (ambient === def && segTier > ambientTier) {
+                        ambientTier = segTier;
+                    }
+                }
             }
         }
-        return { ambient, impulses, tier };
+        return { ambient, impulses, tier: ambient ? ambientTier : maxTier };
     }
 
     function buildRuntimeHelpers(layer, tier) {

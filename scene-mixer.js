@@ -148,9 +148,16 @@ export function catalogFromLegacy(data, toUrl = rel => rel, exts = SCENE_EXTS) {
  * **同名就重启**，作者按需把环境名起得明确一些（例如用 车辆引擎声 而不是 车辆_行驶）。
  */
 export function createMixState() {
-    const st = { lastName: {} };
+    const st = {
+        lastName: {},
+        rSceneActive: false,
+        rLineCount: 0,
+        ambientStreakName: null,
+        ambientStreakCount: 0,
+        ambientMutedName: null,
+    };
     for (const r of AMBIENT_RULES) {
-        st[r.id] = { name: null };
+        st[r.id] = { name: null, scale: 1 };
     }
     for (const r of EVENT_RULES) {
         st[r.id] = st[r.id] || {};
@@ -160,12 +167,50 @@ export function createMixState() {
 }
 
 function cloneState(state) {
-    const next = { lastName: { ...(state.lastName || {}) } };
+    const next = {
+        lastName: { ...(state?.lastName || {}) },
+        rSceneActive: !!state?.rSceneActive,
+        rLineCount: Number.isFinite(state?.rLineCount) ? state.rLineCount : 0,
+        ambientStreakName: state?.ambientStreakName ?? null,
+        ambientStreakCount: Number.isFinite(state?.ambientStreakCount) ? state.ambientStreakCount : 0,
+        ambientMutedName: state?.ambientMutedName ?? null,
+    };
     for (const r of AMBIENT_RULES) {
-        const s = state[r.id] || {};
-        next[r.id] = { name: s.name ?? null };
+        const s = (state && state[r.id]) || {};
+        next[r.id] = { name: s.name ?? null, scale: Number.isFinite(s.scale) ? s.scale : 1 };
     }
     return next;
+}
+
+const CROWD_AMBIENT_RE = /人群|商场|街道|市场|集市|餐厅|咖啡厅|酒吧|校园|办公室|医院|公园|车站|地铁|闹市|广场|教室|聚会|派对/;
+const EXPLICIT_CLEAR_RE = /^(?:无|无声|安静|寂静|静音|停止|清空|none|silent|quiet)$/i;
+const SOFT_CLEAR_CROWD_RE = /卧室|浴室|卫生间|床上|被窝|私密|暧昧|安静|寂静|无声|静音/;
+const R_SCENE_NAME_RE = /抽插|打桩|口交|吮吸|手淫|指交|震动棒|舔舐|深喉|体内|粘液|射精|口爆|高潮|潮吹|插入|拔出|亲吻|解皮带|撕裂|拉链|干呕|吞咽/;
+
+/** 判断环境底噪类型：'crowd'（公共/人声/喧闹）或 'nature'（自然白噪音/静态环境）。 */
+export function classifyAmbientKind(name) {
+    const s = String(name || '').trim();
+    if (!s) return 'nature';
+    return CROWD_AMBIENT_RE.test(s) ? 'crowd' : 'nature';
+}
+
+/** 判断标签或音效名是否属于亲密/R级音效。 */
+export function isIntimateAudioName(name) {
+    return R_SCENE_NAME_RE.test(String(name || '').trim());
+}
+
+/** R 级触发后自然白噪音按单条语音 4 步衰减表（第 1~3 条递减，第 4 条起静音）。 */
+const R_NATURE_DECAY_SCALES = [0.6, 0.35, 0.15, 0];
+
+/** 公共/人声类底噪常规建立期衰减（仅前 2 条语音铺垫，第 3 条起淡出静音）。 */
+const CROWD_ESTABLISH_SCALES = [1, 0.75, 0];
+
+/** 自然白噪音常规听觉疲劳保护（连续同场景多句后柔和退居二线并在第 9 条休眠）。 */
+function getNormalNatureScale(lineCount) {
+    if (lineCount <= 4) return 1;
+    if (lineCount <= 6) return 0.7;
+    if (lineCount <= 8) return 0.45;
+    return 0;
 }
 
 /**
@@ -272,23 +317,29 @@ export function planScene(state, rawName, catalog) {
     const next = cloneState(state);
     const actions = [];
 
-    // ---- 空标签 `[]`：停掉全部循环轨 ----
-    // 与旧行为一致（旧版 `[]` 就是停掉环境音），只是从一条轨扩到全部循环轨。
-    if (!name) {
+    // ---- 空标签 `[]` 或显式清场词（如 `[安静]`/`[无]`）：停掉全部循环轨并重置 R 级与连续计数 ----
+    const tokens = splitSceneTokens(name);
+    const isExplicitClear = !name || (tokens.length === 1 && EXPLICIT_CLEAR_RE.test(tokens[0]));
+    if (isExplicitClear) {
         for (const r of AMBIENT_RULES) {
             const st = next[r.id];
             if (st.name !== null) {
                 actions.push({ kind: 'ambient-stop', track: r.id, reason: 'cleared' });
             }
             st.name = null;
+            st.scale = 1;
         }
+        next.rSceneActive = false;
+        next.rLineCount = 0;
+        next.ambientStreakName = null;
+        next.ambientStreakCount = 0;
+        next.ambientMutedName = null;
         return { actions, state: next };
     }
 
-    const tokens = splitSceneTokens(name);
-
     // ---- 1) 事件轨：先决定触发哪些事件（旧的事件音每次出现都响；01 只在名字变化时响）
     const interruptTargets = new Map(); // targetTrackId -> Set(matchedNames)
+    let triggeredRThisLine = false;
     for (const r of EVENT_RULES) {
         let hit = null;
         for (const tok of tokens) {
@@ -303,26 +354,135 @@ export function planScene(state, rawName, catalog) {
         if (!hit) continue;
         if (r.trigger === 'onSceneChange' && trackKey === prev) continue;
         actions.push({ kind: 'event', track: r.id, name: hit.matchedName, url: hit.url });
+        if (r.id === 'event1' || isIntimateAudioName(hit.matchedName)) {
+            triggeredRThisLine = true;
+        }
         for (const target of r.interrupts || []) {
             if (!interruptTargets.has(target)) interruptTargets.set(target, new Set());
             interruptTargets.get(target).add(hit.matchedName);
         }
     }
 
-    // ---- 2) 循环轨：有同名（或档位兼容）文件就播，没有就**保持原样**（与旧版"没匹配到文件就什么都不做"一致）
+    // ---- 2) 循环轨解析：先独立找出各轨本句命中 ----
+    const ambientHits = {};
     for (const r of AMBIENT_RULES) {
         let hit = null;
         for (const tok of tokens) {
             hit = resolveTrackMatch(catalog?.[r.id], tok);
             if (hit) break;
         }
-        if (!hit) continue;
-        const st = next[r.id];
-        st.name = hit.matchedName;
-        actions.push({ kind: 'ambient', track: r.id, name: hit.matchedName, url: hit.url });
+        if (hit) ambientHits[r.id] = hit;
     }
 
-    // ---- 3) 打断：事件轨触发时停掉它负责的循环轨（同名不打断） ----
+    // 若本句命中 ambient1（如抽插/节奏轨）或正在播 ambient1 且属于 R 级，则进入/维持 R 级态
+    if (ambientHits.ambient1 && isIntimateAudioName(ambientHits.ambient1.matchedName)) {
+        triggeredRThisLine = true;
+    } else if (next.ambient1?.name && isIntimateAudioName(next.ambient1.name)) {
+        triggeredRThisLine = true;
+    }
+
+    // 先处理 ambient1（节奏/第二循环轨），保持原样
+    if (ambientHits.ambient1) {
+        const hit = ambientHits.ambient1;
+        next.ambient1.name = hit.matchedName;
+        next.ambient1.scale = 1;
+        actions.push({ kind: 'ambient', track: 'ambient1', name: hit.matchedName, url: hit.url, scale: 1 });
+    }
+
+    // 更新 R 级按条计数（以单条语音为单位）
+    if (triggeredRThisLine || next.rSceneActive) {
+        next.rSceneActive = true;
+        next.rLineCount = (next.rLineCount || 0) + 1;
+    }
+
+    // ---- 3) 主环境底噪轨（ambient）生命周期与衰减控制 ----
+    const ambHit = ambientHits.ambient || null;
+    const prevAmbName = next.ambient.name;
+    const hasSoftCrowdClear = tokens.some(tok => SOFT_CLEAR_CROWD_RE.test(tok));
+
+    // 本句目标环境底噪名：若显式匹配了新环境音则切新名；否则沿用当前正在播的环境音
+    const targetAmbName = ambHit ? ambHit.matchedName : prevAmbName;
+    const targetAmbUrl = ambHit ? ambHit.url : (targetAmbName ? catalog?.ambient?.[targetAmbName] : null);
+
+    if (targetAmbName) {
+        const ambKind = classifyAmbientKind(targetAmbName);
+        const switchedScene = ambHit && (ambHit.matchedName !== next.ambientStreakName);
+
+        if (switchedScene) {
+            next.ambientStreakName = ambHit.matchedName;
+            next.ambientStreakCount = 1;
+            next.ambientMutedName = null;
+        } else if (targetAmbName === next.ambientStreakName) {
+            next.ambientStreakCount = (next.ambientStreakCount || 0) + 1;
+        } else {
+            next.ambientStreakName = targetAmbName;
+            next.ambientStreakCount = 1;
+        }
+
+        // 决定当前句的目标音量缩放（0 表示淡出停止）
+        let targetScale = 1;
+        let stopReason = null;
+
+        if (ambKind === 'crowd') {
+            if (next.rSceneActive) {
+                targetScale = 0;
+                stopReason = 'r_ducked';
+                next.ambientMutedName = targetAmbName;
+            } else if (!ambHit && hasSoftCrowdClear) {
+                // 出现 卧室/浴室/暧昧 等私密词且未指定新环境音：清掉人群/商场等室外底噪
+                targetScale = 0;
+                stopReason = 'cleared';
+                next.ambientMutedName = targetAmbName;
+            } else if (next.ambientMutedName === targetAmbName) {
+                targetScale = 0;
+                stopReason = 'decayed';
+            } else {
+                const idx = Math.min(Math.max(0, next.ambientStreakCount - 1), CROWD_ESTABLISH_SCALES.length - 1);
+                targetScale = CROWD_ESTABLISH_SCALES[idx];
+                if (targetScale <= 0) {
+                    stopReason = 'decayed';
+                    next.ambientMutedName = targetAmbName;
+                }
+            }
+        } else {
+            // 自然白噪音类（雨声、风声、海浪等）
+            if (next.rSceneActive) {
+                // 进入 R 级后按单条语音 4 步衰减，第 4 条起彻底静音
+                const rIdx = Math.min(Math.max(0, next.rLineCount - 1), R_NATURE_DECAY_SCALES.length - 1);
+                targetScale = R_NATURE_DECAY_SCALES[rIdx];
+                if (targetScale <= 0) {
+                    stopReason = 'r_ducked';
+                    next.ambientMutedName = targetAmbName;
+                }
+            } else if (next.ambientMutedName === targetAmbName) {
+                targetScale = 0;
+                stopReason = 'decayed';
+            } else {
+                targetScale = getNormalNatureScale(next.ambientStreakCount);
+                if (targetScale <= 0) {
+                    stopReason = 'decayed';
+                    next.ambientMutedName = targetAmbName;
+                }
+            }
+        }
+
+        if (targetScale <= 0) {
+            if (prevAmbName !== null) {
+                actions.push({ kind: 'ambient-stop', track: 'ambient', reason: stopReason || 'decayed' });
+            }
+            next.ambient.name = null;
+            next.ambient.scale = 1;
+        } else if (targetAmbUrl) {
+            const needPlayOrAdjust = (prevAmbName !== targetAmbName) || (Math.abs((next.ambient.scale ?? 1) - targetScale) > 0.001) || !!ambHit;
+            next.ambient.name = targetAmbName;
+            next.ambient.scale = targetScale;
+            if (needPlayOrAdjust) {
+                actions.push({ kind: 'ambient', track: 'ambient', name: targetAmbName, url: targetAmbUrl, scale: targetScale });
+            }
+        }
+    }
+
+    // ---- 4) 打断：事件轨触发时停掉它负责的循环轨（同名不打断） ----
     // 被停掉的轨**不做"记住"**：后面再请求同名就会正常重新起播（作者实测后选的取舍，
     // 见 createMixState 的注释）。所以这里只发停轨动作、清掉 name 即可。
     for (const [target, eventNames] of interruptTargets.entries()) {
@@ -332,9 +492,68 @@ export function planScene(state, rawName, catalog) {
         if (eventNames.has(playing)) continue; // 同名不打断自己人（房间底噪 + 开门声这种）
         actions.push({ kind: 'ambient-stop', track: target, reason: 'interrupted' });
         st.name = null;
+        st.scale = 1;
     }
 
     return { actions, state: next };
+}
+
+/**
+ * 将单个轨道目录中的文件名合并同基础名的档位（如 `正常抽插-1档..4档` -> `正常抽插-1档~4档`），
+ * 并按是否包含亲密/NSFW音效过滤，返回适合写入提示词清单的名称数组。
+ */
+export function compactTrackNames(trackMap, { includeIntimate = true } = {}) {
+    const rawNames = Object.keys(trackMap || {}).filter(Boolean);
+    const tieredGroups = new Map(); // baseName -> Set(tier)
+    const plains = [];
+
+    for (const name of rawNames) {
+        if (!includeIntimate && isIntimateAudioName(name)) continue;
+        const m = name.match(/^(.+?)[-－_\s]*([1-9])\s*档$/);
+        if (m) {
+            const base = m[1].trim();
+            const tier = parseInt(m[2], 10);
+            if (!tieredGroups.has(base)) tieredGroups.set(base, new Set());
+            tieredGroups.get(base).add(tier);
+        } else {
+            plains.push(name);
+        }
+    }
+
+    const result = [];
+    const seen = new Set();
+    for (const [base, tierSet] of tieredGroups.entries()) {
+        const tiers = [...tierSet].sort((a, b) => a - b);
+        const label = tiers.length >= 2
+            ? `${base}-${tiers[0]}档~${tiers[tiers.length - 1]}档`
+            : `${base}-${tiers[0]}档`;
+        result.push(label);
+        seen.add(base);
+    }
+    for (const p of plains) {
+        if (!seen.has(p)) result.push(p);
+    }
+    return result.sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+}
+
+/**
+ * 将 4 轨音效目录格式化为带轨道说明的提示词清单文本（供「从侧车一键同步 4 轨清单」使用）。
+ */
+export function formatSceneListByTracks(catalog, { includeIntimate = true } = {}) {
+    const sections = [
+        { id: 'ambient', title: '#### 环境底噪（ambient，循环背景，同场景可保持；切到安静室内可留空 `[]`）：' },
+        { id: 'ambient1', title: '#### 节奏与第二循环轨（ambient1，可与环境底噪用 `、` 并存，带档位按强度选 `-1档~4档`）：' },
+        { id: 'event', title: '#### 瞬时事件音（event，动作发生的那一句叠加响一次，不打断底噪）：' },
+        { id: 'event1', title: '#### 转折/打断事件音（event1，变化时响一次，并自动打断节奏轨 ambient1）：' },
+    ];
+    const lines = [];
+    for (const sec of sections) {
+        const items = compactTrackNames(catalog?.[sec.id], { includeIntimate });
+        if (!items.length) continue;
+        lines.push(sec.title);
+        lines.push(items.join('、'));
+    }
+    return lines.join('\n');
 }
 
 /**

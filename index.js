@@ -7,7 +7,8 @@
 // 聊天气泡的显示过滤（托管一条酒馆正则）—— 见 chat-filter.js。
 // 本文件由酒馆以 type="module" 加载，所以可以直接 import。
 import { TRACK_RULES, createMixState, planScene, isEventName,
-         catalogFromTracks, catalogFromLegacy, emptyCatalog } from './scene-mixer.js';
+         catalogFromTracks, catalogFromLegacy, emptyCatalog,
+         formatSceneListByTracks } from './scene-mixer.js';
 import { mvIcon } from './icons.js';
 import {
     detectTauriTavern,
@@ -223,7 +224,7 @@ export function onUpdate() {
             //   sceneList —— 你自己维护：可用音效清单那一节。插件**永不覆盖**它，
             //                所以增减环境音只需要改这里，不会被版本更新冲掉。
             // 注入时拼成 body + sceneList。
-            body: '# 附加语音与格式规范（不改变原预设文风与对话密度）\n**重要原则：1. 完整保留原预设的角色对话密度与互动频次，绝不要减少角色开口说话的次数；2. 旁白、环境描写、动作神态与心理活动按原预设自然写作，绝对不要给旁白加 `[旁白|...]` 标签；3. 只要角色真正开口说话（哪怕只有一两个字或短句），必须单独另起一行并严格套用下方台词标签，严禁把台词直接写成普通引号夹在旁白段落里。**\n\n## 台词格式：\n[角色名|性别-年龄段][情感描述][场景]“台词内容”\n\n### 角色名：\n当前说话的人物名称。**名字后面必须用竖线附上「性别-年龄段」标签**，从下列 11 个里选一个最贴切的：\n\n男-儿童 / 男-少年 / 男-青年 / 男-中年 / 男-老年\n女-儿童 / 女-少年 / 女-青年 / 女-中年 / 女-老年\n中性-未定\n\n- 判断不了性别、非人类、群体，一律用 `中性-未定`\n- 标签必须来自上面的列表，不要自创；名字里不要出现竖线以外的特殊符号\n\n### 情感描述：\n用 10~30 字自然语言描述这句台词**怎么说**（语气、情绪、语速、音色），不要复述台词，不要出现 `]` 符号，语言与台词一致，不可留空。\n\n### 台词内容：\n用「」或 “” 包裹角色说出口的台词。\n\n### 场景（可留空 `[]`）：\n仅在剧情自然处于文末【可用环境音】或视觉氛围标签对应的环境时填入该词，否则写 `[]`。\n\n## 正文混排示例（保留完整叙事与高频对白，仅台词加标签）：\n窗外的雨丝斜斜敲打在玻璃上，昏暗的玄关里还残留着一丝潮湿的凉意。他站在门边沉默了片刻，指尖无意识地摩挲着衣角。\n[小明|男-少年][语气轻快上扬，带着藏不住的笑意，语速偏快][雨声]“今天的天气还挺凉快的呢。”\n说完，他抬起眼看向屋檐下的身影，嘴角的弧度微微收敛了几分。\n[小雪|女-少年][声音低沉缓慢，带着压抑的鼻音，像刚哭过][雨声]“我没事，真的没事。”\n\n---\n\n## 可用环境音\n\n**这一节只是资源清单，与剧情无关。** 选不到合适的就写 `[]`，不要为了用音效而强行改变剧情。\n\n',
+            body: '# 附加语音与格式规范（不改变原预设文风与对话密度）\n**重要原则：1. 完整保留原预设的角色对话密度与互动频次，绝不要减少角色开口说话的次数；2. 旁白、环境描写、动作神态与心理活动按原预设自然写作，绝对不要给旁白加 `[旁白|...]` 标签；3. 只要角色真正开口说话（哪怕只有一两个字或短句），必须单独另起一行并严格套用下方台词标签，严禁把台词直接写成普通引号夹在旁白段落里。**\n\n## 台词格式：\n[角色名|性别-年龄段][情感描述][场景]“台词内容”\n\n### 角色名：\n当前说话的人物名称。**名字后面必须用竖线附上「性别-年龄段」标签**，从下列 11 个里选一个最贴切的：\n\n男-儿童 / 男-少年 / 男-青年 / 男-中年 / 男-老年\n女-儿童 / 女-少年 / 女-青年 / 女-中年 / 女-老年\n中性-未定\n\n- 判断不了性别、非人类、群体，一律用 `中性-未定`\n- 标签必须来自上面的列表，不要自创；名字里不要出现竖线以外的特殊符号\n\n### 情感描述：\n用 10~30 字自然语言描述这句台词**怎么说**（语气、情绪、语速、音色），不要复述台词，不要出现 `]` 符号，语言与台词一致，不可留空。\n\n### 台词内容：\n用「」或 “” 包裹角色说出口的台词。\n\n### 场景（可留空 `[]`）：\n- **严格取自文末清单，严禁自造清单外的标签**（例如不要自行编造「高潮余韵」「温馨」等未列出的词）。\n- **支持多轨并用**：第 3 个方括号可用顿号 `、` 并写多个不同轨道的标签同时生效（如 `[雨声、正常抽插-2档、暧昧]` = 环境底噪 + 节奏循环 + 视觉氛围）。\n- **真实音效优先**：剧情有对应音效时，必须优先填写清单内的真实音效名（带 `-1档~4档` 的按当前节奏强度选准确档位）；视觉氛围标签仅作可选补充附在后面，绝不要用氛围标签顶替真实音效。\n- **4 类音效轨用法**：\n  1. **环境底噪（ambient）**：仅在进入对应环境或需要烘托时填写，切入安静室内或无需底噪时留空 `[]`（或写 `[安静]`）；\n  2. **节奏/第二循环轨（ambient1）**：可与环境底噪并存，按强度选 `-1档~4档`；\n  3. **瞬时事件音（event）**：仅在动作发生的那一句填写，不打断底噪；\n  4. **转折/打断事件音（event1）**：在高潮、关门等转折瞬间填写，会自动打断节奏轨。\n\n## 正文混排示例（保留完整叙事与高频对白，仅台词加标签）：\n窗外的雨丝斜斜敲打在玻璃上，昏暗的玄关里还残留着一丝潮湿的凉意。他站在门边沉默了片刻，指尖无意识地摩挲着衣角。\n[小明|男-少年][语气轻快上扬，带着藏不住的笑意，语速偏快][雨声]“今天的天气还挺凉快的呢。”\n说完，他抬起眼看向屋檐下的身影，嘴角的弧度微微收敛了几分。\n[小雪|女-少年][声音低沉缓慢，带着压抑的鼻音，像刚哭过][雨声]“我没事，真的没事。”\n\n---\n\n## 可用环境音\n\n**这一节只是资源清单，与剧情无关。** 选不到合适的就写 `[]`，不要为了用音效而强行改变剧情，也绝不要编造清单里没有的标签。\n\n',
             sceneList: '#### 正常场景列表：\n乡村_傍晚、森林、森林_清晨、森林_起风、沙滩_海浪、瀑布、雨声、雨声_室内、房间_开门\n#### NSFW场景列表：\n',
             followUpdates: true,
             depth: 4,
@@ -2224,7 +2225,7 @@ export function onUpdate() {
         let mixState = createMixState();
         // 循环轨的运行态。事件音是 fire-and-forget，不在 playing 里登记。
         const playing = {};
-        for (const r of TRACK_RULES) if (r.kind === 'ambient') playing[r.id] = { audio: null, name: null, reqId: 0 };
+        for (const r of TRACK_RULES) if (r.kind === 'ambient') playing[r.id] = { audio: null, name: null, scale: 1, reqId: 0 };
         // 事件音（一次性）：两个事件轨共用一个集合，靠自身 ended/error 收尾。
         const activeEvents = new Set();
         let eventGen = 0;
@@ -2303,7 +2304,7 @@ export function onUpdate() {
             _stopEvents();   // 兜底：清掉上一次初始化可能遗留的事件音元素
             for (const r of TRACK_RULES) {
                 if (r.kind !== 'ambient') continue;
-                playing[r.id] = { audio: null, name: null, reqId: (playing[r.id]?.reqId || 0) + 1 };
+                playing[r.id] = { audio: null, name: null, scale: 1, reqId: (playing[r.id]?.reqId || 0) + 1 };
             }
             pausedByPlayback.clear();
             mixState = createMixState();
@@ -2375,6 +2376,24 @@ export function onUpdate() {
             audioEl._bzFadeIn = requestAnimationFrame(step);
         }
 
+        /** 从当前音量平滑过渡到 target（用于背景音逐句衰减，不打断播放）。 */
+        function _fadeTo(audioEl, target) {
+            if (!audioEl) return;
+            _cancelFade(audioEl);
+            const clamped = Math.max(0, Math.min(1, target));
+            const fadeDur = Math.max(300, _getFadeDuration() || 600);
+            const startVol = audioEl.volume;
+            if (Math.abs(startVol - clamped) < 0.005) { audioEl.volume = clamped; return; }
+            const start = performance.now();
+            function step(now) {
+                const t = Math.max(0, Math.min(1, (now - start) / fadeDur));
+                audioEl.volume = Math.max(0, Math.min(1, startVol + (clamped - startVol) * t));
+                if (t < 1) { audioEl._bzFadeIn = requestAnimationFrame(step); }
+                else { audioEl._bzFadeIn = null; }
+            }
+            audioEl._bzFadeIn = requestAnimationFrame(step);
+        }
+
         // ==================== 场景音目录 ====================
         // 侧车按子文件夹分轨道（见 scene-mixer.js 的 TRACK_RULES 与 breeze_api.py 的
         // SCENE_TRACKS，两边的 id 必须一致）：
@@ -2397,9 +2416,9 @@ export function onUpdate() {
             return `${_baseUrl()}/pjy/${enc}`;
         }
 
-        async function _getCatalog() {
-            if (catalog && (Date.now() - catalogFetchTime < SCENE_LIST_TTL)) return catalog;
-            if (catalogPromise) return catalogPromise;
+        async function _getCatalog(forceRefresh = false) {
+            if (!forceRefresh && catalog && (Date.now() - catalogFetchTime < SCENE_LIST_TTL)) return catalog;
+            if (!forceRefresh && catalogPromise) return catalogPromise;
             catalogPromise = fetchWithTimeout(`${_baseUrl()}/api/v1/scene_audios`)
                 .then(res => res.json())
                 .then(data => {
@@ -2426,6 +2445,10 @@ export function onUpdate() {
             try { await _getCatalog(); } catch (e) { console.warn('[MoonVoice][Ambient] preloadScenes failed:', e); }
         }
 
+        async function fetchFreshCatalog() {
+            return _getCatalog(true);
+        }
+
         /**
          * 同步判断这个名字是不是事件音 —— 只查已加载的目录，不发请求。
          * 播放列表分段时用它把事件音行单独成段：事件音只是叠上去响一声，
@@ -2436,15 +2459,23 @@ export function onUpdate() {
         }
 
         // ==================== 循环轨 ====================
-        async function _playAmbient(trackId, name, url) {
+        async function _playAmbient(trackId, name, url, scale = 1) {
             const st = playing[trackId];
             if (!st) return;
-            // 同场景且正在播 -> 保持，不重新加载（旧行为）
-            if (st.name === name && st.audio && !st.audio.paused) return;
+            const safeScale = Math.max(0, Math.min(1, Number.isFinite(scale) ? scale : 1));
+            // 同场景且正在播 -> 保持不断流，仅在衰减倍率变化时平滑调节音量
+            if (st.name === name && st.audio && !st.audio.paused) {
+                if (Math.abs((st.scale ?? 1) - safeScale) > 0.005) {
+                    st.scale = safeScale;
+                    _fadeTo(st.audio, _trackVolume(trackId) * safeScale);
+                }
+                return;
+            }
 
             const oldAudio = st.audio;
             const myReqId = ++st.reqId;
             st.name = name;
+            st.scale = safeScale;
             pausedByPlayback.delete(trackId);
 
             const { playUrl, canWebAudio } = await _resolveSceneAudio(url);
@@ -2470,7 +2501,7 @@ export function onUpdate() {
             audio.play().then(() => {
                 if (st.audio === audio) {
                     if (canWebAudio) SceneVfx.attachAudio(audio, 'ambient');
-                    _fadeIn(audio, _trackVolume(trackId));
+                    _fadeIn(audio, _trackVolume(trackId) * (st.scale ?? 1));
                 }
             }).catch(e => {
                 // 若 blob/WebAudio 路由播放失败，使用全新未绑定的原生 Audio 兜底直出
@@ -2480,15 +2511,15 @@ export function onUpdate() {
                     fallback.volume = 0;
                     st.audio = fallback;
                     fallback.play().then(() => {
-                        if (st.audio === fallback) _fadeIn(fallback, _trackVolume(trackId));
+                        if (st.audio === fallback) _fadeIn(fallback, _trackVolume(trackId) * (st.scale ?? 1));
                     }).catch(err => {
                         console.warn(`[MoonVoice][Ambient] 播放错误（${trackId} / ${name}）:`, err);
-                        if (st.audio === fallback) { st.audio = null; st.name = null; }
+                        if (st.audio === fallback) { st.audio = null; st.name = null; st.scale = 1; }
                     });
                     return;
                 }
                 console.warn(`[MoonVoice][Ambient] 播放错误（${trackId} / ${name}）:`, e);
-                if (st.audio === audio) { st.audio = null; st.name = null; }
+                if (st.audio === audio) { st.audio = null; st.name = null; st.scale = 1; }
             });
         }
 
@@ -2500,6 +2531,7 @@ export function onUpdate() {
             const audio = st.audio;
             st.audio = null;
             st.name = null;
+            st.scale = 1;
             pausedByPlayback.delete(trackId);
             if (!audio) return;
             if (immediate) { _cancelFade(audio); audio.pause(); audio.src = ''; }
@@ -2593,9 +2625,16 @@ export function onUpdate() {
             }
             for (const a of actions) {
                 if (a.kind === 'ambient') {
-                    _playAmbient(a.track, a.name, a.url);
+                    _playAmbient(a.track, a.name, a.url, a.scale ?? 1);
                 } else if (a.kind === 'ambient-stop') {
-                    console.log(`[MoonVoice][Ambient] 停掉 ${a.track}（${a.reason === 'interrupted' ? '被事件打断' : '清空场景'}）`);
+                    const reasonLabel = a.reason === 'interrupted'
+                        ? '被事件打断'
+                        : a.reason === 'r_ducked'
+                            ? 'R级衰减静音'
+                            : a.reason === 'decayed'
+                                ? '连续出场自动淡出'
+                                : '清空场景';
+                    console.log(`[MoonVoice][Ambient] 停掉 ${a.track}（${reasonLabel}）`);
                     _stopAmbient(a.track, false);
                 } else if (a.kind === 'event') {
                     console.log(`[MoonVoice][Ambient] 事件音 ${a.track}: ${a.name}`);
@@ -2669,11 +2708,11 @@ export function onUpdate() {
             s[_ruleOf(trackId)?.volumeKey || 'ambientSoundVolume'] = v;
             saveSettings();
             const st = playing[trackId];
-            if (st && st.audio && !st.audio.paused) { _cancelFade(st.audio); st.audio.volume = v; }
+            if (st && st.audio && !st.audio.paused) { _cancelFade(st.audio); st.audio.volume = Math.max(0, Math.min(1, v * (st.scale ?? 1))); }
         }
         function getVolume(trackId = 'ambient') { return _trackVolume(trackId); }
 
-        return { init, preloadScenes, setDirHandle, getDirHandle, requestPermission, playScene, stop, stopImmediate, setVolume, getVolume, isEventScene, getActiveNames, pause, resume };
+        return { init, preloadScenes, fetchFreshCatalog, setDirHandle, getDirHandle, requestPermission, playScene, stop, stopImmediate, setVolume, getVolume, isEventScene, getActiveNames, pause, resume };
     })();
 
     function fetchWithTimeout(url, options = {}, timeout = 90000) {
@@ -6186,10 +6225,9 @@ export function onUpdate() {
                 } else if (getSettings().ambientLoopByScene) {
                     if (index === item.sceneSegStart) {
                         console.log('[MoonVoice][Ambient] LoopByScene: START scene=' + item.scene + ' seg=[' + item.sceneSegStart + ',' + item.sceneSegEnd + ']');
-                        AmbientPlayer.playScene(item.scene || null, vfxCtx);
-                    } else {
-                        SceneVfx.playContext({ scene: item.scene || null, ...vfxCtx });
                     }
+                    // 同名循环轨在 _playAmbient 内保持不断流，同时逐句推进衰减计数与 R 级 4 条静音
+                    AmbientPlayer.playScene(item.scene || null, vfxCtx);
                 } else { AmbientPlayer.playScene(item.scene || null, vfxCtx); }
 
                 if (seekTime > 0) { audio.currentTime = seekTime; }
@@ -7067,7 +7105,16 @@ export function onUpdate() {
                                         <div class="breezetts2-setting-row checkbox-row"><label for="breezetts2-strip-history-tags">注入时去掉历史里的标签</label><input type="checkbox" id="breezetts2-strip-history-tags" ${settings.stripHistoryTags?.enabled !== false ? 'checked' : ''}></div>
                                         <div class="breezetts2-setting-row checkbox-row" id="breezetts2-strip-keep-row" style="${settings.stripHistoryTags?.enabled !== false ? '' : 'display: none;'} gap:8px;"><label>保留示范条数</label><input type="number" id="breezetts2-strip-keep" class="text_pole" min="0" max="5" value="${settings.stripHistoryTags?.keep ?? 1}" style="width: 72px; margin:0;"></div>
                                         <div class="breezetts2-setting-row" style="flex-direction:column; align-items:flex-start;"><label style="margin-bottom:4px;">提示词正文<span id="breezetts2-prompt-body-note" style="font-weight:normal; opacity:0.7;"></span></label><textarea id="breezetts2-prompt-body" class="text_pole" rows="5" placeholder="提示词正文...">${settings.promptInjection?.body || ''}</textarea></div>
-                                        <div class="breezetts2-setting-row" style="flex-direction:column; align-items:flex-start;"><label style="margin-bottom:4px;">可用音效清单（你的，插件不会改它）</label><textarea id="breezetts2-prompt-scenelist" class="text_pole" rows="4" placeholder="#### 正常场景列表：&#10;雨声、森林&#10;#### NSFW场景列表：">${settings.promptInjection?.sceneList || ''}</textarea></div>
+                                        <div class="breezetts2-setting-row" style="flex-direction:column; align-items:flex-start;">
+                                            <div style="display:flex; align-items:center; justify-content:space-between; width:100%; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+                                                <label style="margin:0;">可用音效清单（你的，插件不会改它）</label>
+                                                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                                    <label for="breezetts2-prompt-sync-intimate" style="display:inline-flex; align-items:center; gap:4px; margin:0; font-size:0.85em; font-weight:normal; cursor:pointer;"><input type="checkbox" id="breezetts2-prompt-sync-intimate"${settings.moonAssist?.intimateEnabled !== false ? ' checked' : ''} style="margin:0;">含亲密/NSFW</label>
+                                                    <button type="button" class="menu_button" id="breezetts2-prompt-sync-scenes" style="margin:0; padding:4px 10px; font-size:0.85em;">${mvIcon('refresh')} 从侧车同步 4 轨清单</button>
+                                                </div>
+                                            </div>
+                                            <textarea id="breezetts2-prompt-scenelist" class="text_pole" rows="5" placeholder="#### 环境底噪（ambient）：&#10;雨声、森林&#10;#### 节奏与第二循环轨（ambient1）：">${settings.promptInjection?.sceneList || ''}</textarea>
+                                        </div>
                                         <div class="breezetts2-setting-row" style="font-size:0.85em; margin-bottom:0;" id="breezetts2-prompt-names-hint"></div>
                                     </div>
                                 </details>
@@ -7916,6 +7963,47 @@ export function onUpdate() {
         bindPrompt('#breezetts2-prompt-enable', 'enabled'); bindPrompt('#breezetts2-prompt-depth', 'depth'); bindPrompt('#breezetts2-prompt-role', 'role');
         bindPrompt('#breezetts2-prompt-body', 'body'); bindPrompt('#breezetts2-prompt-scenelist', 'sceneList');
         bindPrompt('#breezetts2-prompt-follow', 'followUpdates');
+
+        // ---- 从侧车一键同步 4 轨音效清单 ----
+        const syncScenesBtn = panel.querySelector('#breezetts2-prompt-sync-scenes');
+        const syncIntimateChk = panel.querySelector('#breezetts2-prompt-sync-intimate');
+        const sceneListEl = panel.querySelector('#breezetts2-prompt-scenelist');
+        if (syncScenesBtn && sceneListEl) {
+            syncScenesBtn.onclick = async () => {
+                const origHtml = syncScenesBtn.innerHTML;
+                syncScenesBtn.disabled = true;
+                syncScenesBtn.textContent = '同步中...';
+                try {
+                    const cat = await AmbientPlayer.fetchFreshCatalog();
+                    const totalFiles = TRACK_RULES.reduce((acc, r) => acc + Object.keys(cat?.[r.id] || {}).length, 0);
+                    if (!totalFiles) {
+                        if (window.toastr) window.toastr.warning('侧车未返回任何音效文件，请检查侧车连接与 pjy 目录');
+                        return;
+                    }
+                    const includeIntimate = syncIntimateChk ? syncIntimateChk.checked : true;
+                    const formatted = formatSceneListByTracks(cat, { includeIntimate });
+                    if (!formatted.trim()) {
+                        if (window.toastr) window.toastr.warning('按当前过滤条件没有可同步的音效');
+                        return;
+                    }
+                    sceneListEl.value = formatted;
+                    const s = getSettings();
+                    if (!s.promptInjection || typeof s.promptInjection !== 'object') {
+                        s.promptInjection = JSON.parse(JSON.stringify(defaultSettings.promptInjection));
+                    }
+                    s.promptInjection.sceneList = formatted;
+                    saveSettings();
+                    const counts = TRACK_RULES.map(r => `${r.id}:${Object.keys(cat?.[r.id] || {}).length}`).join(' / ');
+                    if (window.toastr) window.toastr.success(`已同步 4 轨音效清单（${counts}）`);
+                } catch (err) {
+                    console.warn('[MoonVoice] 同步侧车音效清单失败:', err);
+                    if (window.toastr) window.toastr.error('同步失败，请检查侧车是否在线');
+                } finally {
+                    syncScenesBtn.disabled = false;
+                    syncScenesBtn.innerHTML = origHtml;
+                }
+            };
+        }
 
         // ---- 注入时去掉历史标签（见 chat-filter.js 的 planPromptTagStrip）----
         const stripChk = panel.querySelector('#breezetts2-strip-history-tags');
@@ -10048,7 +10136,7 @@ export function onUpdate() {
                         if (settings.sceneVfxEnabled !== false && settings.sceneVfxSyncPrompt !== false) {
                             const vfxTags = SceneVfx.getPromptTagSummary();
                             if (vfxTags.length) {
-                                parts.push(`#### 视觉氛围标签（无需音效文件也可填入台词第 3 个方括号 [场景]，严禁在旁白单独插入标签）：\n${vfxTags.join('、')}`);
+                                parts.push(`#### 视觉氛围标签（仅作可选补充，可与真实音效用顿号 \`、\` 并写在同一方括号内如 \`[雨声、暧昧]\`，不得替代上方真实音效，更严禁自造未列出的标签或插入旁白）：\n${vfxTags.join('、')}`);
                             }
                         }
                         const content = parts
