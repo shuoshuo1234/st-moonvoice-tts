@@ -1134,6 +1134,31 @@ export function onUpdate() {
         }
     }
 
+    function _centerIllusHistoryThumb(stripEl, activeIdx, smooth = true) {
+        if (!stripEl) return;
+        const btn = stripEl.querySelector(`.mv-illus-hist-thumb[data-hidx="${activeIdx}"]`);
+        if (!btn) return;
+        const target = Math.max(0, Math.min(
+            stripEl.scrollWidth - stripEl.clientWidth,
+            btn.offsetLeft - (stripEl.clientWidth - btn.offsetWidth) / 2
+        ));
+        if (smooth && typeof stripEl.scrollTo === 'function') stripEl.scrollTo({ left: target, behavior: 'smooth' });
+        else stripEl.scrollLeft = target;
+    }
+
+    function _preloadIllusNeighbors(items, idx) {
+        if (!Array.isArray(items) || items.length <= 1) return;
+        [idx - 1, idx + 1].forEach((n) => {
+            if (n < 0 || n >= items.length) return;
+            const src = _resolveIllusImgSrc(items[n]);
+            if (!src) return;
+            const img = new Image();
+            img.decoding = 'async';
+            img.src = src;
+            if (typeof img.decode === 'function') img.decode().catch(() => {});
+        });
+    }
+
     function _renderInlineCardImage(cardEl, rawOrRecord) {
         const norm = _normalizeIllusRecord(rawOrRecord);
         const payload = norm?.active;
@@ -1147,83 +1172,158 @@ export function onUpdate() {
         cardEl.classList.add('has-image');
         cardEl.classList.remove('is-collapsed');
         const hasHistory = norm.items.length > 1;
-        const historyHtml = hasHistory ? `
-            <div class="mv-illus-history-strip" title="点击切换历史生成图">
-                ${norm.items.map((it, i) => `
-                    <button type="button" class="mv-illus-hist-thumb${i === norm.activeIndex ? ' is-active' : ''}" data-hidx="${i}" title="历史第 ${i + 1} 张">
-                        <img src="${_resolveIllusImgSrc(it)}" alt="" loading="lazy">
-                    </button>
-                `).join('')}
-            </div>
-        ` : '';
-        cardEl.innerHTML = `
-            <div class="mv-msg-illus-img-wrap${hasHistory ? ' has-history' : ''}">
-                <img class="mv-msg-illus-img" src="${imgSrc}" alt="剧情插画" loading="lazy">
-                <div class="mv-illus-tl-actions">
-                    <button type="button" class="mv-illus-overlay-icon mv-inline-illus-delete" title="删除此图">${mvIcon('trash')}</button>
-                </div>
-                <div class="mv-illus-tr-actions">
-                    <button type="button" class="mv-illus-overlay-icon mv-inline-illus-tweak" title="微调参数生图">${mvIcon('gear')}</button>
-                    <button type="button" class="mv-illus-overlay-icon mv-inline-illus-collapse" title="收起图片"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
-                </div>
-                <div class="mv-illus-bl-actions">
-                    <button type="button" class="mv-illus-overlay-pill mv-inline-illus-regen" title="重新生图">${mvIcon('refresh')}<span>重绘</span></button>
-                </div>
-                ${historyHtml}
-            </div>
-        `;
+        const activeIdx = Math.max(0, Math.min(norm.items.length - 1, Number(norm.activeIndex) || 0));
+        const mediaHtml = hasHistory
+            ? `<div class="mv-illus-fade-stage"><img class="mv-msg-illus-img mv-illus-fade-base" src="${imgSrc}" alt="剧情插画" decoding="async"><img class="mv-msg-illus-img mv-illus-fade-ghost" alt="" aria-hidden="true" decoding="async"></div>`
+            : `<img class="mv-msg-illus-img" src="${imgSrc}" alt="剧情插画" loading="lazy">`;
+        const historyHtml = hasHistory
+            ? `<div class="mv-illus-history-strip" title="点击切换历史生成图">${norm.items.map((it, i) => `<button type="button" class="mv-illus-hist-thumb${i === activeIdx ? ' is-active' : ''}" data-hidx="${i}" title="历史第 ${i + 1} 张"><img src="${_resolveIllusImgSrc(it)}" alt="" loading="lazy"></button>`).join('')}</div>`
+            : '';
+        cardEl.innerHTML = `<div class="mv-msg-illus-img-wrap${hasHistory ? ' has-history' : ''}">${mediaHtml}<div class="mv-illus-tl-actions"><button type="button" class="mv-illus-overlay-icon mv-inline-illus-delete" title="删除此图">${mvIcon('trash')}</button></div><div class="mv-illus-tr-actions"><button type="button" class="mv-illus-overlay-icon mv-inline-illus-tweak" title="微调参数生图">${mvIcon('gear')}</button><button type="button" class="mv-illus-overlay-icon mv-inline-illus-collapse" title="收起图片"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg></button></div><div class="mv-illus-bl-actions"><button type="button" class="mv-illus-overlay-pill mv-inline-illus-regen" title="重新生图">${mvIcon('refresh')}<span>重绘</span></button></div>${historyHtml}</div>`;
         const wrapEl = cardEl.querySelector('.mv-msg-illus-img-wrap');
+        const stripEl = cardEl.querySelector('.mv-illus-history-strip');
+        if (stripEl) requestAnimationFrame(() => _centerIllusHistoryThumb(stripEl, activeIdx, false));
+        if (hasHistory) _preloadIllusNeighbors(norm.items, activeIdx);
         if (wrapEl) _bindInlineIllusSwipe(cardEl, wrapEl);
     }
 
     function _bindInlineIllusSwipe(cardEl, wrapEl) {
         if (!cardEl || !wrapEl) return;
-        let sx = 0, sy = 0, st = 0, tracking = false, mouseDown = false;
+        const baseImg = wrapEl.querySelector('.mv-illus-fade-base');
+        const ghostImg = wrapEl.querySelector('.mv-illus-fade-ghost');
+        const stripEl = wrapEl.querySelector('.mv-illus-history-strip');
+        let sx = 0, sy = 0, st = 0, lastDx = 0, axis = '', tracking = false, mouseDown = false;
+        let previewIdx = -1, rafId = 0, pendingDx = 0, animGen = 0, animTimer = 0;
         const isCtrl = (el) => Boolean(el?.closest?.('button, .mv-illus-history-strip, .mv-illus-tl-actions, .mv-illus-tr-actions, .mv-illus-bl-actions'));
-        const stepHist = async (delta) => {
+        const EASE = 'opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1), transform 0.34s cubic-bezier(0.22, 1, 0.36, 1)';
+        const resetLayers = () => {
+            if (baseImg) { baseImg.style.transition = 'none'; baseImg.style.opacity = '1'; baseImg.style.transform = 'none'; }
+            if (ghostImg) { ghostImg.style.transition = 'none'; ghostImg.style.opacity = '0'; ghostImg.style.visibility = 'hidden'; ghostImg.style.transform = 'none'; }
+            previewIdx = -1;
+        };
+        const finishCommit = (idx, src, gen) => {
+            if (gen !== animGen) return;
+            if (baseImg && src) baseImg.src = src;
+            resetLayers();
+            if (cardEl._mvRecord?.items) _preloadIllusNeighbors(cardEl._mvRecord.items, idx);
+        };
+        const updateStrip = (idx, smooth = true) => {
+            if (!stripEl) return;
+            stripEl.querySelectorAll('.mv-illus-hist-thumb').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.hidx) === idx));
+            _centerIllusHistoryThumb(stripEl, idx, smooth);
+        };
+        const transitionToIndex = (nextIdx, fromDrag = false) => {
             const rec = cardEl._mvRecord;
-            if (!rec || !Array.isArray(rec.items) || rec.items.length <= 1) return;
+            if (!rec || !Array.isArray(rec.items) || !rec.items.length || !baseImg || !ghostImg) return;
             const cur = Number.isFinite(rec.activeIndex) ? rec.activeIndex : 0;
-            const nextIdx = cur + delta;
-            if (nextIdx < 0 || nextIdx >= rec.items.length) return;
+            const clamped = Math.max(0, Math.min(rec.items.length - 1, nextIdx));
+            if (clamped === cur) {
+                animGen++; clearTimeout(animTimer);
+                baseImg.style.transition = EASE; baseImg.style.opacity = '1'; baseImg.style.transform = 'none';
+                ghostImg.style.transition = EASE; ghostImg.style.opacity = '0';
+                const gen = animGen;
+                animTimer = setTimeout(() => { if (gen === animGen) resetLayers(); }, 350);
+                return;
+            }
+            const targetSrc = _resolveIllusImgSrc(rec.items[clamped]);
+            if (!targetSrc) return;
+            const dir = clamped > cur ? 1 : -1;
+            animGen++; clearTimeout(animTimer);
+            const gen = animGen;
+            rec.activeIndex = clamped; rec.active = rec.items[clamped]; cardEl._mvPayload = rec.active;
+            updateStrip(clamped, true);
             const key = cardEl.dataset.illusKey || '';
-            if (key) {
-                const nextRec = await selectIllusHistoryIndex(key, nextIdx);
-                if (nextRec) _renderInlineCardImage(cardEl, nextRec);
-            } else if (rec.items[nextIdx]) {
-                rec.activeIndex = nextIdx;
-                rec.active = rec.items[nextIdx];
-                _renderInlineCardImage(cardEl, rec);
+            if (key) selectIllusHistoryIndex(key, clamped).catch(() => {});
+            const runFade = () => {
+                if (gen !== animGen) return;
+                baseImg.style.transition = EASE; ghostImg.style.transition = EASE;
+                baseImg.style.opacity = '0'; baseImg.style.transform = `translate3d(${-dir * 10}px,0,0) scale(0.988)`;
+                ghostImg.style.opacity = '1'; ghostImg.style.transform = 'translate3d(0,0,0) scale(1)';
+                animTimer = setTimeout(() => finishCommit(clamped, targetSrc, gen), 350);
+            };
+            if (fromDrag && previewIdx === clamped && ghostImg.getAttribute('src') === targetSrc) {
+                runFade();
+            } else {
+                ghostImg.style.transition = 'none'; ghostImg.src = targetSrc;
+                ghostImg.style.visibility = 'visible'; ghostImg.style.opacity = '0';
+                ghostImg.style.transform = `translate3d(${dir * 10}px,0,0) scale(1.012)`;
+                baseImg.style.transition = 'none';
+                requestAnimationFrame(runFade);
             }
         };
-        wrapEl.addEventListener('touchstart', (e) => {
-            e.stopPropagation();
-            if (!e.touches || e.touches.length !== 1 || isCtrl(e.target)) { tracking = false; return; }
-            sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now(); tracking = true;
-        }, { passive: true });
-        wrapEl.addEventListener('touchmove', (e) => { e.stopPropagation(); }, { passive: true });
-        wrapEl.addEventListener('touchend', (e) => {
-            e.stopPropagation();
-            if (!tracking || !e.changedTouches?.length) { tracking = false; return; }
-            tracking = false;
-            const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
-            if (Date.now() - st <= 900 && Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-                stepHist(dx < 0 ? 1 : -1);
+        cardEl._mvSelectHistory = (idx) => transitionToIndex(idx, false);
+        const paintDrag = () => {
+            rafId = 0;
+            const rec = cardEl._mvRecord;
+            if (!baseImg || !ghostImg || !rec || !Array.isArray(rec.items) || rec.items.length <= 1) return;
+            const cur = Number.isFinite(rec.activeIndex) ? rec.activeIndex : 0;
+            const dx = pendingDx, dir = dx < 0 ? 1 : -1, targetIdx = cur + dir;
+            const w = Math.max(140, wrapEl.clientWidth || 300);
+            if (targetIdx >= 0 && targetIdx < rec.items.length) {
+                const targetSrc = _resolveIllusImgSrc(rec.items[targetIdx]);
+                if (targetSrc && previewIdx !== targetIdx) {
+                    previewIdx = targetIdx;
+                    ghostImg.style.transition = 'none';
+                    if (ghostImg.getAttribute('src') !== targetSrc) ghostImg.src = targetSrc;
+                    ghostImg.style.visibility = 'visible';
+                }
+                const p = Math.min(1, Math.abs(dx) / Math.min(260, w * 0.55));
+                baseImg.style.transition = 'none'; ghostImg.style.transition = 'none';
+                baseImg.style.opacity = String(1 - p * 0.85);
+                baseImg.style.transform = `translate3d(${-dir * p * 12}px,0,0) scale(${1 - p * 0.012})`;
+                ghostImg.style.opacity = String(p);
+                ghostImg.style.transform = `translate3d(${dir * (1 - p) * 12}px,0,0) scale(${0.988 + p * 0.012})`;
+            } else {
+                previewIdx = -1;
+                ghostImg.style.opacity = '0'; ghostImg.style.visibility = 'hidden';
+                baseImg.style.transition = 'none';
+                baseImg.style.opacity = String(1 - Math.min(0.12, Math.abs(dx) / 600));
+                baseImg.style.transform = `translate3d(${dx * 0.06}px,0,0)`;
             }
-        }, { passive: true });
-        wrapEl.addEventListener('touchcancel', (e) => { e.stopPropagation(); tracking = false; }, { passive: true });
-        wrapEl.addEventListener('mousedown', (e) => {
-            if (e.button !== 0 || isCtrl(e.target)) return;
-            mouseDown = true; sx = e.clientX; sy = e.clientY; st = Date.now();
-        });
-        wrapEl.addEventListener('mouseup', (e) => {
-            if (!mouseDown) return;
-            mouseDown = false;
-            const dx = e.clientX - sx, dy = e.clientY - sy;
-            if (Date.now() - st <= 900 && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-                stepHist(dx < 0 ? 1 : -1);
+        };
+        const beginDrag = (x, y) => {
+            sx = x; sy = y; st = Date.now(); lastDx = 0; pendingDx = 0; axis = ''; previewIdx = -1;
+            if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+            animGen++; clearTimeout(animTimer);
+            const rec = cardEl._mvRecord;
+            if (rec?.active && baseImg) {
+                const curSrc = _resolveIllusImgSrc(rec.active);
+                if (curSrc && baseImg.getAttribute('src') !== curSrc) baseImg.src = curSrc;
             }
-        });
+            resetLayers();
+        };
+        const moveDrag = (x, y, ev) => {
+            const rec = cardEl._mvRecord;
+            if (!baseImg || !ghostImg || !rec || !Array.isArray(rec.items) || rec.items.length <= 1) return false;
+            const dx = x - sx, dy = y - sy;
+            if (!axis) { if (Math.hypot(dx, dy) < 6) return false; axis = Math.abs(dx) > Math.abs(dy) * 1.15 ? 'x' : 'y'; }
+            if (axis !== 'x') return false;
+            if (ev && ev.cancelable) ev.preventDefault();
+            lastDx = dx; pendingDx = dx;
+            if (!rafId) rafId = requestAnimationFrame(paintDrag);
+            return true;
+        };
+        const endDrag = () => {
+            if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+            const rec = cardEl._mvRecord;
+            if (!baseImg || !ghostImg || !rec || !Array.isArray(rec.items) || rec.items.length <= 1) return;
+            const cur = Number.isFinite(rec.activeIndex) ? rec.activeIndex : 0;
+            if (axis !== 'x') { resetLayers(); return; }
+            const w = Math.max(120, wrapEl.clientWidth || 300);
+            const ok = (Math.abs(lastDx) >= 24 && Date.now() - st <= 300) || Math.abs(lastDx) >= w * 0.14;
+            if (ok && lastDx < 0 && cur < rec.items.length - 1) transitionToIndex(cur + 1, true);
+            else if (ok && lastDx > 0 && cur > 0) transitionToIndex(cur - 1, true);
+            else transitionToIndex(cur, true);
+        };
+        wrapEl.addEventListener('touchstart', (e) => { e.stopPropagation(); if (!e.touches || e.touches.length !== 1 || isCtrl(e.target)) { tracking = false; return; } tracking = true; beginDrag(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+        wrapEl.addEventListener('touchmove', (e) => { e.stopPropagation(); if (tracking && e.touches?.length) moveDrag(e.touches[0].clientX, e.touches[0].clientY, e); }, { passive: false });
+        wrapEl.addEventListener('touchend', (e) => { e.stopPropagation(); if (tracking) { tracking = false; endDrag(); } }, { passive: true });
+        wrapEl.addEventListener('touchcancel', (e) => { e.stopPropagation(); if (tracking) { tracking = false; endDrag(); } }, { passive: true });
+        wrapEl.addEventListener('mousedown', (e) => { if (e.button === 0 && !isCtrl(e.target)) { mouseDown = true; beginDrag(e.clientX, e.clientY); } });
+        wrapEl.addEventListener('mousemove', (e) => { if (mouseDown) moveDrag(e.clientX, e.clientY, e); });
+        const onUp = () => { if (mouseDown) { mouseDown = false; endDrag(); } };
+        wrapEl.addEventListener('mouseup', onUp);
+        wrapEl.addEventListener('mouseleave', onUp);
     }
 
     if (!window.__mvIllusSwipeGuardBound) {
@@ -10975,6 +11075,10 @@ export function onUpdate() {
                 const cardEl = illusHistBtn.closest('.mv-inline-illus-card');
                 const hidx = Number(illusHistBtn.dataset.hidx);
                 if (cardEl && Number.isFinite(hidx)) {
+                    if (typeof cardEl._mvSelectHistory === 'function') {
+                        cardEl._mvSelectHistory(hidx, true);
+                        return;
+                    }
                     const key = cardEl.dataset.illusKey || '';
                     if (key) {
                         const nextRec = await selectIllusHistoryIndex(key, hidx);
