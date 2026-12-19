@@ -2224,9 +2224,68 @@ export function onUpdate() {
         let mixState = createMixState();
         // 循环轨的运行态。事件音是 fire-and-forget，不在 playing 里登记。
         const playing = {};
-        for (const r of TRACK_RULES) if (r.kind === 'ambient') playing[r.id] = { audio: null, name: null };
+        for (const r of TRACK_RULES) if (r.kind === 'ambient') playing[r.id] = { audio: null, name: null, reqId: 0 };
         // 事件音（一次性）：两个事件轨共用一个集合，靠自身 ended/error 收尾。
         const activeEvents = new Set();
+        let eventGen = 0;
+        // 跨域音效（/pjy/...）转本地 blob: 缓存：
+        // TT酒馆模式或 SceneVfx 接入 WebAudio 时，跨域 HTTP 直链若直接 createMediaElementSource
+        // 极易被 WebView CORS 策略强制静音（且不报错）；先转同源 blob: 再播可 100% 规避静音并复用缓存。
+        const sceneBlobCache = new Map();
+        const sceneBlobPending = new Map();
+        const SCENE_BLOB_CACHE_MAX = 24;
+
+        function _evictSceneBlobIfNeeded() {
+            if (sceneBlobCache.size <= SCENE_BLOB_CACHE_MAX) return;
+            const inUse = new Set();
+            for (const st of Object.values(playing)) {
+                if (st?.audio?.src) inUse.add(st.audio.src);
+            }
+            for (const a of activeEvents) {
+                if (a?.src) inUse.add(a.src);
+            }
+            for (const [k, blobUrl] of sceneBlobCache.entries()) {
+                if (sceneBlobCache.size <= SCENE_BLOB_CACHE_MAX) break;
+                if (inUse.has(blobUrl)) continue;
+                sceneBlobCache.delete(k);
+                try { URL.revokeObjectURL(blobUrl); } catch { /* 忽略 */ }
+            }
+        }
+
+        async function _resolveSceneAudio(url) {
+            const urlStr = String(url || '');
+            if (!/^https?:/i.test(urlStr)) {
+                return { playUrl: urlStr, canWebAudio: true };
+            }
+            if (sceneBlobCache.has(urlStr)) {
+                const cached = sceneBlobCache.get(urlStr);
+                // 刷新 LRU 顺序
+                sceneBlobCache.delete(urlStr);
+                sceneBlobCache.set(urlStr, cached);
+                return { playUrl: cached, canWebAudio: true };
+            }
+            if (sceneBlobPending.has(urlStr)) {
+                return sceneBlobPending.get(urlStr);
+            }
+            const task = (async () => {
+                try {
+                    const resp = await fetchWithTimeout(urlStr, { mode: 'cors' }, 20000);
+                    if (!resp.ok) return { playUrl: urlStr, canWebAudio: false };
+                    const blob = await resp.blob();
+                    const blobUrl = URL.createObjectURL(blob);
+                    sceneBlobCache.set(urlStr, blobUrl);
+                    _evictSceneBlobIfNeeded();
+                    return { playUrl: blobUrl, canWebAudio: true };
+                } catch {
+                    // 拉取失败时回退原生直链播放，且严禁绑定 WebAudio 以防 CORS 静音
+                    return { playUrl: urlStr, canWebAudio: false };
+                } finally {
+                    sceneBlobPending.delete(urlStr);
+                }
+            })();
+            sceneBlobPending.set(urlStr, task);
+            return task;
+        }
         // 被"随台词暂停"停下的循环轨。只恢复我们自己暂停的那些，避免误播。
         const pausedByPlayback = new Set();
         let playSceneRequestId = 0; // 防异步错乱：被更新的请求取代时放弃本次
@@ -2244,7 +2303,7 @@ export function onUpdate() {
             _stopEvents();   // 兜底：清掉上一次初始化可能遗留的事件音元素
             for (const r of TRACK_RULES) {
                 if (r.kind !== 'ambient') continue;
-                playing[r.id] = { audio: null, name: null };
+                playing[r.id] = { audio: null, name: null, reqId: (playing[r.id]?.reqId || 0) + 1 };
             }
             pausedByPlayback.clear();
             mixState = createMixState();
@@ -2377,22 +2436,29 @@ export function onUpdate() {
         }
 
         // ==================== 循环轨 ====================
-        function _playAmbient(trackId, name, url) {
+        async function _playAmbient(trackId, name, url) {
             const st = playing[trackId];
             if (!st) return;
             // 同场景且正在播 -> 保持，不重新加载（旧行为）
             if (st.name === name && st.audio && !st.audio.paused) return;
 
             const oldAudio = st.audio;
+            const myReqId = ++st.reqId;
             st.name = name;
+            pausedByPlayback.delete(trackId);
+
+            const { playUrl, canWebAudio } = await _resolveSceneAudio(url);
+            // 等待拉取期间若已切走场景或停播，放弃本次播放
+            if (st.reqId !== myReqId) return;
+
             const audio = new Audio();
-            if (/^https?:/i.test(url)) audio.crossOrigin = 'anonymous';
-            audio.src = url;
+            audio.src = playUrl;
             audio.loop = true;
             audio.volume = 0;
             st.audio = audio;
-            pausedByPlayback.delete(trackId);
-            routeMediaElement(audio);
+            if (canWebAudio) {
+                routeMediaElement(audio);
+            }
 
             if (oldAudio && !oldAudio.paused) {
                 _fadeOut(oldAudio, null);
@@ -2403,19 +2469,21 @@ export function onUpdate() {
 
             audio.play().then(() => {
                 if (st.audio === audio) {
-                    SceneVfx.attachAudio(audio, 'ambient');
+                    if (canWebAudio) SceneVfx.attachAudio(audio, 'ambient');
                     _fadeIn(audio, _trackVolume(trackId));
                 }
             }).catch(e => {
-                if (audio.crossOrigin && !audio._corsRetried) {
-                    audio._corsRetried = true;
-                    audio.removeAttribute('crossorigin');
-                    audio.src = url;
-                    audio.play().then(() => {
-                        if (st.audio === audio) _fadeIn(audio, _trackVolume(trackId));
+                // 若 blob/WebAudio 路由播放失败，使用全新未绑定的原生 Audio 兜底直出
+                if (canWebAudio && /^https?:/i.test(String(url || ''))) {
+                    const fallback = new Audio(url);
+                    fallback.loop = true;
+                    fallback.volume = 0;
+                    st.audio = fallback;
+                    fallback.play().then(() => {
+                        if (st.audio === fallback) _fadeIn(fallback, _trackVolume(trackId));
                     }).catch(err => {
                         console.warn(`[MoonVoice][Ambient] 播放错误（${trackId} / ${name}）:`, err);
-                        if (st.audio === audio) { st.audio = null; st.name = null; }
+                        if (st.audio === fallback) { st.audio = null; st.name = null; }
                     });
                     return;
                 }
@@ -2428,6 +2496,7 @@ export function onUpdate() {
         function _stopAmbient(trackId, immediate = false) {
             const st = playing[trackId];
             if (!st) return;
+            st.reqId++;
             const audio = st.audio;
             st.audio = null;
             st.name = null;
@@ -2440,15 +2509,20 @@ export function onUpdate() {
         // ==================== 事件音（一次性） ====================
         // 循环轨之外的独立通道：不循环、不顶替循环轨（叠在它们之上）、放完自动消失。
         // 是否会打断某条循环轨，由规则表决定（目前只有 事件音效01 -> 环境音效01）。
-        function _playEvent(trackId, url) {
+        async function _playEvent(trackId, url) {
+            const myGen = eventGen;
+            const { playUrl, canWebAudio } = await _resolveSceneAudio(url);
+            if (myGen !== eventGen) return;
+
             const vol = _trackVolume(trackId);
             const audio = new Audio();
-            if (/^https?:/i.test(url)) audio.crossOrigin = 'anonymous';
-            audio.src = url;
+            audio.src = playUrl;
             audio.loop = false;
             audio.volume = vol;
             activeEvents.add(audio);
-            routeMediaElement(audio);
+            if (canWebAudio) {
+                routeMediaElement(audio);
+            }
             const cleanup = () => {
                 activeEvents.delete(audio);
                 try { audio.onended = null; audio.onerror = null; } catch (e) { /* 忽略 */ }
@@ -2456,20 +2530,27 @@ export function onUpdate() {
             audio.onended = cleanup;
             audio.onerror = cleanup;
             audio.play().then(() => {
-                SceneVfx.attachAudio(audio, 'ambient');
+                if (canWebAudio) SceneVfx.attachAudio(audio, 'ambient');
             }).catch(e => {
-                if (audio.crossOrigin && !audio._corsRetried) {
-                    audio._corsRetried = true;
-                    audio.removeAttribute('crossorigin');
-                    audio.src = url;
-                    audio.play().catch(err => {
-                        cleanup();
+                cleanup();
+                if (canWebAudio && /^https?:/i.test(String(url || ''))) {
+                    const fallback = new Audio(url);
+                    fallback.loop = false;
+                    fallback.volume = vol;
+                    activeEvents.add(fallback);
+                    const fbCleanup = () => {
+                        activeEvents.delete(fallback);
+                        try { fallback.onended = null; fallback.onerror = null; } catch (_) {}
+                    };
+                    fallback.onended = fbCleanup;
+                    fallback.onerror = fbCleanup;
+                    fallback.play().catch(err => {
+                        fbCleanup();
                         if (err && err.name === 'NotAllowedError') { return; }
                         console.warn('[MoonVoice][Ambient] 事件音播放失败:', err);
                     });
                     return;
                 }
-                cleanup();
                 // 自动播放被拦截不算错误：等用户点过页面后自然会响
                 if (e && e.name === 'NotAllowedError') { return; }
                 console.warn('[MoonVoice][Ambient] 事件音播放失败:', e);
@@ -2477,6 +2558,7 @@ export function onUpdate() {
         }
 
         function _stopEvents() {
+            eventGen++;
             // 常规播放流程里不调用：事件音是 fire-and-forget，靠自身 ended/error 收尾。
             // 只在插件（重新）初始化时兜底清一次，防止上次遗留的元素还挂在集合里。
             activeEvents.forEach(a => {
