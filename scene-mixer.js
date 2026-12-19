@@ -169,6 +169,92 @@ function cloneState(state) {
 }
 
 /**
+ * 在单个轨道目录中解析场景名，兼容以下常见写法：
+ *   1. 精确命中（如 `雨声`、`正常抽插-2档`）
+ *   2. 误带后缀（如 `雨声.ogg` -> `雨声`）
+ *   3. 省略档位（如 `正常抽插` -> 存在 `正常抽插-1档..4档` 时自动匹配默认档位，>=3 档优先 2 档，否则取最低档）
+ *   4. 档位分隔符不规范或超上限（如 `正常抽插2档` / `正常抽插_2档` / `正常抽插-5档` -> 规范化并夹紧到最近可用档位）
+ *   5. 给无档位音效加了档位（如 `雨声-2档` -> 回退匹配 `雨声`）
+ * @returns {{ matchedName: string, url: string } | null}
+ */
+export function resolveTrackMatch(trackMap, rawName) {
+    if (!trackMap || typeof trackMap !== 'object') return null;
+    const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
+    if (!trimmed) return null;
+
+    if (trackMap[trimmed]) {
+        return { matchedName: trimmed, url: trackMap[trimmed] };
+    }
+
+    // 去掉可能误带的音频扩展名
+    const sp = splitExt(trimmed);
+    const clean = sp ? sp.stem.trim() : trimmed;
+    if (clean && trackMap[clean]) {
+        return { matchedName: clean, url: trackMap[clean] };
+    }
+
+    // 拆分基础名与可选档位（支持 `-2档` / `－2档` / `_2档` / ` 2档` / `2档`）
+    const tierMatch = clean.match(/^(.+?)(?:[-－_\s]*([1-9])\s*档)$/);
+    const baseName = tierMatch ? tierMatch[1].trim() : clean;
+    const reqTier = tierMatch ? parseInt(tierMatch[2], 10) : null;
+
+    if (!baseName) return null;
+
+    // 若带了档位，先试标准 `-N档`；再看无档位基础名是否存在（例如 `雨声-2档` -> `雨声`）
+    if (reqTier !== null) {
+        const canonical = `${baseName}-${reqTier}档`;
+        if (trackMap[canonical]) {
+            return { matchedName: canonical, url: trackMap[canonical] };
+        }
+    }
+
+    // 收集该基础名下的所有档位条目
+    const tiered = [];
+    for (const [k, url] of Object.entries(trackMap)) {
+        const m = k.match(/^(.+?)[-－_\s]*([1-9])\s*档$/);
+        if (m && m[1].trim() === baseName) {
+            tiered.push({ key: k, tier: parseInt(m[2], 10), url });
+        }
+    }
+
+    if (tiered.length > 0) {
+        tiered.sort((a, b) => a.tier - b.tier);
+        if (reqTier !== null) {
+            // 找最接近请求档位的可用档（例如请求 5 档而最高 4 档 -> 4 档）
+            let best = tiered[0];
+            let bestDiff = Math.abs(best.tier - reqTier);
+            for (const item of tiered) {
+                const diff = Math.abs(item.tier - reqTier);
+                if (diff < bestDiff) {
+                    best = item;
+                    bestDiff = diff;
+                }
+            }
+            return { matchedName: best.key, url: best.url };
+        }
+        // 未指定档位（如 `[正常抽插]`）：>=3 档优先 2 档（适中节奏），否则取最低档
+        const preferred = tiered.length >= 3
+            ? (tiered.find(t => t.tier === 2) || tiered[0])
+            : tiered[0];
+        return { matchedName: preferred.key, url: preferred.url };
+    }
+
+    // 带了档位但目录里只有无档位基础文件（如 `[雨声-2档]` -> `雨声`）
+    if (reqTier !== null && trackMap[baseName]) {
+        return { matchedName: baseName, url: trackMap[baseName] };
+    }
+
+    return null;
+}
+
+function splitSceneTokens(rawName) {
+    const s = typeof rawName === 'string' ? rawName.trim() : '';
+    if (!s) return [];
+    const parts = s.split(/[、,，|+＋/]+/).map(p => p.trim()).filter(Boolean);
+    return parts.length > 1 ? parts : [s];
+}
+
+/**
  * 算出"这一句的场景标签"该做什么。**不修改传入的 state**，返回新的状态。
  *
  * @param {Object} state    createMixState() 的结果（或上一次 planScene 返回的 state）
@@ -187,7 +273,6 @@ export function planScene(state, rawName, catalog) {
     const actions = [];
 
     // ---- 空标签 `[]`：停掉全部循环轨 ----
-    // ---- 空标签 `[]`：停掉全部循环轨 ----
     // 与旧行为一致（旧版 `[]` 就是停掉环境音），只是从一条轨扩到全部循环轨。
     if (!name) {
         for (const r of AMBIENT_RULES) {
@@ -200,37 +285,51 @@ export function planScene(state, rawName, catalog) {
         return { actions, state: next };
     }
 
+    const tokens = splitSceneTokens(name);
+
     // ---- 1) 事件轨：先决定触发哪些事件（旧的事件音每次出现都响；01 只在名字变化时响）
-    const interruptTargets = new Set();
+    const interruptTargets = new Map(); // targetTrackId -> Set(matchedNames)
     for (const r of EVENT_RULES) {
-        const url = catalog[r.id]?.[name];
+        let hit = null;
+        for (const tok of tokens) {
+            hit = resolveTrackMatch(catalog?.[r.id], tok);
+            if (hit) break;
+        }
         const prev = next.lastName[r.id] ?? null;
+        const trackKey = hit ? hit.matchedName : name;
         // 注意 lastName 要在**每次**都更新：这样 名字 A→B→A 时，第二次 A 会重新触发，
         // 因为它与"上一次见到的名字"不同。（只在真触发时更新会导致 A→B→A 时第二次 A 不响）
-        next.lastName[r.id] = name;
-        if (!url) continue;
-        if (r.trigger === 'onSceneChange' && name === prev) continue;
-        actions.push({ kind: 'event', track: r.id, name, url });
-        for (const target of r.interrupts || []) interruptTargets.add(target);
+        next.lastName[r.id] = trackKey;
+        if (!hit) continue;
+        if (r.trigger === 'onSceneChange' && trackKey === prev) continue;
+        actions.push({ kind: 'event', track: r.id, name: hit.matchedName, url: hit.url });
+        for (const target of r.interrupts || []) {
+            if (!interruptTargets.has(target)) interruptTargets.set(target, new Set());
+            interruptTargets.get(target).add(hit.matchedName);
+        }
     }
 
-    // ---- 2) 循环轨：有同名文件就播，没有就**保持原样**（与旧版"没匹配到文件就什么都不做"一致）
+    // ---- 2) 循环轨：有同名（或档位兼容）文件就播，没有就**保持原样**（与旧版"没匹配到文件就什么都不做"一致）
     for (const r of AMBIENT_RULES) {
-        const url = catalog[r.id]?.[name];
-        if (!url) continue;
+        let hit = null;
+        for (const tok of tokens) {
+            hit = resolveTrackMatch(catalog?.[r.id], tok);
+            if (hit) break;
+        }
+        if (!hit) continue;
         const st = next[r.id];
-        st.name = name;
-        actions.push({ kind: 'ambient', track: r.id, name, url });
+        st.name = hit.matchedName;
+        actions.push({ kind: 'ambient', track: r.id, name: hit.matchedName, url: hit.url });
     }
 
     // ---- 3) 打断：事件轨触发时停掉它负责的循环轨（同名不打断） ----
     // 被停掉的轨**不做"记住"**：后面再请求同名就会正常重新起播（作者实测后选的取舍，
     // 见 createMixState 的注释）。所以这里只发停轨动作、清掉 name 即可。
-    for (const target of interruptTargets) {
+    for (const [target, eventNames] of interruptTargets.entries()) {
         const st = next[target];
         const playing = st.name;
-        if (!playing) continue;        // 本来就没在播，没什么可打断
-        if (playing === name) continue; // 同名不打断自己人（房间底噪 + 开门声这种）
+        if (!playing) continue;              // 本来就没在播，没什么可打断
+        if (eventNames.has(playing)) continue; // 同名不打断自己人（房间底噪 + 开门声这种）
         actions.push({ kind: 'ambient-stop', track: target, reason: 'interrupted' });
         st.name = null;
     }
@@ -244,14 +343,14 @@ export function planScene(state, rawName, catalog) {
  * 目录没加载时返回 false（按循环音处理，等同旧行为）。
  */
 export function isEventName(catalog, name) {
-    const n = typeof name === 'string' ? name.trim() : '';
-    if (!n || !catalog) return false;
-    return EVENT_RULES.some(r => catalog[r.id]?.[n]);
+    const tokens = splitSceneTokens(name);
+    if (!tokens.length || !catalog) return false;
+    return EVENT_RULES.some(r => tokens.some(tok => !!resolveTrackMatch(catalog[r.id], tok)));
 }
 
 /** 该名字在任一循环轨里有文件吗（调试/文档用）。 */
 export function hasAmbient(catalog, name) {
-    const n = typeof name === 'string' ? name.trim() : '';
-    if (!n || !catalog) return false;
-    return AMBIENT_RULES.some(r => catalog[r.id]?.[n]);
+    const tokens = splitSceneTokens(name);
+    if (!tokens.length || !catalog) return false;
+    return AMBIENT_RULES.some(r => tokens.some(tok => !!resolveTrackMatch(catalog[r.id], tok)));
 }

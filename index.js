@@ -2588,6 +2588,9 @@ export function onUpdate() {
             }
             const { actions, state } = planScene(mixState, sceneName, cat);
             mixState = state;
+            if (sceneName && !actions.length) {
+                console.log('[MoonVoice][Ambient] 场景标签未匹配到音效文件:', sceneName);
+            }
             for (const a of actions) {
                 if (a.kind === 'ambient') {
                     _playAmbient(a.track, a.name, a.url);
