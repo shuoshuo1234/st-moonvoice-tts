@@ -9,6 +9,14 @@
 import { TRACK_RULES, createMixState, planScene, isEventName,
          catalogFromTracks, catalogFromLegacy, emptyCatalog } from './scene-mixer.js';
 import { mvIcon } from './icons.js';
+import {
+    detectTauriTavern,
+    resolveAudioOutputSettings,
+    setAudioOutputMode,
+    getAudioOutputMode,
+    routeMediaElement,
+    createAudioForUrl,
+} from './audio-router.js';
 import { mountStudioModal, injectMagicWandMenu, openStudioModal, triggerVfxPreviewPeek, syncAllRangeFills, syncRangeFill } from './studio-ui.js';
 import {
     COMFY_SIZE_PRESETS,
@@ -138,6 +146,8 @@ export function onUpdate() {
         npcVoicePool: [],     // NPC 音色池；留空 = 用音色库里所有已配逐字稿的音色,
         speed: 1.0,
         volume: 1.0,
+        audioOutputMode: '',        // '' 表示尚未初始化，启动时自动识别；'standard' | 'tt'
+        audioOutputModeUserSet: false, // 用户手动切换后置为 true，重启不再被自动检测覆盖
         parsingMode: 'gal', // 'gal' | 'audiobook' | 'rp'
         skipNarrator: true, // GAL 模式下跳过 [旁白] 朗读，保留场景特效
         enableInline: true,
@@ -2382,6 +2392,7 @@ export function onUpdate() {
             audio.volume = 0;
             st.audio = audio;
             pausedByPlayback.delete(trackId);
+            routeMediaElement(audio);
 
             if (oldAudio && !oldAudio.paused) {
                 _fadeOut(oldAudio, null);
@@ -2437,6 +2448,7 @@ export function onUpdate() {
             audio.loop = false;
             audio.volume = vol;
             activeEvents.add(audio);
+            routeMediaElement(audio);
             const cleanup = () => {
                 activeEvents.delete(audio);
                 try { audio.onended = null; audio.onerror = null; } catch (e) { /* 忽略 */ }
@@ -3528,6 +3540,7 @@ export function onUpdate() {
         let vol = isNaN(volume) ? (settings.volume || 1.0) : volume;
         vol = Math.max(0, Math.min(1.0, vol));// 强制限制在 0 ~ 1.0 之间，防止 HTMLMediaElement 报错
         audio.volume = vol;
+        routeMediaElement(audio);
         if (msg) { clearPlayingInMessage(msg); setLinePlayingByEncoded(msg, encT, encC, true); }
         if (typeof currentPlayback.stop === 'function') {
             currentPlayback.stop(); // 中断旧播放：暂停、清事件、释放其临时 blobUrl（如有）
@@ -4027,6 +4040,7 @@ export function onUpdate() {
             });
 
             let activePreviewAudio = null;
+            let activePreviewRevoke = null;
             let activePreviewBtn = null;
             const stopPreviewAudio = () => {
                 if (activePreviewAudio) {
@@ -4038,6 +4052,10 @@ export function onUpdate() {
                         activePreviewAudio.load();
                     } catch (e) { }
                     activePreviewAudio = null;
+                }
+                if (typeof activePreviewRevoke === 'function') {
+                    try { activePreviewRevoke(); } catch (e) { }
+                    activePreviewRevoke = null;
                 }
                 if (activePreviewBtn) {
                     activePreviewBtn.classList.remove('playing');
@@ -4063,12 +4081,25 @@ export function onUpdate() {
                     stopPreviewAudio();
                     const encodedVid = vid.split('/').map(encodeURIComponent).join('/');
                     const audioUrl = `${sidecarBase}/voices/${encodedVid}/audio`;
-                    const audio = new Audio(audioUrl);
-                    activePreviewAudio = audio;
                     activePreviewBtn = btn;
                     btn.classList.add('playing');
                     const icon = btn.querySelector('i');
                     if (icon) icon.className = 'fa-solid fa-circle-stop';
+                    let audio = null;
+                    try {
+                        const res = await createAudioForUrl(audioUrl, { volume: settings.volume ?? 1.0 });
+                        if (activePreviewBtn !== btn) {
+                            res.revoke();
+                            return;
+                        }
+                        audio = res.audio;
+                        activePreviewAudio = audio;
+                        activePreviewRevoke = res.revoke;
+                    } catch (e) {
+                        if (activePreviewBtn === btn) stopPreviewAudio();
+                        if (window.toastr) window.toastr.error('试听失败: ' + e.message);
+                        return;
+                    }
                     audio.onended = stopPreviewAudio;
                     audio.onerror = () => {
                         if (activePreviewAudio !== audio) return;
@@ -5787,6 +5818,7 @@ export function onUpdate() {
             const vol = parseFloat(settings.volume || 1.0);
             currentAudio.volume = Math.max(0, Math.min(1, vol));
             currentAudio.playbackRate = parseFloat(settings.speed || 1.0);
+            routeMediaElement(currentAudio);
             const encT = utf8ToBase64(item.text);
             const encC = utf8ToBase64(item.character || '');
             clearPlayingInMessage(msg);
@@ -6061,6 +6093,7 @@ export function onUpdate() {
                 const vol = parseFloat(settings.volume || 1.0);
                 audio.volume = Math.max(0, Math.min(1, vol));
                 audio.playbackRate = parseFloat(settings.speed || 1.0);
+                routeMediaElement(audio);
                 const vfxCtx = { emotion: item.emotion, text: item.text, isNarrator: isNarratorSpeaker(item.character) };
                 if (AmbientPlayer.isEventScene(item.scene)) {
                     // 事件音每次出现都要触发，与"分段起点"无关——它只是一次性的叠音
@@ -6579,10 +6612,31 @@ export function onUpdate() {
                                     <input type="range" id="breezetts2-volume" min="0" max="1" step="0.05" value="${volumeVal}">
                                     <span class="breezetts2-slider-val" id="breezetts2-volume-val">${volumeVal.toFixed(2)}</span>
                                 </div>
-                                <div class="breezetts2-inline-slider-row" style="margin-bottom:0;">
+                                <div class="breezetts2-inline-slider-row">
                                     <label>默认语速</label>
                                     <input type="range" id="breezetts2-speed" min="0.5" max="2" step="0.1" value="${settings.speed}">
                                     <span class="breezetts2-slider-val" id="breezetts2-speed-val">${settings.speed}</span>
+                                </div>
+                                <div class="breezetts2-setting-row" style="margin-top:8px;">
+                                    <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
+                                        <span>音频输出模式 <span class="breezetts2-info" tabindex="0">!<span class="breezetts2-info-body">TT酒馆（TauriTavern）部分设备原生播放会触发通话音/窄带沙哑，选择「TT酒馆」将把插件全部声音（正文、音色试听、音效、工作台）借道 WebAudio 规避。首次启动自动识别，手动切换后会永久记住，重启酒馆不会被自动检测改回。</span></span></span>
+                                        <span id="breezetts2-audio-mode-badge" style="font-size:0.78em;opacity:0.72;">${settings.audioOutputModeUserSet ? '已手动锁定（重启保持）' : `自动识别：${detectTauriTavern() ? 'TT酒馆' : '普通酒馆'}`}</span>
+                                    </label>
+                                    <select id="breezetts2-audio-output-mode" class="text_pole">
+                                        <option value="standard"${(getAudioOutputMode() || 'standard') === 'standard' ? ' selected' : ''}>普通酒馆（原生直出）</option>
+                                        <option value="tt"${getAudioOutputMode() === 'tt' ? ' selected' : ''}>TT酒馆（WebAudio 防通话音）</option>
+                                    </select>
+                                </div>
+                                <div class="breezetts2-setting-row" style="margin-top:6px;margin-bottom:0;">
+                                    <label>模式听感试听（从音色库选一个音色对比两种模式）</label>
+                                    <div style="display:flex;gap:6px;align-items:center;width:100%;">
+                                        <select id="breezetts2-audio-test-voice" class="text_pole" style="flex:1;min-width:0;margin:0;">
+                                            <option value="">正在加载音色库...</option>
+                                        </select>
+                                        <button type="button" id="breezetts2-audio-test-btn" class="menu_button" style="flex:0 0 auto;white-space:nowrap;margin:0;">
+                                            <i class="fa-solid fa-volume-high"></i> <span>试听</span>
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
 
@@ -7363,6 +7417,120 @@ export function onUpdate() {
                 s.skipNarrator = e.target.checked;
                 saveSettings();
                 refreshAllMessages();
+            };
+        }
+
+        // 音频输出模式切换（TT酒馆 / 普通酒馆）与音色库对比试听
+        const audioModeSelect = panel.querySelector('#breezetts2-audio-output-mode');
+        const audioModeBadge = panel.querySelector('#breezetts2-audio-mode-badge');
+        const audioTestVoiceSel = panel.querySelector('#breezetts2-audio-test-voice');
+        const audioTestBtn = panel.querySelector('#breezetts2-audio-test-btn');
+        let modeTestAudio = null;
+        let modeTestRevoke = null;
+        let modeTestPending = false;
+        const stopModeTestAudio = () => {
+            modeTestPending = false;
+            if (modeTestAudio) {
+                try {
+                    modeTestAudio.onended = null;
+                    modeTestAudio.onerror = null;
+                    modeTestAudio.pause();
+                    modeTestAudio.removeAttribute('src');
+                    modeTestAudio.load();
+                } catch {}
+                modeTestAudio = null;
+            }
+            if (typeof modeTestRevoke === 'function') {
+                try { modeTestRevoke(); } catch {}
+                modeTestRevoke = null;
+            }
+            if (audioTestBtn) {
+                audioTestBtn.classList.remove('playing');
+                audioTestBtn.innerHTML = '<i class="fa-solid fa-volume-high"></i> <span>试听</span>';
+            }
+        };
+        if (audioModeSelect) {
+            audioModeSelect.value = getAudioOutputMode();
+            audioModeSelect.onchange = (e) => {
+                stopModeTestAudio();
+                const nextMode = e.target.value === 'tt' ? 'tt' : 'standard';
+                const s = getSettings();
+                s.audioOutputMode = nextMode;
+                s.audioOutputModeUserSet = true;
+                setAudioOutputMode(nextMode, { userSet: true });
+                saveSettings();
+                if (audioModeBadge) {
+                    audioModeBadge.textContent = '已手动锁定（重启保持）';
+                }
+                if (typeof toastr !== 'undefined') {
+                    toastr.success(`已切换为「${nextMode === 'tt' ? 'TT酒馆' : '普通酒馆'}」音频输出并记住选择`);
+                }
+            };
+        }
+        if (audioTestVoiceSel) {
+            const fillModeTestVoices = async () => {
+                const s = getSettings();
+                const listUrl = s.voiceListUrl || 'http://127.0.0.1:7881/voices';
+                try {
+                    const resp = await fetchWithTimeout(listUrl, { mode: 'cors' });
+                    const data = await resp.json();
+                    const voices = Array.isArray(data) ? data : (data.voices || []);
+                    const valid = voices
+                        .map(v => (typeof v === 'string' ? { id: v, name: v } : { id: v?.id || v?.name || '', name: v?.name || v?.id || '', tag: v?.tag || '' }))
+                        .filter(v => v.id);
+                    if (!valid.length) {
+                        audioTestVoiceSel.innerHTML = '<option value="">音色库暂无可用音色</option>';
+                        return;
+                    }
+                    const preferred = s.defaultVoice && valid.some(v => v.id === s.defaultVoice) ? s.defaultVoice : valid[0].id;
+                    audioTestVoiceSel.innerHTML = valid.map(v => {
+                        const label = v.tag ? `[${v.tag}] ${v.name}` : v.name;
+                        return `<option value="${escapeHtmlAttrText(v.id)}"${v.id === preferred ? ' selected' : ''}>${escapeHtmlAttrText(label)}</option>`;
+                    }).join('');
+                } catch {
+                    audioTestVoiceSel.innerHTML = '<option value="">加载音色库失败（请检查侧车连接）</option>';
+                }
+            };
+            fillModeTestVoices();
+        }
+        if (audioTestBtn) {
+            audioTestBtn.onclick = async () => {
+                if (modeTestAudio || modeTestPending) {
+                    stopModeTestAudio();
+                    return;
+                }
+                const vid = audioTestVoiceSel?.value || '';
+                if (!vid) {
+                    if (typeof toastr !== 'undefined') toastr.warning('请先选择一个音色库音色');
+                    return;
+                }
+                const s = getSettings();
+                const sidecarBase = (s.voiceListUrl || 'http://127.0.0.1:7881/voices')
+                    .replace(/\/+$/, '').replace(/\/voices$/, '');
+                const encodedVid = vid.split('/').map(encodeURIComponent).join('/');
+                const audioUrl = `${sidecarBase}/voices/${encodedVid}/audio`;
+                const targetMode = audioModeSelect?.value === 'tt' ? 'tt' : 'standard';
+                modeTestPending = true;
+                audioTestBtn.classList.add('playing');
+                audioTestBtn.innerHTML = '<i class="fa-solid fa-circle-stop"></i> <span>停止</span>';
+                try {
+                    const res = await createAudioForUrl(audioUrl, { mode: targetMode, volume: s.volume ?? 1.0 });
+                    if (!modeTestPending) {
+                        res.revoke();
+                        return;
+                    }
+                    modeTestAudio = res.audio;
+                    modeTestRevoke = res.revoke;
+                    modeTestAudio.onended = stopModeTestAudio;
+                    modeTestAudio.onerror = () => {
+                        stopModeTestAudio();
+                        if (typeof toastr !== 'undefined') toastr.error('试听失败，请检查侧车连接');
+                    };
+                    await modeTestAudio.play();
+                } catch (e) {
+                    stopModeTestAudio();
+                    if (typeof toastr !== 'undefined') toastr.error('试听失败: ' + e.message);
+                }
             };
         }
 
@@ -11151,6 +11319,7 @@ export function onUpdate() {
 
     function init() {
         const loadedSettings = getSettings();
+        resolveAudioOutputSettings(loadedSettings);
         applyInlineColorVar();
         startKaomojiRotationLoop();
         setupInlineDelegation();

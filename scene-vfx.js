@@ -2,6 +2,7 @@
 // Licensed under AGPL-3.0; see LICENSE for full terms
 // 独立原生场景视觉效果库（无第三方依赖，支持中心留白、停播 1 秒后平滑淡出、分类管理、-N档解析、分轨声画实时踩点、WebGL 流动光影与自定义视效包导入）
 import { WebGLVfx } from './vfx-webgl.js';
+import { getSharedAudioContext, resumeSharedAudioContext, connectAnalyserToMedia } from './audio-router.js';
 
 const HOLD_BEFORE_FADE_MS = 1000;
 const FADE_OUT_MS = 1200;
@@ -1412,32 +1413,11 @@ export const SceneVfx = (function () {
     let lastWrittenPulseCss = -1;
 
     function getOrCreateAudioContext() {
-        if (audioCtx) {
-            if (audioCtx.state === 'suspended') {
-                audioCtx.resume().catch(() => {});
-            }
-            return audioCtx;
-        }
-        const Ctx = window.AudioContext || window.webkitAudioContext;
-        if (!Ctx) return null;
-        try {
-            audioCtx = new Ctx({ latencyHint: 'interactive' });
-            return audioCtx;
-        } catch (e) {
-            try {
-                audioCtx = new Ctx();
-                return audioCtx;
-            } catch (_) {
-                return null;
-            }
-        }
+        return getSharedAudioContext();
     }
 
     function resumeAudio() {
-        const ctx = getOrCreateAudioContext();
-        if (ctx && ctx.state === 'suspended') {
-            ctx.resume().catch(() => {});
-        }
+        resumeSharedAudioContext();
     }
 
     function readBandEnergy(analyser, freqBuf, binStart, binEnd) {
@@ -1586,17 +1566,16 @@ export const SceneVfx = (function () {
         const ctx = getOrCreateAudioContext();
         if (!ctx) return;
         try {
-            const src = ctx.createMediaElementSource(audioEl);
             const analyser = ctx.createAnalyser();
             analyser.fftSize = 512;
             analyser.smoothingTimeConstant = 0.55;
-            src.connect(analyser);
-            analyser.connect(ctx.destination);
+            const wired = connectAnalyserToMedia(audioEl, analyser);
+            if (!wired) return;
             connectedAudios.add(audioEl);
 
             const tracker = {
                 audio: audioEl,
-                srcNode: src,
+                srcNode: wired.src,
                 analyser,
                 freqBuf: new Uint8Array(analyser.frequencyBinCount),
                 avg: 0.06,

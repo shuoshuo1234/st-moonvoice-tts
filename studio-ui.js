@@ -4,6 +4,7 @@
 // 月声独立工作台 UI：魔法棒入口、跟手下拉关闭浮层、声卡海报墙、可视化波形裁切、自由拖帧头像裁切。
 
 import { mvIcon } from './icons.js';
+import { routeMediaElement, createAudioForUrl } from './audio-router.js';
 import {
     VOICE_TAGS,
     getSidecarOrigin,
@@ -74,6 +75,7 @@ let _activeMainTab = 'cast';
 let _studioFilterTag = 'ALL';
 let _studioSearch = '';
 let _previewAudio = null;
+let _previewRevoke = null;
 let _previewVoiceId = '';
 
 // 新建/编辑向导状态
@@ -255,9 +257,10 @@ function _fmtClock(sec) {
 }
 
 function _renderMiniAudioPlayerHtml({ audioId = '', src = '', loop = false } = {}) {
+    const corsAttr = /^https?:/i.test(String(src || '')) ? ' crossorigin="anonymous"' : '';
     return `
         <div class="mv-mini-player" data-mv-player>
-            <audio${audioId ? ` id="${audioId}"` : ''}${loop ? ' loop' : ''} preload="metadata" src="${_esc(src || '')}"></audio>
+            <audio${audioId ? ` id="${audioId}"` : ''}${loop ? ' loop' : ''}${corsAttr} preload="metadata" src="${_esc(src || '')}"></audio>
             <button type="button" class="mv-rect-btn mv-mini-play-btn" title="播放 / 暂停" aria-label="播放 / 暂停">
                 ${mvIcon('play')}
             </button>
@@ -321,6 +324,7 @@ function _bindMiniPlayers(root) {
                 if (audio.ended || (Number.isFinite(audio.duration) && audio.currentTime >= audio.duration)) {
                     audio.currentTime = 0;
                 }
+                routeMediaElement(audio);
                 audio.play().catch(() => {});
             }
         });
@@ -427,6 +431,10 @@ function _stopPreview() {
         try { _previewAudio.pause(); } catch {}
         _previewAudio = null;
     }
+    if (typeof _previewRevoke === 'function') {
+        try { _previewRevoke(); } catch {}
+        _previewRevoke = null;
+    }
     _previewVoiceId = '';
     document.querySelectorAll('.mv-preview-btn.is-playing').forEach(btn => {
         btn.classList.remove('is-playing');
@@ -444,14 +452,30 @@ async function _togglePreviewVoice(voiceId, btnEl) {
         return;
     }
     _stopPreview();
-    const url = resolveVoiceAudioUrl(_ctx.getSettings(), voiceId);
-    const audio = new Audio(url);
-    _previewAudio = audio;
     _previewVoiceId = voiceId;
+    const settings = _ctx?.getSettings?.() || {};
+    const url = resolveVoiceAudioUrl(settings, voiceId);
     if (btnEl) {
         btnEl.classList.add('is-playing');
         btnEl.innerHTML = mvIcon('stop');
         btnEl.closest('.mv-cast-banner, .mv-voice-row')?.classList.add('is-playing');
+    }
+    let audio = null;
+    try {
+        const res = await createAudioForUrl(url, { volume: settings.volume ?? 1.0 });
+        if (_previewVoiceId !== voiceId) {
+            res.revoke();
+            return;
+        }
+        audio = res.audio;
+        _previewAudio = audio;
+        _previewRevoke = res.revoke;
+    } catch (e) {
+        if (_previewVoiceId !== voiceId) return;
+        console.warn('[MoonVoice Studio] 试听准备失败:', e);
+        _stopPreview();
+        _toast('error', `试听失败: ${e.message}`);
+        return;
     }
     audio.onended = () => {
         if (_previewAudio !== audio) return;
@@ -1939,7 +1963,10 @@ function _bindWizardEvents(root) {
                 }
                 _drawWaveformCanvas(player.currentTime);
             };
-            player.onplay = syncPlaySelBtn;
+            player.onplay = () => {
+                routeMediaElement(player);
+                syncPlaySelBtn();
+            };
             player.onpause = syncPlaySelBtn;
             player.onended = syncPlaySelBtn;
             syncPlaySelBtn();
@@ -2010,6 +2037,7 @@ function _bindWizardEvents(root) {
             } else {
                 _pauseOtherStudioAudio(player);
                 player.currentTime = _trimStart;
+                routeMediaElement(player);
                 player.play().catch(() => {});
             }
         });
