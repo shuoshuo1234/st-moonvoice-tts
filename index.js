@@ -6541,12 +6541,6 @@ export function onUpdate() {
                                             ${IMAGE_FREQ_MODES.map(m => `<option value="${m.id}"${(settings.comfyui?.imageFreqMode || 'rich') === m.id ? ' selected' : ''}>${m.label}</option>`).join('')}
                                         </select>
                                     </div>
-                                    <details id="breezetts2-sfx-tags-details" class="breezetts2-vfx-clean-collapse" style="margin-top:6px;">
-                                        <summary>已有音效标签（点开自动刷新，默认音效不可删）</summary>
-                                        <div class="breezetts2-collapse-body">
-                                            <div id="breezetts2-sfx-tags-list" style="font-size:0.78em;opacity:0.85;">展开后自动加载可用音效...</div>
-                                        </div>
-                                    </details>
                                     <details class="breezetts2-vfx-clean-collapse" style="margin-top:6px;">
                                         <summary>插件端修改 MOSS 生图规则 / 预设冲突排查引导</summary>
                                         <div class="breezetts2-collapse-body">
@@ -7439,78 +7433,6 @@ export function onUpdate() {
             saveSettings();
             refreshAllMessages();
         };
-        const sfxDetails = panel.querySelector('#breezetts2-sfx-tags-details');
-        const sfxListEl = panel.querySelector('#breezetts2-sfx-tags-list');
-        let sfxPreviewAudio = null;
-        const loadSfxTagList = async () => {
-            if (!sfxListEl) return;
-            const sidecarOrigin = (getSettings().ttsServer || 'http://127.0.0.1:7881').replace(/\/+$/, '');
-            sfxListEl.textContent = '正在刷新可用音效...';
-            try {
-                const r = await fetch(`${sidecarOrigin}/api/v1/scene_audios`, { signal: AbortSignal.timeout(5000) });
-                if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                const data = await r.json();
-                const defaultsSet = new Set(Array.isArray(data?.defaults) ? data.defaults : []);
-                const nsfwRe = /(?:亲密|nsfw|亲吻|插入|拔出|粘液|舔舐|深喉|干呕|衣物撕裂|衣物解皮带|衣物拉链|呼吸嗅闻|吞咽粘稠|吞咽写实)/i;
-                const tracks = data?.tracks || {};
-                const groupDefs = [
-                    { title: '环境音效', items: { ...(tracks.ambient || {}), ...(tracks.ambient1 || {}) } },
-                    { title: '事件音效', items: { ...(tracks.event || {}), ...(tracks.event1 || {}) } },
-                ];
-                const renderGroup = (title, mapObj) => {
-                    const entries = Object.entries(mapObj || {})
-                        .filter(([name, rel]) => !nsfwRe.test(name) && !nsfwRe.test(rel))
-                        .sort((a, b) => a[0].localeCompare(b[0], 'zh-Hans-CN'));
-                    if (!entries.length) return '';
-                    const pills = entries.map(([name, rel]) => {
-                        const fileName = String(rel).split('/').pop() || name;
-                        const isDef = defaultsSet.has(fileName) || defaultsSet.has(name);
-                        const label = escapeHtmlAttrText(name.replace(/\.[^.]+$/, ''));
-                        return `<span class="mv-sfx-tag-pill" style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);font-size:0.92em;">
-                            <button type="button" class="mv-sfx-tag-play" data-rel="${escapeHtmlAttrText(rel)}" style="border:none;background:none;color:inherit;padding:0;cursor:pointer;" title="点击试听 ${escapeHtmlAttrText(rel)}">${label}</button>
-                            ${isDef ? '' : `<button type="button" class="mv-sfx-tag-del" data-rel="${escapeHtmlAttrText(rel)}" data-name="${label}" style="border:none;background:none;color:#fca5a5;padding:0 2px;cursor:pointer;font-weight:700;" title="从磁盘删除此自定义音效">×</button>`}
-                        </span>`;
-                    }).join('');
-                    return `<div style="margin-bottom:8px;"><div style="font-weight:600;opacity:0.85;margin-bottom:4px;">${title}（${entries.length}）</div><div style="display:flex;flex-wrap:wrap;gap:5px;">${pills}</div></div>`;
-                };
-                const html = groupDefs.map(g => renderGroup(g.title, g.items)).filter(Boolean).join('');
-                sfxListEl.innerHTML = html || '<div style="opacity:0.7;">暂无可用常规音效（NSFW 已自动隐藏）</div>';
-                sfxListEl.querySelectorAll('.mv-sfx-tag-play').forEach(btn => {
-                    btn.onclick = () => {
-                        const rel = btn.dataset.rel || '';
-                        if (!rel) return;
-                        if (sfxPreviewAudio) { try { sfxPreviewAudio.pause(); } catch {} }
-                        const url = `${sidecarOrigin}/pjy/${rel.split('/').map(encodeURIComponent).join('/')}`;
-                        sfxPreviewAudio = new Audio(url);
-                        sfxPreviewAudio.volume = 0.7;
-                        sfxPreviewAudio.play().catch(() => {});
-                    };
-                });
-                sfxListEl.querySelectorAll('.mv-sfx-tag-del').forEach(btn => {
-                    btn.onclick = async () => {
-                        const rel = btn.dataset.rel || '';
-                        const nm = btn.dataset.name || rel;
-                        if (!rel || !confirm(`确定从磁盘永久删除音效「${nm}」吗？`)) return;
-                        try {
-                            const dr = await fetch(`${sidecarOrigin}/api/v1/scene_audios?rel=${encodeURIComponent(rel)}`, { method: 'DELETE' });
-                            const dd = await dr.json().catch(() => ({}));
-                            if (!dr.ok) throw new Error(dd?.detail || `HTTP ${dr.status}`);
-                            if (typeof toastr !== 'undefined') toastr.success(`已删除音效：${nm}`);
-                            loadSfxTagList();
-                        } catch (err) {
-                            if (typeof toastr !== 'undefined') toastr.error(`删除失败：${err.message}`);
-                        }
-                    };
-                });
-            } catch (err) {
-                sfxListEl.innerHTML = `<div style="color:#fca5a5;">加载音效失败：${escapeHtmlAttrText(err.message)}（请确认侧车已启动）</div>`;
-            }
-        };
-        if (sfxDetails) {
-            sfxDetails.addEventListener('toggle', () => {
-                if (sfxDetails.open) loadSfxTagList();
-            });
-        }
         const mSyncCorpus = panel.querySelector('#breezetts2-master-sync-corpus');
         if (mSyncCorpus) mSyncCorpus.onchange = (e) => {
             const cfg = getComfyConfig();
