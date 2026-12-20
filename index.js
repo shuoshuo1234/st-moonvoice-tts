@@ -2068,6 +2068,111 @@ export function onUpdate() {
     }
     let currentPlayback = createPlaybackState();
     const inferenceLocks = new Set();
+    let globalInferEpoch = 0;
+    const mesInferEpochs = new Map();
+
+    function isInferActive(mesId, epoch, gEpoch) {
+        return globalInferEpoch === gEpoch && mesInferEpochs.get(mesId) === epoch;
+    }
+
+    function cancelInferenceTasks({ mesId = null, abortRunning = true } = {}) {
+        if (mesId != null) {
+            const key = String(mesId);
+            mesInferEpochs.delete(key);
+            inferenceLocks.delete(key);
+            if (typeof ttsGenQueue?.cancelLow === 'function') {
+                ttsGenQueue.cancelLow({ mesId: key, abortRunning });
+            }
+            const msgEl = document.querySelector(`.mes[mesid="${key}"]`);
+            if (msgEl) {
+                const inferBtn = msgEl.querySelector('.breezetts2-infer');
+                if (inferBtn) inferBtn.classList.remove('breezetts2-inferring', 'disabled');
+                msgEl.querySelectorAll('.breezetts2-inline-regen.regenerating').forEach(el => el.classList.remove('regenerating'));
+            }
+            return;
+        }
+        globalInferEpoch++;
+        mesInferEpochs.clear();
+        inferenceLocks.clear();
+        if (typeof ttsGenQueue?.cancelLow === 'function') {
+            ttsGenQueue.cancelLow({ mesId: null, abortRunning });
+        }
+        document.querySelectorAll('.breezetts2-infer.breezetts2-inferring, .breezetts2-infer.disabled').forEach(btn => {
+            btn.classList.remove('breezetts2-inferring', 'disabled');
+        });
+        document.querySelectorAll('.breezetts2-inline-regen.regenerating').forEach(el => {
+            el.classList.remove('regenerating');
+        });
+    }
+
+    function resolveLiveVoiceForCharacter(character, fallbackVoice = '', voiceTag = '') {
+        const charKey = String(character || '').trim();
+        const voiceMap = getVoiceMap();
+        if (charKey && voiceMap[charKey]) {
+            return ensureWavSuffix(voiceMap[charKey]);
+        }
+        if (charKey) {
+            const npcVoice = resolveNpcVoice(charKey, voiceTag);
+            if (npcVoice) return ensureWavSuffix(npcVoice);
+        }
+        if (fallbackVoice && String(fallbackVoice).trim()) {
+            return ensureWavSuffix(String(fallbackVoice).trim());
+        }
+        const cardVoices = Object.values(voiceMap).filter(Boolean);
+        if (cardVoices.length > 0) return ensureWavSuffix(cardVoices[0]);
+        return ensureWavSuffix(getSettings().defaultVoice || '');
+    }
+
+    function onCharacterVoiceChanged(charName, newVoice = '') {
+        const charKey = String(charName || '').trim();
+        const normVoice = newVoice && String(newVoice).trim() ? ensureWavSuffix(String(newVoice).trim()) : '';
+        console.log(`[MoonVoice] 角色音色变更: "${charKey || '*'}" -> "${normVoice || '(自动分配)'}"，中止旧推理并清理受影响缓存`);
+
+        // 1. 立即中止进行中的后台批量/流式生成任务（避免旧音色任务继续占着侧车锁）
+        cancelInferenceTasks({ abortRunning: true });
+
+        // 2. 若当前正在流式/队列播放且涉及该角色，立即停止旧播放
+        if (currentPlayback && currentPlayback.audio && (!charKey || lastPlayedCharacter === charKey || currentPlayback.playlist)) {
+            currentPlayback.sessionId = 0;
+            if (typeof currentPlayback.stop === 'function') {
+                currentPlayback.stop();
+            } else {
+                try { currentPlayback.audio.pause(); } catch (e) { }
+            }
+            if (currentPlayback.msg) clearPlayingInMessage(currentPlayback.msg);
+            AmbientPlayer.stop();
+            attachBottomProgress(null);
+            if (typeof TTSPlayerWindow?.updatePlayState === 'function') {
+                TTSPlayerWindow.updatePlayState(false);
+            }
+            currentPlayback = createPlaybackState();
+        }
+
+        // 3. 清理 audioCache 中包含该角色的楼层缓存（其他角色台词仍保留在 IndexedDB，秒级复用）
+        Object.keys(audioCache).forEach(mid => {
+            const list = audioCache[mid];
+            if (!Array.isArray(list)) return;
+            const affected = !charKey || list.some(item => String(item?.character || '').trim() === charKey);
+            if (!affected) return;
+            list.forEach(item => {
+                if (item && item.blobUrl) {
+                    try { URL.revokeObjectURL(item.blobUrl); } catch (e) { }
+                }
+            });
+            delete audioCache[mid];
+        });
+
+        // 4. 实时更新正文中对应角色的行内播放/重生成按钮 data-v，避免继续沿用旧音色快照
+        if (charKey) {
+            document.querySelectorAll('.breezetts2-dialogue[data-c], .breezetts2-inline-regen[data-c]').forEach(el => {
+                try {
+                    if (base64ToUtf8(el.dataset.c || '') === charKey) {
+                        el.dataset.v = normVoice;
+                    }
+                } catch (e) { /* 忽略 */ }
+            });
+        }
+    }
 
     function clearMemoryAudioCache() {
         try {
@@ -2717,32 +2822,61 @@ export function onUpdate() {
 
     function fetchWithTimeout(url, options = {}, timeout = 90000) {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), timeout);
+        const extSignal = options && options.signal ? options.signal : null;
+        let onExtAbort = null;
+        if (extSignal) {
+            if (extSignal.aborted) {
+                controller.abort(extSignal.reason);
+            } else {
+                onExtAbort = () => controller.abort(extSignal.reason);
+                extSignal.addEventListener('abort', onExtAbort, { once: true });
+            }
+        }
+        const timeoutId = setTimeout(() => {
+            const err = new Error('请求超时');
+            err.name = 'TimeoutError';
+            controller.abort(err);
+        }, timeout);
         return fetch(url, { ...options, signal: controller.signal })
-            .finally(() => clearTimeout(timeoutId));
+            .finally(() => {
+                clearTimeout(timeoutId);
+                if (extSignal && onExtAbort) {
+                    try { extSignal.removeEventListener('abort', onExtAbort); } catch (e) { }
+                }
+            });
     }
 
     // ==================== NPC 音色自动分配 ====================
     // 大模型会创造新角色，插件自动为它们建条目（音色为空）。原逻辑是所有未绑定角色
     // 共用同一个回退音色；这里改成按角色名确定性分配，让不同 NPC 拿到不同声音。
-    let npcVoicePool = [];   // 缓存：可用于 NPC 的音色（已配逐字稿）
+    const NPC_VOICE_POOL_LS_KEY = 'mv_npc_voice_pool_v1';
+    let npcVoicePool = (() => {
+        try {
+            const raw = localStorage.getItem(NPC_VOICE_POOL_LS_KEY);
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed.filter(v => v && v.id) : [];
+        } catch {
+            return [];
+        }
+    })();   // 缓存：可用于 NPC 的音色（已配逐字稿，支持离线恢复）
 
     async function refreshNpcVoicePool() {
         try {
             const s = getSettings();
             const url = s.voiceListUrl || 'http://127.0.0.1:7881/voices';
-            const res = await fetchWithTimeout(url, { mode: 'cors' });
+            const res = await fetchWithTimeout(url, { mode: 'cors' }, 3500);
             const data = await res.json();
             const list = Array.isArray(data) ? data : (data.voices || []);
             npcVoicePool = list
                 .filter(v => v && typeof v === 'object' && v.ready !== false)
                 .map(v => ({ id: v.filename || v.name, tag: v.tag || '' }))
                 .filter(v => v.id);
+            try { localStorage.setItem(NPC_VOICE_POOL_LS_KEY, JSON.stringify(npcVoicePool)); } catch { /* 忽略 */ }
             npcResolvedCache = {};   // 池子变了，重新分配
             const tagged = npcVoicePool.filter(v => v.tag).length;
             console.log(`[MoonVoice] NPC 音色池已更新: 共 ${npcVoicePool.length} 个，其中有标签 ${tagged} 个`);
         } catch (e) {
-            console.warn('[MoonVoice] 获取 NPC 音色池失败，沿用上次结果:', e);
+            console.warn('[MoonVoice] 获取 NPC 音色池失败，沿用本地缓存:', e);
         }
         return npcVoicePool;
     }
@@ -3011,20 +3145,102 @@ export function onUpdate() {
     }
 
     // 逐字稿是 Breeze 的合成条件之一：改了稿子输出就变，必须换缓存键，
-    // 否则旧音频（用错误逐字稿合成的）会被一直复用。这里按当前音色库实时取值。
-    async function fetchVoiceTranscript(voiceId) {
-        if (!voiceId) return '';
+    // 否则旧音频（用错误逐字稿合成的）会被一直复用。
+    // 同时持久化一份到本地 localStorage，后端断线时也能算出与在线时完全一致的哈希，确保离线可播。
+    const VOICE_TRANSCRIPT_LS_KEY = 'mv_voice_transcript_cache_v1';
+    const VOICE_TRANSCRIPT_TTL_MS = 30000;
+    let voiceTranscriptCache = (() => {
         try {
-            const s = getSettings();
-            const url = s.voiceListUrl || 'http://127.0.0.1:7881/voices';
-            const res = await fetchWithTimeout(url, { mode: 'cors' });
-            const data = await res.json();
-            const list = Array.isArray(data) ? data : (data.voices || []);
-            const hit = list.find(v => v && typeof v === 'object' && (v.filename || v.name) === voiceId);
-            return hit ? (hit.ref_text || '') : '';
+            const raw = localStorage.getItem(VOICE_TRANSCRIPT_LS_KEY);
+            const parsed = raw ? JSON.parse(raw) : null;
+            return (parsed && typeof parsed === 'object') ? parsed : {};
+        } catch {
+            return {};
+        }
+    })();
+    let voiceTranscriptSyncTs = 0;
+    let voiceTranscriptOfflineTs = 0;
+    let voiceTranscriptPending = null;
+
+    function _persistVoiceTranscriptCache() {
+        try {
+            localStorage.setItem(VOICE_TRANSCRIPT_LS_KEY, JSON.stringify(voiceTranscriptCache));
+        } catch { /* 忽略配额异常 */ }
+    }
+
+    async function fetchVoiceTranscript(voiceId, { allowNetwork = true } = {}) {
+        if (!voiceId) return '';
+        const now = Date.now();
+        if (
+            !allowNetwork
+            || (voiceTranscriptSyncTs > 0 && (now - voiceTranscriptSyncTs) < VOICE_TRANSCRIPT_TTL_MS)
+            || (voiceTranscriptOfflineTs > 0 && (now - voiceTranscriptOfflineTs) < 8000)
+        ) {
+            return voiceTranscriptCache[voiceId] || '';
+        }
+        if (!voiceTranscriptPending) {
+            voiceTranscriptPending = (async () => {
+                try {
+                    const s = getSettings();
+                    const url = s.voiceListUrl || 'http://127.0.0.1:7881/voices';
+                    // 2.5 秒短超时：后端离线时快速回退本地缓存，绝不卡死等 90 秒
+                    const res = await fetchWithTimeout(url, { mode: 'cors' }, 2500);
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const data = await res.json();
+                    const list = Array.isArray(data) ? data : (data.voices || []);
+                    const nextMap = { ...voiceTranscriptCache };
+                    for (const v of list) {
+                        if (!v || typeof v !== 'object') continue;
+                        const id = v.filename || v.name;
+                        if (id) nextMap[id] = v.ref_text || '';
+                    }
+                    voiceTranscriptCache = nextMap;
+                    voiceTranscriptSyncTs = Date.now();
+                    voiceTranscriptOfflineTs = 0;
+                    _persistVoiceTranscriptCache();
+                } catch (e) {
+                    voiceTranscriptOfflineTs = Date.now();
+                    console.warn('[MoonVoice] 读取音色逐字稿失败，使用本地持久化缓存以保证离线命中:', e);
+                } finally {
+                    voiceTranscriptPending = null;
+                }
+            })();
+        }
+        await voiceTranscriptPending;
+        return voiceTranscriptCache[voiceId] || '';
+    }
+
+    async function findOfflineFallbackAudio(character, text, voiceId) {
+        const cleanText = String(text || '').trim();
+        if (!cleanText) return null;
+        try {
+            const all = await AudioStorage.getAllAudios();
+            if (!Array.isArray(all) || !all.length) return null;
+            const charKey = String(character || '').trim();
+            const normVoice = voiceId ? ensureWavSuffix(voiceId) : '';
+            const candidates = all.filter(r => r && r.blob && String(r.text || '').trim() === cleanText);
+            if (!candidates.length) return null;
+            const score = (r) => {
+                let s = 0;
+                if (charKey && String(r.character || '').trim() === charKey) s += 4;
+                if (normVoice && r.voice && ensureWavSuffix(r.voice) === normVoice) s += 2;
+                return s;
+            };
+            candidates.sort((a, b) => (score(b) - score(a)) || ((b.timestamp || 0) - (a.timestamp || 0)));
+            const best = candidates[0];
+            return {
+                hash: best.hash,
+                blob: best.blob,
+                character: best.character || character,
+                text: cleanText,
+                voice: best.voice || normVoice,
+                speed: best.speed || 1.0,
+                volume: best.volume || 1.0,
+                isCached: true,
+            };
         } catch (e) {
-            console.warn('[MoonVoice] 读取音色逐字稿失败（不影响合成，只是缓存键少一个维度）:', e);
-            return '';
+            console.warn('[MoonVoice] 离线兜底查缓存失败:', e);
+            return null;
         }
     }
 
@@ -3378,10 +3594,22 @@ export function onUpdate() {
      * 2. 听书模式：若未启用自定义正则，则执行内置硬过滤
      * 3. GAL/RP模式：不执行内置硬过滤，仅清理空白
      */
+    function createTtsCancelError(reason = 'cancelled') {
+        const err = new Error(reason);
+        err.name = 'TtsCancelledError';
+        err.isTtsCancelled = true;
+        return err;
+    }
+
+    function isTtsCancelError(err) {
+        return !!(err && (err.isTtsCancelled || err.name === 'TtsCancelledError'));
+    }
+
     const ttsGenQueue = (() => {
         const highQueue = []; // 点单句 / 重新生成（高优先级插队）
         const lowQueue = [];  // 楼层批量 / 自动推理（低优先级后台任务）
         let running = false;
+        let activeJob = null;
 
         async function drain() {
             if (running) return;
@@ -3389,11 +3617,22 @@ export function onUpdate() {
             try {
                 while (highQueue.length || lowQueue.length) {
                     const job = highQueue.length ? highQueue.shift() : lowQueue.shift();
+                    if (job.controller.signal.aborted) {
+                        job.resolve(null);
+                        continue;
+                    }
+                    activeJob = job;
                     try {
-                        const res = await job.fn();
+                        const res = await job.fn(job.controller.signal);
                         job.resolve(res);
                     } catch (err) {
-                        job.reject(err);
+                        if (job.controller.signal.aborted || isTtsCancelError(err)) {
+                            job.resolve(null);
+                        } else {
+                            job.reject(err);
+                        }
+                    } finally {
+                        if (activeJob === job) activeJob = null;
                     }
                 }
             } finally {
@@ -3401,9 +3640,25 @@ export function onUpdate() {
             }
         }
 
-        function enqueue(fn, priority = 'low') {
+        function cancelLow({ mesId = null, abortRunning = true } = {}) {
+            const targetMesId = mesId != null ? String(mesId) : null;
+            for (let i = lowQueue.length - 1; i >= 0; i--) {
+                const job = lowQueue[i];
+                if (targetMesId !== null && String(job.meta?.mesId ?? '') !== targetMesId) continue;
+                lowQueue.splice(i, 1);
+                try { job.controller.abort(createTtsCancelError('cancelled_in_queue')); } catch (e) { }
+                job.resolve(null);
+            }
+            if (abortRunning && activeJob && activeJob.priority === 'low') {
+                if (targetMesId === null || String(activeJob.meta?.mesId ?? '') === targetMesId) {
+                    try { activeJob.controller.abort(createTtsCancelError('cancelled_running')); } catch (e) { }
+                }
+            }
+        }
+
+        function enqueue(fn, priority = 'low', meta = {}) {
             return new Promise((resolve, reject) => {
-                const job = { fn, resolve, reject };
+                const job = { fn, priority, meta, controller: new AbortController(), resolve, reject };
                 if (priority === 'high') {
                     highQueue.push(job);
                 } else {
@@ -3413,10 +3668,10 @@ export function onUpdate() {
             });
         }
 
-        return { enqueue };
+        return { enqueue, cancelLow };
     })();
 
-    async function ensureAudioRecord({ text, character, voice, allowFetch = true, emotion = null, forceRegen = false, priority = 'low' }) {
+    async function ensureAudioRecord({ text, character, voice, allowFetch = true, emotion = null, forceRegen = false, priority = 'low', mesId = null }) {
         if (!text?.trim()) return null;
         const settings = getSettings();
         const originalText = text;
@@ -3512,7 +3767,7 @@ export function onUpdate() {
         const normVoice = ensureWavSuffix(voice || settings.defaultVoice);
         const speed = parseFloat(settings.speed || 1.0) || 1.0;
         const volume = parseFloat(settings.volume || 1.0) || 1.0;
-        const voiceFp = await fetchVoiceTranscript(normVoice);
+        const voiceFp = await fetchVoiceTranscript(normVoice, { allowNetwork: allowFetch });
         const hash = await generateHash(character || 'Unknown', normVoice, text, speed, volume, emotion, voiceFp);
 
         if (!forceRegen) {
@@ -3521,10 +3776,20 @@ export function onUpdate() {
                 if (cached && cached.blob) {
                     return { hash, blob: cached.blob, character, text, voice: normVoice, speed, volume, isCached: true };
                 }
+                const recentlyOffline = voiceTranscriptOfflineTs > 0 && (Date.now() - voiceTranscriptOfflineTs < 10000);
+                if (recentlyOffline) {
+                    const fallbackRec = await findOfflineFallbackAudio(character, text, normVoice);
+                    if (fallbackRec && fallbackRec.blob) {
+                        return fallbackRec;
+                    }
+                }
             } catch (e) { console.warn('[MoonVoice] 读取缓存失败:', e); }
         }
 
         if (!allowFetch) {
+            if (!forceRegen) {
+                return await findOfflineFallbackAudio(character, text, normVoice);
+            }
             return null;
         }
 
@@ -3544,25 +3809,49 @@ export function onUpdate() {
             console.log(`[MoonVoice] 单句重新生成: seed=${seed}, text=${JSON.stringify(text)}`);
         }
 
-        return await ttsGenQueue.enqueue(async () => {
+        return await ttsGenQueue.enqueue(async (signal) => {
+            if (signal?.aborted) return null;
             try {
                 const res = await fetchWithTimeout(settings.apiUrl, {
                     method: 'POST',
                     mode: 'cors',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload),
+                    signal,
                 });
+                if (signal?.aborted) return null;
                 if (!res.ok) {
                     const errText = await res.text().catch(() => '');
-                    throw new Error(`HTTP ${res.status}${errText || ''}`);
+                    throw new Error(`HTTP ${res.status}${errText ? ' ' + errText : ''}`);
                 }
                 const blob = await res.blob();
+                if (signal?.aborted) return null;
                 const record = { hash, blob, character, text, voice: normVoice, speed, volume, timestamp: Date.now(), isCached: false };
                 AudioStorage.saveAudio(record).catch(e => { console.warn('[MoonVoice] 保存缓存失败:', e); });
                 return record;
             } catch (e) {
+                if (signal?.aborted || isTtsCancelError(e)) {
+                    return null;
+                }
                 console.error('[MoonVoice] TTS API Error:', e);
+                if (e && (e.name === 'AbortError' || e.name === 'TimeoutError')) {
+                    if (!forceRegen) {
+                        const fallbackRec = await findOfflineFallbackAudio(character, text, normVoice);
+                        if (fallbackRec && fallbackRec.blob) {
+                            console.log('[MoonVoice] 后端连接超时，已命中本地兜底音频缓存:', text.slice(0, 20));
+                            return fallbackRec;
+                        }
+                    }
+                    throw new Error('生成超时，后端可能仍在处理上一条语音，请稍后重试');
+                }
                 if (e instanceof TypeError || (e.message && (e.message.includes('Failed to fetch') || e.message.includes('NetworkError')))) {
+                    if (!forceRegen) {
+                        const fallbackRec = await findOfflineFallbackAudio(character, text, normVoice);
+                        if (fallbackRec && fallbackRec.blob) {
+                            console.log('[MoonVoice] 后端离线，已命中本地兜底音频缓存:', text.slice(0, 20));
+                            return fallbackRec;
+                        }
+                    }
                     if (forceRegen) {
                         throw new Error('后端离线或无法连接，无法重新生成语音');
                     }
@@ -3571,7 +3860,7 @@ export function onUpdate() {
                 }
                 throw e;
             }
-        }, priority);
+        }, priority, { mesId, character });
     }
 
     async function playSingleLine(text, voiceFile, character, context) {
@@ -3584,37 +3873,16 @@ export function onUpdate() {
         const encT = ctx.encT || utf8ToBase64(text);
         const encC = ctx.encC || utf8ToBase64(character || '');
 
-        let finalVoice = voiceFile;
-        if (!finalVoice) {
-            const voiceMap = getVoiceMap();
-            if (character && voiceMap[character]) {
-                finalVoice = voiceMap[character];
-                console.log(`[MoonVoice] 使用绑定语音: 角色="${character}" -> "${finalVoice}"`);
-            } else {
-                // 旁白或未绑定角色：先尝试 NPC 自动分配，再回退到卡片首个音频
-                // ctx.voiceTag 由行内 span 的 data-g 带过来（见 injectInlineButtons）
-                const npcVoice = resolveNpcVoice(character, ctx.voiceTag);
-                const cardVoices = Object.values(voiceMap).filter(Boolean);
-                if (npcVoice) {
-                    finalVoice = npcVoice;
-                    console.log(`[MoonVoice] 角色 "${character}" 未绑定 -> 自动分配: "${finalVoice}"`);
-                } else if (cardVoices.length > 0) {
-                    finalVoice = cardVoices[0];
-                    console.log(`[MoonVoice] 角色 "${character}" 未绑定，回退到卡片首个音频: "${finalVoice}"`);
-                } else {
-                    // 卡片完全没绑定任何音频，才使用默认语音
-                    finalVoice = getSettings().defaultVoice;
-                    console.log(`[MoonVoice] 当前卡片无任何绑定音频，使用全局默认: "${finalVoice}"`);
-                }
-            }
-        } else {
-        }
+        // 始终优先读取角色最新绑定的音色，避免正文按钮 data-v 残留旧音色快照
+        let finalVoice = resolveLiveVoiceForCharacter(character, voiceFile, ctx.voiceTag);
 
         const forceRegen = Boolean(ctx.forceRegen);
         const mesId = ctx.mesId || (msg ? getMessageId(msg) : null);
         if (!forceRegen && mesId && audioCache[mesId]) {
             const cleanText = text.trim();
-            const recordInCache = audioCache[mesId].find(r => r.text === cleanText);
+            const recordInCache = audioCache[mesId].find(r =>
+                r.text === cleanText && (!r.voice || ensureWavSuffix(r.voice) === finalVoice)
+            );
             if (recordInCache && recordInCache.blobUrl) {
                 playAudioFromRecord({ blobUrl: recordInCache.blobUrl, msg, encT, encC, character, text: cleanText, volume: ctx.volume, scene, emotion });
                 return;
@@ -3624,11 +3892,11 @@ export function onUpdate() {
         let record;
         setLineGenerating(msg, encT, encC, true);
         try {
-            record = await ensureAudioRecord({ text, character, voice: finalVoice, allowFetch, emotion, forceRegen, priority: 'high' });
+            record = await ensureAudioRecord({ text, character, voice: finalVoice, allowFetch, emotion, forceRegen, priority: 'high', mesId });
             if (!record) return;
             markLineRegenReady(msg, encT, encC);
         } catch (e) {
-            if (window.toastr) window.toastr.error('TTS失败: ' + e.message);
+            if (!isTtsCancelError(e) && window.toastr) window.toastr.error('TTS失败: ' + e.message);
             return;
         } finally {
             setLineGenerating(msg, encT, encC, false);
@@ -3647,6 +3915,7 @@ export function onUpdate() {
                 }
                 recordInCache.blobUrl = url;
                 recordInCache.hash = record.hash;
+                recordInCache.voice = record.voice;
                 shouldRevoke = false;
             }
         }
@@ -3984,12 +4253,18 @@ export function onUpdate() {
         addInput.onkeydown = (e) => { if (e.key === 'Enter') doAdd(); };
 
         modal.querySelector('#breezetts2-save').onclick = () => {
+            const changedChars = [];
             modal.querySelectorAll('.breezetts2-voice-input').forEach(input => {
                 const char = input.dataset.char;
                 let val = input.value.trim();
-                voiceMap[char] = val ? ensureWavSuffix(val) : "";
+                const nextVal = val ? ensureWavSuffix(val) : "";
+                if ((voiceMap[char] || '') !== nextVal) {
+                    changedChars.push({ char, val: nextVal });
+                }
+                voiceMap[char] = nextVal;
             });
             saveSettings();
+            changedChars.forEach(({ char, val }) => onCharacterVoiceChanged(char, val));
             if (window.toastr) window.toastr.success('已保存');
             modal.remove();
             refreshAllMessages();
@@ -4138,13 +4413,15 @@ export function onUpdate() {
             container.querySelectorAll('.breezetts2-voice-input').forEach(input => {
                 input.onchange = () => {
                     const char = input.dataset.char;
-                    voiceMap[char] = input.value.trim();
+                    const nextVal = input.value.trim();
+                    voiceMap[char] = nextVal ? ensureWavSuffix(nextVal) : '';
                     const sel = container.querySelector(`.breezetts2-voice-select[data-char="${char}"]`);
                     if (sel) {
-                        const opt = [...sel.options].find(o => o.value === input.value.trim());
+                        const opt = [...sel.options].find(o => o.value === voiceMap[char]);
                         if (opt) sel.value = opt.value;
                     }
                     saveSettings();
+                    onCharacterVoiceChanged(char, voiceMap[char]);
                 };
             });
 
@@ -4368,6 +4645,7 @@ export function onUpdate() {
                             syncText(char);
                             updateDuplicateWarning();
                             saveSettings();
+                            onCharacterVoiceChanged(char, val);
                         };
                     });
                 })
@@ -5870,10 +6148,13 @@ export function onUpdate() {
         return { show, hide, updateProgress, updatePlayState, updateInfo };
     })();
 
-    async function streamInferAndPlay(msg, lines, triggerBtn, isSilent) {
+    async function streamInferAndPlay(msg, lines, triggerBtn, isSilent, { inferEpoch, gEpoch, onFinish } = {}) {
         const settings = getSettings();
         const mesId = getMessageId(msg);
-        if (!mesId) return [];
+        if (!mesId) {
+            if (typeof onFinish === 'function') onFinish();
+            return [];
+        }
         const list = [];
         const skipCount = settings.streamingSkipCount || 1;
         let currentInferIndex = 0; let currentPlayIndex = 0;
@@ -5885,6 +6166,11 @@ export function onUpdate() {
         let pendingGapFrom = null;
         let pendingGapPrevChar = null;
         const sessionId = Date.now();
+        const isStillValid = () => (
+            inferEpoch == null
+                ? (inferenceLocks.has(mesId) && (!msg || msg.isConnected))
+                : (isInferActive(mesId, inferEpoch, gEpoch) && (!msg || msg.isConnected))
+        );
 
         const playNextAudio = async () => {
             const waitForContent = () => {
@@ -5997,30 +6283,54 @@ export function onUpdate() {
         };
 
         const inferLoop = async () => {
-            while (currentInferIndex < lines.length) {
-                if (!inferenceLocks.has(mesId) || (msg && !msg.isConnected)) {
-                    return;
-                }
-                const line = lines[currentInferIndex];
-                if (!line.voice) { currentInferIndex++; continue; }
-                const lineEncT = utf8ToBase64(line.text);
-                const lineEncC = utf8ToBase64(line.character || '');
-                setLineGenerating(msg, lineEncT, lineEncC, true);
-                try {
-                    const record = await ensureAudioRecord({ text: line.text, character: line.character, voice: line.voice, emotion: line.emotion, priority: 'low' });
-                    if (!record) { currentInferIndex++; continue; }
-                    markLineRegenReady(msg, lineEncT, lineEncC);
-                    const blobUrl = URL.createObjectURL(record.blob);
-                    const newItem = { text: line.text, character: line.character, scene: line.scene || null, voice: line.voice, hash: record.hash, blobUrl };
-                    list.push(newItem);
-                    audioCache[mesId] = list;
-                    if (window.toastr && !isSilent) {
-                        const progress = Math.round(((currentInferIndex + 1) / lines.length) * 100);
-                        const msg = `推理进度: ${currentInferIndex + 1}/${lines.length} (${progress}%)`;
-                        try { window.toastr.info(msg); } catch (e) { console.warn('[MoonVoice] 弹窗通知失败:', e); }
+            try {
+                while (currentInferIndex < lines.length) {
+                    if (!isStillValid()) {
+                        return;
                     }
-                    if (list.length >= skipCount && !isPlaying) {
-                        isPlaying = true; currentPlayIndex = 0; currentPlayback.sessionId = sessionId;
+                    const line = lines[currentInferIndex];
+                    const liveVoice = resolveLiveVoiceForCharacter(line.character, line.voice, line.voiceTag);
+                    if (!liveVoice) { currentInferIndex++; continue; }
+                    const lineEncT = utf8ToBase64(line.text);
+                    const lineEncC = utf8ToBase64(line.character || '');
+                    setLineGenerating(msg, lineEncT, lineEncC, true);
+                    try {
+                        const record = await ensureAudioRecord({ text: line.text, character: line.character, voice: liveVoice, emotion: line.emotion, priority: 'low', mesId });
+                        if (!isStillValid()) return;
+                        if (!record) { currentInferIndex++; continue; }
+                        markLineRegenReady(msg, lineEncT, lineEncC);
+                        const blobUrl = URL.createObjectURL(record.blob);
+                        const newItem = { text: line.text, character: line.character, scene: line.scene || null, voice: record.voice || liveVoice, hash: record.hash, blobUrl };
+                        list.push(newItem);
+                        audioCache[mesId] = list;
+                        if (window.toastr && !isSilent) {
+                            const progress = Math.round(((currentInferIndex + 1) / lines.length) * 100);
+                            const msgText = `推理进度: ${currentInferIndex + 1}/${lines.length} (${progress}%)`;
+                            try { window.toastr.info(msgText); } catch (e) { console.warn('[MoonVoice] 弹窗通知失败:', e); }
+                        }
+                        if (list.length >= skipCount && !isPlaying) {
+                            isPlaying = true; currentPlayIndex = 0; currentPlayback.sessionId = sessionId;
+                            currentPlayback.controller = {
+                                pause: () => { if (currentAudio) currentAudio.pause(); AmbientPlayer.pause(); },
+                                play: () => { if (currentAudio) currentAudio.play(); AmbientPlayer.resume(); },
+                                seek: (percent) => {
+                                    const targetTime = list.length * percent;
+                                    const targetIndex = Math.min(Math.floor(targetTime), list.length - 1);
+                                    if (targetIndex === currentPlayIndex && currentAudio) { currentAudio.currentTime = targetTime - targetIndex; }
+                                    else { currentPlayIndex = targetIndex; playNextAudio(); }
+                                }
+                            };
+                            TTSPlayerWindow.show(msg, currentPlayback.controller);
+                            playNextAudio();
+                        }
+                    } catch (e) {
+                        if (!isTtsCancelError(e)) console.error('[MoonVoice] 流式推理失败:', e);
+                    } finally {
+                        setLineGenerating(msg, lineEncT, lineEncC, false);
+                    }
+                    currentInferIndex++;
+                    if (currentInferIndex >= lines.length && !isPlaying && list.length > 0 && isStillValid()) {
+                        inferDone = true; isPlaying = true; currentPlayIndex = 0; currentPlayback.sessionId = sessionId;
                         currentPlayback.controller = {
                             pause: () => { if (currentAudio) currentAudio.pause(); AmbientPlayer.pause(); },
                             play: () => { if (currentAudio) currentAudio.play(); AmbientPlayer.resume(); },
@@ -6034,25 +6344,11 @@ export function onUpdate() {
                         TTSPlayerWindow.show(msg, currentPlayback.controller);
                         playNextAudio();
                     }
-                } catch (e) { console.error('[MoonVoice] 流式推理失败:', e); } finally { setLineGenerating(msg, lineEncT, lineEncC, false); }
-                currentInferIndex++;
-                if (currentInferIndex >= lines.length && !isPlaying && list.length > 0) {
-                    inferDone = true; isPlaying = true; currentPlayIndex = 0; currentPlayback.sessionId = sessionId;
-                    currentPlayback.controller = {
-                        pause: () => { if (currentAudio) currentAudio.pause(); AmbientPlayer.pause(); },
-                        play: () => { if (currentAudio) currentAudio.play(); AmbientPlayer.resume(); },
-                        seek: (percent) => {
-                            const targetTime = list.length * percent;
-                            const targetIndex = Math.min(Math.floor(targetTime), list.length - 1);
-                            if (targetIndex === currentPlayIndex && currentAudio) { currentAudio.currentTime = targetTime - targetIndex; }
-                            else { currentPlayIndex = targetIndex; playNextAudio(); }
-                        }
-                    };
-                    TTSPlayerWindow.show(msg, currentPlayback.controller);
-                    playNextAudio();
                 }
+            } finally {
+                inferDone = true;
+                if (typeof onFinish === 'function') onFinish();
             }
-            inferDone = true;
         };
         inferLoop();
         return list;
@@ -6073,6 +6369,10 @@ export function onUpdate() {
             return audioCache[mesId] || [];
         }
         inferenceLocks.add(mesId);
+        const myGlobalEpoch = globalInferEpoch;
+        const myEpoch = (mesInferEpochs.get(mesId) || 0) + 1;
+        mesInferEpochs.set(mesId, myEpoch);
+
         let iconEl = null; let originalIconClass = '';
         if (triggerBtn) {
             triggerBtn.classList.add('disabled');
@@ -6082,7 +6382,26 @@ export function onUpdate() {
             const inferBtn = msg.querySelector('.breezetts2-infer');
             if (inferBtn) inferBtn.classList.add('breezetts2-inferring');
         }
+
+        let cleanedUp = false;
+        const cleanupLockAndUi = () => {
+            if (cleanedUp) return;
+            cleanedUp = true;
+            if (mesInferEpochs.get(mesId) === myEpoch) {
+                mesInferEpochs.delete(mesId);
+                inferenceLocks.delete(mesId);
+            }
+            if (triggerBtn) {
+                triggerBtn.classList.remove('disabled');
+                if (iconEl && originalIconClass) { iconEl.className = originalIconClass; }
+            } else {
+                const inferBtn = msg.querySelector('.breezetts2-infer');
+                if (inferBtn) inferBtn.classList.remove('breezetts2-inferring');
+            }
+        };
+
         const settings = getSettings();
+        let handoffToStream = false;
         try {
             const lines = collectVNLinesFromMessage(msg);
             const list = [];
@@ -6102,34 +6421,45 @@ export function onUpdate() {
             if (settings.streamingPlay) {
                 const skipCount = settings.streamingSkipCount || 1;
                 if (window.toastr && !isSilent) { window.toastr.info(`流式推理播放模式已启用（每推理 ${skipCount} 句后开始播放）`); }
-                return await streamInferAndPlay(msg, lines, triggerBtn, isSilent);
+                handoffToStream = true;
+                return await streamInferAndPlay(msg, lines, triggerBtn, isSilent, {
+                    inferEpoch: myEpoch,
+                    gEpoch: myGlobalEpoch,
+                    onFinish: cleanupLockAndUi,
+                });
             }
 
             for (const line of lines) {
+                if (!isInferActive(mesId, myEpoch, myGlobalEpoch) || (msg && !msg.isConnected)) {
+                    break;
+                }
+                const liveVoice = resolveLiveVoiceForCharacter(line.character, line.voice, line.voiceTag);
                 const lineEncT = utf8ToBase64(line.text);
                 const lineEncC = utf8ToBase64(line.character || '');
                 setLineGenerating(msg, lineEncT, lineEncC, true);
                 try {
-                    if (!line.voice) continue;
-                    const record = await ensureAudioRecord({ text: line.text, character: line.character, voice: line.voice, emotion: line.emotion, priority: 'low' });
+                    if (!liveVoice) continue;
+                    const record = await ensureAudioRecord({ text: line.text, character: line.character, voice: liveVoice, emotion: line.emotion, priority: 'low', mesId });
+                    if (!isInferActive(mesId, myEpoch, myGlobalEpoch)) break;
                     if (!record) continue;
                     markLineRegenReady(msg, lineEncT, lineEncC);
                     const blobUrl = URL.createObjectURL(record.blob);
-                    list.push({ text: line.text, character: line.character, scene: line.scene || null, voice: line.voice, hash: record.hash, blobUrl });
-                } catch (e) { console.error('[MoonVoice] 单句推理失败:', e); } finally {
+                    list.push({ text: line.text, character: line.character, scene: line.scene || null, voice: record.voice || liveVoice, hash: record.hash, blobUrl });
+                } catch (e) {
+                    if (!isTtsCancelError(e)) console.error('[MoonVoice] 单句推理失败:', e);
+                } finally {
                     setLineGenerating(msg, lineEncT, lineEncC, false);
                 }
             }
-            audioCache[mesId] = list;
-            return list;
+            if (isInferActive(mesId, myEpoch, myGlobalEpoch)) {
+                audioCache[mesId] = list;
+                return list;
+            }
+            list.forEach(item => { if (item?.blobUrl) { try { URL.revokeObjectURL(item.blobUrl); } catch (e) { } } });
+            return [];
         } finally {
-            inferenceLocks.delete(mesId);
-            if (triggerBtn) {
-                triggerBtn.classList.remove('disabled');
-                if (iconEl && originalIconClass) { iconEl.className = originalIconClass; }
-            } else {
-                const inferBtn = msg.querySelector('.breezetts2-infer');
-                if (inferBtn) inferBtn.classList.remove('breezetts2-inferring');
+            if (!handoffToStream) {
+                cleanupLockAndUi();
             }
         }
     }
@@ -7203,6 +7533,7 @@ export function onUpdate() {
                 const refreshBtn = document.getElementById('breezetts2-refresh-voices');
                 if (refreshBtn) refreshBtn.click();
             },
+            onCharacterVoiceChanged,
         }, html);
         if (!panel) return;
 
@@ -9908,7 +10239,7 @@ export function onUpdate() {
                         });
                         delete audioCache[targetId];
                     }
-                    inferenceLocks.delete(targetId);
+                    cancelInferenceTasks({ mesId: targetId, abortRunning: true });
                     lastAutoTriggeredSig.delete(targetId);
                 }
                 if (msg) {
@@ -10160,7 +10491,7 @@ export function onUpdate() {
                     AmbientPlayer.stop();
                     TTSPlayerWindow.hide();
                     attachBottomProgress(null);
-                    inferenceLocks.clear();
+                    cancelInferenceTasks({ abortRunning: true });
                     handleChatChangedVoiceHistory();
                     document.querySelectorAll('.mes_text').forEach(mt => {
                         delete mt.dataset.mvParaInjected;
@@ -11447,6 +11778,17 @@ export function onUpdate() {
 
             const span = e.target?.closest?.('.breezetts2-dialogue');
             if (!span) return;
+            if (Date.now() < _inlineSuppressClickUntil) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+            }
+            if (span.classList.contains('mv-save-blur')) {
+                e.preventDefault();
+                e.stopPropagation();
+                dismissInlineSaveOverlay();
+                return;
+            }
             e.stopPropagation();
             SceneVfx.resumeAudio();
             const msgEl = span.closest('.mes');
@@ -11487,6 +11829,401 @@ export function onUpdate() {
                 scene: span.dataset.s || null,
                 voiceTag,
             });
+        });
+
+        setupInlineLongPressSave();
+    }
+
+    // ==================== 正文长按保存单条音频（三端适配） ====================
+    let _inlineSuppressClickUntil = 0;
+    let _inlineSaveOverlayEl = null;
+    let _inlineSaveActiveSpan = null;
+    let _inlineSaveBusy = false;
+
+    function buildSavedAudioFilename(character, text, blob) {
+        const safeChar = String(character || '角色').replace(/[\\/:*?"<>|\r\n\t]+/g, '').trim().slice(0, 12) || '角色';
+        const safeText = String(text || '语音').replace(/[\\/:*?"<>|\r\n\t\s]+/g, '').slice(0, 14) || '语音';
+        const mime = String(blob?.type || '').toLowerCase();
+        const ext = mime.includes('mpeg') || mime.includes('mp3') ? 'mp3'
+            : mime.includes('ogg') ? 'ogg'
+                : 'wav';
+        const stamp = String(Date.now()).slice(-6);
+        return `${safeChar}_${safeText}_${stamp}.${ext}`;
+    }
+
+    function _triggerAnchorDownload(href, filename) {
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = filename;
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => { try { a.remove(); } catch { } }, 1500);
+    }
+
+    function _blobToDataUrl(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    function _getTauriGlobal() {
+        const candidates = [window];
+        try { if (window.parent && window.parent !== window) candidates.push(window.parent); } catch { }
+        try { if (window.top && window.top !== window) candidates.push(window.top); } catch { }
+        for (const w of candidates) {
+            try {
+                if (w && w.__TAURI__) return w.__TAURI__;
+            } catch { }
+        }
+        return null;
+    }
+
+    async function saveAudioBlobToDevice(blob, filename) {
+        if (!blob) throw new Error('音频数据为空');
+        const mime = blob.type || 'audio/wav';
+        const isTT = detectTauriTavern();
+        const ua = String(navigator?.userAgent || '');
+        const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+        const isIOS = /iPhone|iPad|iPod/i.test(ua);
+
+        const tryNativeShare = async () => {
+            if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || typeof File === 'undefined') {
+                return false;
+            }
+            const file = new File([blob], filename, { type: mime });
+            if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+                return false;
+            }
+            try {
+                await navigator.share({ files: [file], title: filename });
+                return true;
+            } catch (err) {
+                if (err && err.name === 'AbortError') return 'cancelled';
+                console.warn('[MoonVoice] navigator.share 保存失败，尝试降级:', err);
+                return false;
+            }
+        };
+
+        // 1. TT酒馆（TauriTavern）
+        if (isTT) {
+            // 梯队 1：探测 Tauri 原生保存接口
+            try {
+                const tauri = _getTauriGlobal();
+                const saveDialog = tauri?.dialog?.save;
+                const writeBin = tauri?.fs?.writeBinaryFile || tauri?.fs?.writeFile;
+                if (typeof saveDialog === 'function' && typeof writeBin === 'function') {
+                    const targetPath = await saveDialog({
+                        defaultPath: filename,
+                        filters: [{ name: 'Audio', extensions: [filename.split('.').pop() || 'wav'] }],
+                    });
+                    if (!targetPath) return 'cancelled';
+                    const bytes = new Uint8Array(await blob.arrayBuffer());
+                    await writeBin(targetPath, bytes);
+                    return 'saved';
+                }
+            } catch (err) {
+                console.warn('[MoonVoice] Tauri 原生保存不可用，尝试系统分享面板:', err);
+            }
+
+            // 梯队 2：Android/iOS WebView 系统原生分享（可存本地文件管理器/发微信）
+            const shared = await tryNativeShare();
+            if (shared === 'cancelled') return 'cancelled';
+            if (shared === true) return 'shared';
+
+            // 梯队 3：Data URL 兜底下载（规避 WebView 吞掉 blob: URL）
+            const dataUrl = await _blobToDataUrl(blob);
+            _triggerAnchorDownload(dataUrl, filename);
+            return 'fallback_download';
+        }
+
+        // 2. 普通酒馆移动端（手机浏览器）
+        if (isMobile) {
+            if (isIOS) {
+                const shared = await tryNativeShare();
+                if (shared === 'cancelled') return 'cancelled';
+                if (shared === true) return 'shared';
+            }
+            const blobUrl = URL.createObjectURL(blob);
+            try {
+                _triggerAnchorDownload(blobUrl, filename);
+                return 'saved';
+            } finally {
+                setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch { } }, 15000);
+            }
+        }
+
+        // 3. 电脑端（PC 浏览器 / 桌面端）
+        const blobUrl = URL.createObjectURL(blob);
+        try {
+            _triggerAnchorDownload(blobUrl, filename);
+            return 'saved';
+        } finally {
+            setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch { } }, 15000);
+        }
+    }
+
+    function dismissInlineSaveOverlay() {
+        if (_inlineSaveBusy) return;
+        if (_inlineSaveActiveSpan) {
+            _inlineSaveActiveSpan.classList.remove('mv-save-blur');
+            _inlineSaveActiveSpan = null;
+        }
+        if (_inlineSaveOverlayEl) {
+            _inlineSaveOverlayEl.classList.remove('visible');
+        }
+    }
+
+    function _ensureInlineSaveOverlay() {
+        if (_inlineSaveOverlayEl && _inlineSaveOverlayEl.isConnected) return _inlineSaveOverlayEl;
+        const el = document.createElement('div');
+        el.id = 'mv-inline-save-overlay';
+        el.className = 'mv-inline-save-overlay';
+        el.innerHTML = `<button type="button" class="mv-inline-save-btn"><span class="mv-inline-save-ico">${mvIcon('download')}</span><span class="mv-inline-save-label">保存音频</span></button>`;
+        document.body.appendChild(el);
+        _inlineSaveOverlayEl = el;
+        return el;
+    }
+
+    function _positionInlineSaveOverlay(span, overlay) {
+        if (!span || !overlay) return;
+        const rect = span.getBoundingClientRect();
+        if (!rect || (rect.width === 0 && rect.height === 0)) return;
+        const vw = window.innerWidth || document.documentElement.clientWidth || 360;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 640;
+        const btnW = Math.max(overlay.offsetWidth || 116, 108);
+        const btnH = Math.max(overlay.offsetHeight || 34, 34);
+        let cx = rect.left + rect.width / 2;
+        let cy = rect.top + rect.height / 2;
+        cx = Math.max(btnW / 2 + 12, Math.min(vw - btnW / 2 - 12, cx));
+        cy = Math.max(btnH / 2 + 12, Math.min(vh - btnH / 2 - 12, cy));
+        overlay.style.left = `${Math.round(cx)}px`;
+        overlay.style.top = `${Math.round(cy)}px`;
+        const accent = span.style.getPropertyValue('--breezetts2-inline-accent');
+        if (accent) overlay.style.setProperty('--mv-save-accent', accent);
+        else overlay.style.removeProperty('--mv-save-accent');
+    }
+
+    async function _resolveCachedBlobForSpan(span) {
+        const text = base64ToUtf8(span.dataset.t || '');
+        const character = base64ToUtf8(span.dataset.c || '');
+        const voiceTag = span.dataset.g ? base64ToUtf8(span.dataset.g) : '';
+        const emotion = span.dataset.e || null;
+        const msgEl = span.closest('.mes');
+        const mesId = msgEl ? getMessageId(msgEl) : null;
+        const liveVoice = resolveLiveVoiceForCharacter(character, span.dataset.v || '', voiceTag);
+
+        if (mesId && Array.isArray(audioCache[mesId])) {
+            const cleanText = text.trim();
+            const hit = audioCache[mesId].find(r =>
+                r && r.text === cleanText && r.blobUrl && (!r.voice || ensureWavSuffix(r.voice) === liveVoice)
+            );
+            if (hit) {
+                try {
+                    const resp = await fetch(hit.blobUrl);
+                    if (resp.ok) {
+                        const blob = await resp.blob();
+                        if (blob && blob.size > 0) return { blob, text, character, voice: liveVoice, emotion, msgEl, mesId };
+                    }
+                } catch { /* 回退 IndexedDB */ }
+            }
+        }
+
+        const rec = await ensureAudioRecord({
+            text,
+            character,
+            voice: liveVoice,
+            allowFetch: false,
+            emotion,
+            forceRegen: false,
+            priority: 'high',
+            mesId,
+        });
+        return {
+            blob: rec?.blob || null,
+            text,
+            character,
+            voice: liveVoice,
+            emotion,
+            msgEl,
+            mesId,
+        };
+    }
+
+    function _openInlineSaveOverlay(span) {
+        if (!span || !span.isConnected) return;
+        if (_inlineSaveActiveSpan && _inlineSaveActiveSpan !== span) {
+            _inlineSaveActiveSpan.classList.remove('mv-save-blur');
+        }
+        _inlineSaveActiveSpan = span;
+        span.classList.add('mv-save-blur');
+
+        const overlay = _ensureInlineSaveOverlay();
+        const btn = overlay.querySelector('.mv-inline-save-btn');
+        const labelEl = overlay.querySelector('.mv-inline-save-label');
+
+        // 先根据行内状态快速预判文案，再异步用真实缓存精确校准
+        const msgEl = span.closest('.mes');
+        const encT = span.dataset.t || '';
+        const encC = span.dataset.c || '';
+        const regenSelector = `.breezetts2-inline-regen[data-t="${encT}"]` + (encC ? `[data-c="${encC}"]` : '');
+        const hasReadyHint = !!(msgEl && msgEl.querySelector(`${regenSelector}.ready`));
+        if (labelEl) labelEl.textContent = hasReadyHint ? '保存音频' : '生成并保存';
+        if (btn) btn.disabled = false;
+
+        overlay.classList.add('visible');
+        _positionInlineSaveOverlay(span, overlay);
+        requestAnimationFrame(() => _positionInlineSaveOverlay(span, overlay));
+
+        let cachedPromise = _resolveCachedBlobForSpan(span);
+        cachedPromise.then(info => {
+            if (_inlineSaveActiveSpan !== span || _inlineSaveBusy) return;
+            if (labelEl) labelEl.textContent = info?.blob ? '保存音频' : '生成并保存';
+            _positionInlineSaveOverlay(span, overlay);
+        }).catch(() => { });
+
+        if (btn) {
+            btn.onclick = async (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (_inlineSaveBusy) return;
+                _inlineSaveBusy = true;
+                btn.disabled = true;
+                try {
+                    const info = await cachedPromise;
+                    let blob = info?.blob || null;
+                    if (!blob) {
+                        if (labelEl) labelEl.textContent = '生成中...';
+                        _positionInlineSaveOverlay(span, overlay);
+                        await preemptIllusForUserVoice();
+                        setLineGenerating(info.msgEl, encT, encC, true);
+                        try {
+                            const rec = await ensureAudioRecord({
+                                text: info.text,
+                                character: info.character,
+                                voice: info.voice,
+                                allowFetch: true,
+                                emotion: info.emotion,
+                                forceRegen: false,
+                                priority: 'high',
+                                mesId: info.mesId,
+                            });
+                            if (!rec || !rec.blob) {
+                                if (window.toastr) window.toastr.warning('未能生成音频，请检查后端连接');
+                                return;
+                            }
+                            blob = rec.blob;
+                            markLineRegenReady(info.msgEl, encT, encC);
+                        } finally {
+                            setLineGenerating(info.msgEl, encT, encC, false);
+                        }
+                    }
+                    if (labelEl) labelEl.textContent = '保存中...';
+                    const filename = buildSavedAudioFilename(info.character, info.text, blob);
+                    const result = await saveAudioBlobToDevice(blob, filename);
+                    if (result === 'saved') {
+                        if (window.toastr) window.toastr.success(`已保存音频：${filename}`);
+                    } else if (result === 'shared') {
+                        if (window.toastr) window.toastr.success('已调起系统分享/保存面板');
+                    } else if (result === 'fallback_download') {
+                        if (window.toastr) window.toastr.info(`已尝试保存 ${filename}（若 TT 酒馆拦截下载，请在系统面板或浏览器中保存）`);
+                    }
+                } catch (err) {
+                    if (!isTtsCancelError(err) && window.toastr) {
+                        window.toastr.error('保存音频失败: ' + (err?.message || err));
+                    }
+                } finally {
+                    _inlineSaveBusy = false;
+                    btn.disabled = false;
+                    dismissInlineSaveOverlay();
+                }
+            };
+        }
+    }
+
+    function setupInlineLongPressSave() {
+        const chatEl = document.getElementById('chat') || document.body;
+        if (!chatEl || chatEl.dataset.mvLongPressSaveBound === '1') return;
+        chatEl.dataset.mvLongPressSaveBound = '1';
+
+        const LONG_PRESS_MS = 480;
+        const MOVE_TOLERANCE_PX = 10;
+        let timer = null;
+        let startX = 0;
+        let startY = 0;
+        let pressingSpan = null;
+        let activePointerId = null;
+
+        const clearPress = () => {
+            if (timer) { clearTimeout(timer); timer = null; }
+            pressingSpan = null;
+            activePointerId = null;
+        };
+
+        chatEl.addEventListener('pointerdown', (e) => {
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            if (e.target?.closest?.('.breezetts2-inline-regen')) return;
+            const span = e.target?.closest?.('.breezetts2-dialogue');
+            if (!span) return;
+            clearPress();
+            pressingSpan = span;
+            activePointerId = e.pointerId;
+            startX = e.clientX;
+            startY = e.clientY;
+            timer = setTimeout(() => {
+                const targetSpan = pressingSpan;
+                clearPress();
+                if (!targetSpan || !targetSpan.isConnected) return;
+                _inlineSuppressClickUntil = Date.now() + 500;
+                try { if (typeof navigator?.vibrate === 'function') navigator.vibrate(15); } catch { }
+                _openInlineSaveOverlay(targetSpan);
+            }, LONG_PRESS_MS);
+        }, { passive: true });
+
+        chatEl.addEventListener('pointermove', (e) => {
+            if (!timer || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+            const dx = Math.abs(e.clientX - startX);
+            const dy = Math.abs(e.clientY - startY);
+            if (dx > MOVE_TOLERANCE_PX || dy > MOVE_TOLERANCE_PX) {
+                clearPress();
+            }
+        }, { passive: true });
+
+        chatEl.addEventListener('pointerup', clearPress, { passive: true });
+        chatEl.addEventListener('pointercancel', clearPress, { passive: true });
+
+        // 仅在语音台词 span 上屏蔽系统长按菜单，不影响旁白正常选字复制
+        chatEl.addEventListener('contextmenu', (e) => {
+            const span = e.target?.closest?.('.breezetts2-dialogue');
+            if (!span) return;
+            e.preventDefault();
+        });
+
+        document.addEventListener('pointerdown', (e) => {
+            if (!_inlineSaveActiveSpan || _inlineSaveBusy) return;
+            if (_inlineSaveOverlayEl && _inlineSaveOverlayEl.contains(e.target)) return;
+            if (_inlineSaveActiveSpan.contains(e.target)) return;
+            dismissInlineSaveOverlay();
+        }, true);
+
+        window.addEventListener('scroll', () => {
+            if (_inlineSaveActiveSpan && !_inlineSaveBusy) dismissInlineSaveOverlay();
+        }, true);
+
+        window.addEventListener('resize', () => {
+            if (_inlineSaveActiveSpan && _inlineSaveOverlayEl) {
+                _positionInlineSaveOverlay(_inlineSaveActiveSpan, _inlineSaveOverlayEl);
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && _inlineSaveActiveSpan) {
+                dismissInlineSaveOverlay();
+            }
         });
     }
 

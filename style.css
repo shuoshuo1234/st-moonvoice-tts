@@ -9219,3 +9219,94 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     backface-visibility: hidden;
     transform: translateZ(0);
 }
+
+/* === 正文语音长按模糊 + 视觉中心保存音频浮层 === */
+.breezetts2-dialogue {
+    -webkit-touch-callout: none;
+}
+
+.breezetts2-dialogue-inner,
+.breezetts2-kaomoji-stage {
+    transition: filter 0.22s ease, opacity 0.22s ease;
+}
+
+.breezetts2-dialogue.mv-save-blur .breezetts2-dialogue-inner,
+.breezetts2-dialogue.mv-save-blur .breezetts2-kaomoji-stage {
+    filter: blur(4px);
+    opacity: 0.42;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+body[data-breezetts2-inline-scroll="true"] .breezetts2-dialogue.mv-save-blur .breezetts2-dialogue-inner {
+    animation-play-state: paused !important;
+}
+
+.mv-inline-save-overlay {
+    position: fixed;
+    left: -9999px;
+    top: -9999px;
+    z-index: 99999;
+    transform: translate(-50%, -50%) scale(0.92);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+.mv-inline-save-overlay.visible {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+    pointer-events: auto;
+}
+
+.mv-inline-save-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--mv-save-accent, #e2a5b8) 42%, rgba(255, 255, 255, 0.24));
+    background: rgba(24, 22, 28, 0.72);
+    color: rgba(255, 255, 255, 0.94);
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    backdrop-filter: blur(12px) saturate(135%);
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    transition: transform 0.14s ease, background-color 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.mv-inline-save-btn:hover {
+    background: rgba(34, 30, 40, 0.84);
+    border-color: color-mix(in srgb, var(--mv-save-accent, #e2a5b8) 65%, rgba(255, 255, 255, 0.36));
+}
+
+.mv-inline-save-btn:active {
+    transform: scale(0.95);
+}
+
+.mv-inline-save-btn:disabled {
+    opacity: 0.78;
+    cursor: wait;
+}
+
+.mv-inline-save-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    color: var(--mv-save-accent, #f0b8c9);
+}
+
+.mv-inline-save-ico .mv-ico,
+.mv-inline-save-ico svg {
+    width: 14px;
+    height: 14px;
+}

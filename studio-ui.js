@@ -1094,6 +1094,9 @@ export function renderCastTab() {
                 delete srcMap[ch];
             }
             _ctx.saveSettings();
+            if (typeof _ctx.onCharacterVoiceChanged === 'function') {
+                _ctx.onCharacterVoiceChanged(ch, val);
+            }
             renderCastTab();
         });
     });
@@ -2409,6 +2412,9 @@ function _bindWizardEvents(root) {
                         map[_wizardBindChar] = res.filename;
                         srcMap[_wizardBindChar] = 'manual';
                         _ctx.saveSettings();
+                        if (typeof _ctx.onCharacterVoiceChanged === 'function') {
+                            _ctx.onCharacterVoiceChanged(_wizardBindChar, res.filename);
+                        }
                     }
                     _toast('success', `已保存音色「${finalName}」`);
                 }
