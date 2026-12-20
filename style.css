@@ -9383,9 +9383,9 @@ body.mv-voice-editing #send_form {
     position: relative;
     z-index: 1;
     display: flex;
-    align-items: flex-end;
-    gap: 10px;
-    padding: 11px 12px 11px 14px;
+    align-items: stretch;
+    gap: 8px;
+    padding: 7px 7px 7px 14px;
     background: transparent;
     border: none;
     box-shadow: none;
@@ -9394,6 +9394,7 @@ body.mv-voice-editing #send_form {
 .mv-voice-edit-field {
     position: relative;
     flex: 1 1 auto;
+    align-self: center;
     min-width: 0;
     min-height: 28px;
     font-size: 14.5px;
@@ -9477,52 +9478,37 @@ body[data-breezetts2-inline-theme="original"] .mv-voice-edit-badge::after {
     color: rgba(255, 255, 255, 0.45);
 }
 
-.mv-voice-edit-actions {
+.mv-voice-edit-confirm {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     flex: 0 0 auto;
-    gap: 4px;
-    padding-left: 10px;
-    margin-bottom: 1px;
-    border-left: 1px solid rgba(255, 255, 255, 0.16);
-}
-
-.mv-voice-edit-btn {
-    min-height: 28px;
-    padding: 4px 10px;
+    min-width: 54px;
+    min-height: 34px;
+    padding: 0 13px;
     border: none;
-    border-radius: 999px;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.78);
+    border-radius: 15px;
+    background: color-mix(in srgb, var(--mv-edit-accent, #e2a5b8) 18%, rgba(255, 255, 255, 0.08));
+    color: color-mix(in srgb, var(--mv-edit-accent, #f0b8c9) 62%, #ffffff);
     font-size: 13.5px;
-    font-weight: 500;
-    line-height: 1.2;
-    letter-spacing: 0.02em;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.04em;
     white-space: nowrap;
     cursor: pointer;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
     transition: color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
     -webkit-tap-highlight-color: transparent;
 }
 
-.mv-voice-edit-btn:hover {
-    color: rgba(255, 255, 255, 0.95);
-    background: rgba(255, 255, 255, 0.1);
-}
-
-.mv-voice-edit-btn:active {
-    transform: scale(0.94);
-}
-
-.mv-voice-edit-btn.is-gen {
-    color: color-mix(in srgb, var(--mv-edit-accent, #f0b8c9) 78%, #ffffff);
-    font-weight: 600;
-    text-shadow: 0 0 12px color-mix(in srgb, var(--mv-edit-accent, #e2a5b8) 55%, transparent);
-}
-
-.mv-voice-edit-btn.is-gen:hover {
+.mv-voice-edit-confirm:hover {
     color: #ffffff;
-    background: color-mix(in srgb, var(--mv-edit-accent, #e2a5b8) 20%, transparent);
+    background: color-mix(in srgb, var(--mv-edit-accent, #e2a5b8) 28%, rgba(255, 255, 255, 0.12));
+}
+
+.mv-voice-edit-confirm:active {
+    transform: scale(0.95);
+    background: color-mix(in srgb, var(--mv-edit-accent, #e2a5b8) 32%, rgba(255, 255, 255, 0.14));
 }
 
 @media (max-width: 640px) {
@@ -9532,7 +9518,8 @@ body[data-breezetts2-inline-theme="original"] .mv-voice-edit-badge::after {
     }
 
     .mv-voice-edit-dock {
-        padding: 10px 10px 10px 13px;
+        gap: 7px;
+        padding: 6px 6px 6px 13px;
     }
 
     .mv-voice-edit-field {
@@ -9543,9 +9530,11 @@ body[data-breezetts2-inline-theme="original"] .mv-voice-edit-badge::after {
         max-width: 92px;
     }
 
-    .mv-voice-edit-btn {
-        min-height: 30px;
-        padding: 5px 10px;
+    .mv-voice-edit-confirm {
+        min-width: 52px;
+        min-height: 36px;
+        padding: 0 12px;
+        border-radius: 14px;
         font-size: 14px;
     }
 }

@@ -12495,17 +12495,13 @@ export function onUpdate() {
                 ${badgeHtml}
                 <textarea class="mv-voice-edit-textarea" rows="1" placeholder="输入新的台词内容..."></textarea>
             </div>
-            <div class="mv-voice-edit-actions">
-                <button type="button" class="mv-voice-edit-btn" data-act="save">保存</button>
-                <button type="button" class="mv-voice-edit-btn is-gen" data-act="regen">生成</button>
-            </div>
+            <button type="button" class="mv-voice-edit-confirm" data-act="save">确定</button>
         </div>`;
 
         document.body.appendChild(bar);
         const ta = bar.querySelector('.mv-voice-edit-textarea');
         const badge = bar.querySelector('.mv-voice-edit-badge');
         const saveBtn = bar.querySelector('[data-act="save"]');
-        const regenBtn = bar.querySelector('[data-act="regen"]');
         const vv = window.visualViewport;
         let closed = false;
 
@@ -12600,7 +12596,7 @@ export function onUpdate() {
             } else if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
                 ev.preventDefault();
                 ev.stopPropagation();
-                submit(true);
+                submit(false);
             }
         };
 
@@ -12654,7 +12650,6 @@ export function onUpdate() {
         }
 
         if (saveBtn) saveBtn.onclick = () => submit(false);
-        if (regenBtn) regenBtn.onclick = () => submit(true);
     }
 
     async function _openInlineSaveOverlay(span) {
