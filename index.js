@@ -11875,6 +11875,7 @@ export function onUpdate() {
     let _inlineSaveOverlayEl = null;
     let _inlineSaveActiveSpan = null;
     let _inlineSaveBusy = false;
+    let _inlineSaveOpenToken = 0;
 
     function buildSavedAudioFilename(character, text, blob, suffix = '') {
         const safeChar = String(character || '角色').replace(/[\\/:*?"<>|\r\n\t]+/g, '').trim().slice(0, 12) || '角色';
@@ -12006,6 +12007,7 @@ export function onUpdate() {
 
     function dismissInlineSaveOverlay() {
         if (_inlineSaveBusy) return;
+        _inlineSaveOpenToken++;
         if (_inlineSaveActiveSpan) {
             _inlineSaveActiveSpan.classList.remove('mv-save-blur');
             _inlineSaveActiveSpan = null;
@@ -12015,10 +12017,8 @@ export function onUpdate() {
         }
     }
 
-    async function resolveSceneTracksForSpan(span) {
-        if (!span) return [];
-        const catalog = await AmbientPlayer.getCatalog().catch(() => null);
-        if (!catalog) return [];
+    function resolveSceneTracksForSpanWithCatalog(span, catalog) {
+        if (!span || !catalog) return [];
         const hasAnyAudio = TRACK_RULES.some(r => Object.keys(catalog[r.id] || {}).length > 0);
         if (!hasAnyAudio) return [];
 
@@ -12095,6 +12095,14 @@ export function onUpdate() {
             tracks.push({ kind: 'event', track: a.track, name: a.name, url: a.url, volume: effVol });
         }
         return tracks;
+    }
+
+    async function resolveSceneTracksForSpan(span) {
+        if (!span) return [];
+        const syncCat = AmbientPlayer.getCatalogSync();
+        if (syncCat) return resolveSceneTracksForSpanWithCatalog(span, syncCat);
+        const catalog = await AmbientPlayer.getCatalog().catch(() => null);
+        return resolveSceneTracksForSpanWithCatalog(span, catalog);
     }
 
     async function mixVoiceWithSceneTracks(voiceBlob, tracks) {
@@ -12214,13 +12222,15 @@ export function onUpdate() {
         el.className = 'mv-inline-save-overlay';
         el.innerHTML = `<div class="mv-inline-save-pill">
             <button type="button" class="mv-inline-save-btn" data-mode="voice">
-                <span class="mv-inline-save-ico">${mvIcon('download')}</span>
                 <span class="mv-inline-save-label">人声</span>
             </button>
-            <span class="mv-inline-save-divider" aria-hidden="true"></span>
+            <span class="mv-inline-save-divider mv-inline-save-divider-mix" aria-hidden="true"></span>
             <button type="button" class="mv-inline-save-btn mv-inline-save-btn-mix" data-mode="mixed">
-                <span class="mv-inline-save-ico">${mvIcon('speaker')}</span>
-                <span class="mv-inline-save-label">音效+人声</span>
+                <span class="mv-inline-save-label">人声+音效</span>
+            </button>
+            <span class="mv-inline-save-divider" aria-hidden="true"></span>
+            <button type="button" class="mv-inline-save-btn mv-inline-save-btn-edit" data-mode="edit">
+                <span class="mv-inline-save-label">编辑</span>
             </button>
         </div>`;
         document.body.appendChild(el);
@@ -12230,16 +12240,36 @@ export function onUpdate() {
 
     function _positionInlineSaveOverlay(span, overlay) {
         if (!span || !overlay) return;
-        const rect = span.getBoundingClientRect();
-        if (!rect || (rect.width === 0 && rect.height === 0)) return;
+        const spanRect = span.getBoundingClientRect();
+        if (!spanRect || (spanRect.width === 0 && spanRect.height === 0)) return;
+
+        // 合并前置角色名标志与紧邻重生成按钮的水平范围，确保弹出位置以整条语音视觉区域居中，不再偏右或乱跳
+        let left = spanRect.left;
+        let right = spanRect.right;
+        const prevEl = span.previousElementSibling;
+        if (prevEl && prevEl.classList.contains('breezetts2-char-badge')) {
+            const bRect = prevEl.getBoundingClientRect();
+            if (bRect.width > 0 && bRect.height > 0) {
+                left = Math.min(left, bRect.left);
+                right = Math.max(right, bRect.right);
+            }
+        }
+        const nextEl = span.nextElementSibling;
+        if (nextEl && nextEl.classList.contains('breezetts2-inline-regen')) {
+            const rRect = nextEl.getBoundingClientRect();
+            if (rRect.width > 0 && rRect.height > 0) {
+                right = Math.max(right, rRect.right);
+            }
+        }
+
         const vw = window.innerWidth || document.documentElement.clientWidth || 360;
         const vh = window.innerHeight || document.documentElement.clientHeight || 640;
-        const btnW = Math.max(overlay.offsetWidth || 96, 84);
-        const btnH = Math.max(overlay.offsetHeight || 34, 34);
-        let cx = rect.left + rect.width / 2;
-        let cy = rect.top + rect.height / 2;
-        cx = Math.max(btnW / 2 + 12, Math.min(vw - btnW / 2 - 12, cx));
-        cy = Math.max(btnH / 2 + 12, Math.min(vh - btnH / 2 - 12, cy));
+        const measuredW = overlay.getBoundingClientRect().width || overlay.offsetWidth || 120;
+        const measuredH = overlay.getBoundingClientRect().height || overlay.offsetHeight || 34;
+        let cx = (left + right) / 2;
+        let cy = spanRect.top + spanRect.height / 2;
+        cx = Math.max(measuredW / 2 + 12, Math.min(vw - measuredW / 2 - 12, cx));
+        cy = Math.max(measuredH / 2 + 12, Math.min(vh - measuredH / 2 - 12, cy));
         overlay.style.left = `${Math.round(cx)}px`;
         overlay.style.top = `${Math.round(cy)}px`;
         const accent = span.style.getPropertyValue('--breezetts2-inline-accent');
@@ -12293,8 +12323,343 @@ export function onUpdate() {
         };
     }
 
-    function _openInlineSaveOverlay(span) {
+    async function _applyInlineDialogueEdit(span, rawNewText, { regenerate = false } = {}) {
+        if (!span || !span.isConnected) return false;
+        const newText = String(rawNewText || '').replace(/[\r\n]+/g, ' ').trim();
+        if (!newText) {
+            if (window.toastr) window.toastr.warning('台词内容不能为空');
+            return false;
+        }
+        const oldEncT = span.dataset.t || '';
+        const encC = span.dataset.c || '';
+        const oldText = base64ToUtf8(oldEncT);
+        const character = base64ToUtf8(encC);
+        const voiceTag = span.dataset.g ? base64ToUtf8(span.dataset.g) : '';
+        const emotion = span.dataset.e || null;
+        const scene = span.dataset.s || null;
+        const msgEl = span.closest('.mes');
+        const mesId = msgEl ? getMessageId(msgEl) : null;
+        const liveVoice = resolveLiveVoiceForCharacter(character, span.dataset.v || '', voiceTag);
+
+        // 定位该句在同楼层相同 (data-t, data-c) 中的第 nth 次出现
+        const sameSpans = msgEl
+            ? Array.from(msgEl.querySelectorAll('.breezetts2-dialogue')).filter(el =>
+                (el.dataset.t || '') === oldEncT && (el.dataset.c || '') === encC
+            )
+            : [span];
+        const targetNth = Math.max(0, sameSpans.indexOf(span));
+
+        // 1. 同步修改酒馆底层消息 chat[mesId].mes 并持久化保存
+        const ctx = getContext();
+        const chatItem = (mesId != null && ctx?.chat) ? ctx.chat[parseInt(mesId, 10)] : null;
+        if (chatItem && typeof chatItem.mes === 'string' && newText !== oldText) {
+            const lineBreak = chatItem.mes.includes('\r\n') ? '\r\n' : '\n';
+            const rawLines = chatItem.mes.split(/\r?\n/);
+            let replaced = false;
+            let seen = 0;
+
+            for (let i = 0; i < rawLines.length; i++) {
+                const parsed = parseVNLine(rawLines[i]);
+                if (!parsed) continue;
+                const matchText = String(parsed.dialogue || '').trim() === oldText.trim();
+                const matchChar = !character || String(parsed.character || '').trim() === character.trim();
+                if (matchText && matchChar) {
+                    if (seen === targetNth) {
+                        const oldDlg = parsed.dialogue;
+                        const idxInLine = rawLines[i].lastIndexOf(oldDlg);
+                        if (idxInLine >= 0) {
+                            rawLines[i] = rawLines[i].slice(0, idxInLine) + newText + rawLines[i].slice(idxInLine + oldDlg.length);
+                            replaced = true;
+                        }
+                        break;
+                    }
+                    seen++;
+                }
+            }
+
+            if (!replaced && oldText) {
+                let occ = 0;
+                const escOld = oldText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const re = new RegExp(escOld, 'g');
+                chatItem.mes = chatItem.mes.replace(re, (m) => {
+                    if (occ++ === targetNth) {
+                        replaced = true;
+                        return newText;
+                    }
+                    return m;
+                });
+            } else if (replaced) {
+                chatItem.mes = rawLines.join(lineBreak);
+            }
+
+            if (replaced) {
+                try {
+                    if (typeof ctx.saveChatConditional === 'function') await ctx.saveChatConditional();
+                    else if (typeof ctx.saveChat === 'function') await ctx.saveChat();
+                } catch (e) {
+                    console.warn('[MoonVoice] 保存修改后的聊天消息失败:', e);
+                }
+            }
+        }
+
+        // 2. 同步更新当前正文 DOM（保留外层引号与全部样式/事件绑定）
+        const newEncT = utf8ToBase64(newText);
+        span.dataset.t = newEncT;
+
+        const innerEl = span.querySelector('.breezetts2-dialogue-inner');
+        if (innerEl) {
+            const curRaw = innerEl.textContent || '';
+            const quotePair = curRaw.match(/^([“"「『])([\s\S]*)([”"」』])$/);
+            if (quotePair) {
+                innerEl.textContent = `${quotePair[1]}${newText}${quotePair[3]}`;
+            } else if (oldText && curRaw.includes(oldText)) {
+                innerEl.textContent = curRaw.replace(oldText, newText);
+            } else {
+                innerEl.textContent = newText;
+            }
+        }
+
+        const prevBadge = span.previousElementSibling;
+        if (prevBadge && prevBadge.classList.contains('breezetts2-char-badge') && prevBadge.dataset.t === oldEncT) {
+            prevBadge.dataset.t = newEncT;
+        }
+        const regenEl = span.querySelector(`.breezetts2-inline-regen[data-t="${oldEncT}"]`)
+            || (span.nextElementSibling?.classList?.contains('breezetts2-inline-regen') ? span.nextElementSibling : null);
+        if (regenEl && regenEl.dataset.t === oldEncT) {
+            regenEl.dataset.t = newEncT;
+            if (newText !== oldText) regenEl.classList.remove('ready');
+        }
+
+        // 3. 清理内存缓存中旧台词条目，避免播到旧语音
+        if (mesId != null && Array.isArray(audioCache[mesId]) && newText !== oldText) {
+            const cleanOld = oldText.trim();
+            for (let i = audioCache[mesId].length - 1; i >= 0; i--) {
+                const item = audioCache[mesId][i];
+                if (item && String(item.text || '').trim() === cleanOld && (!character || String(item.character || '').trim() === character)) {
+                    if (item.blobUrl) {
+                        try { URL.revokeObjectURL(item.blobUrl); } catch { }
+                    }
+                    audioCache[mesId].splice(i, 1);
+                }
+            }
+        }
+
+        // 4. 若用户选择“保存并生成”，立即按新台词重新生成并播放
+        if (regenerate) {
+            await preemptIllusForUserVoice();
+            await playSingleLine(newText, liveVoice, character, {
+                msg: msgEl,
+                encT: newEncT,
+                encC,
+                emotion,
+                scene,
+                voiceTag,
+                forceRegen: true,
+            });
+        } else if (window.toastr) {
+            window.toastr.success('已修改台词，点击台词可按新内容生成语音');
+        }
+        return true;
+    }
+
+    function _openInlineEditModal(span) {
         if (!span || !span.isConnected) return;
+        const oldText = base64ToUtf8(span.dataset.t || '');
+        const character = base64ToUtf8(span.dataset.c || '');
+        const safeChar = character
+            ? character.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            : '';
+        const accent = span.style.getPropertyValue('--breezetts2-inline-accent') || '';
+
+        const existing = document.getElementById('mv-voice-edit-bar');
+        if (existing) {
+            if (typeof existing._mvCleanup === 'function') existing._mvCleanup();
+            else existing.remove();
+        }
+
+        span.classList.add('mv-edit-focus');
+        document.body.classList.add('mv-voice-editing');
+
+        const bar = document.createElement('div');
+        bar.id = 'mv-voice-edit-bar';
+        bar.className = 'mv-voice-edit-bar';
+        if (accent) {
+            bar.style.setProperty('--mv-edit-accent', accent);
+            bar.style.setProperty('--breezetts2-inline-accent', accent);
+        }
+        const badgeHtml = safeChar
+            ? `<span class="breezetts2-char-badge mv-voice-edit-badge" aria-hidden="true"><span class="mv-voice-edit-badge-text">${safeChar}</span></span>`
+            : '';
+        bar.innerHTML = `<div class="mv-voice-edit-dock" role="dialog" aria-label="编辑台词">
+            <div class="mv-voice-edit-field">
+                ${badgeHtml}
+                <textarea class="mv-voice-edit-textarea" rows="1" placeholder="输入新的台词内容..."></textarea>
+            </div>
+            <div class="mv-voice-edit-actions">
+                <button type="button" class="mv-voice-edit-btn" data-act="save">保存</button>
+                <button type="button" class="mv-voice-edit-btn is-gen" data-act="regen">生成</button>
+            </div>
+        </div>`;
+
+        document.body.appendChild(bar);
+        const ta = bar.querySelector('.mv-voice-edit-textarea');
+        const badge = bar.querySelector('.mv-voice-edit-badge');
+        const saveBtn = bar.querySelector('[data-act="save"]');
+        const regenBtn = bar.querySelector('[data-act="regen"]');
+        const vv = window.visualViewport;
+        let closed = false;
+
+        const syncBadgeIndent = () => {
+            if (!ta || !badge) return;
+            const bRect = badge.getBoundingClientRect();
+            if (!bRect || bRect.width <= 0) return;
+            const mr = parseFloat(getComputedStyle(badge).marginRight) || 0;
+            // 留出主题徽标外边距（bubble/scrapbook 含 ::after 小尾巴），其它主题至少留 8px 呼吸距
+            const indent = Math.ceil(bRect.width + Math.max(8, mr));
+            ta.style.textIndent = `${indent}px`;
+        };
+
+        const syncBadgeScroll = () => {
+            if (!ta || !badge) return;
+            const st = ta.scrollTop || 0;
+            badge.style.transform = st > 0 ? `translateY(calc(-50% - ${st}px))` : '';
+            const fadeAt = Math.max(10, (badge.offsetHeight || 20) * 0.65);
+            badge.style.opacity = st > fadeAt ? '0' : '1';
+        };
+
+        const resizeTa = () => {
+            if (!ta) return;
+            ta.style.height = 'auto';
+            const nextH = Math.min(104, Math.max(24, ta.scrollHeight));
+            ta.style.height = `${nextH}px`;
+            ta.style.overflowY = ta.scrollHeight > 104 ? 'auto' : 'hidden';
+            syncBadgeScroll();
+        };
+
+        const syncViewport = () => {
+            if (closed || !bar.isConnected || !vv) return;
+            const kbOffset = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+            bar.style.bottom = kbOffset > 40 ? `${Math.round(kbOffset + 8)}px` : '';
+            syncBadgeIndent();
+            resizeTa();
+        };
+
+        const ensureSpanVisible = () => {
+            if (closed || !span.isConnected || !bar.isConnected) return;
+            const barRect = bar.getBoundingClientRect();
+            const spanRect = span.getBoundingClientRect();
+            if (spanRect.bottom > barRect.top - 16 || spanRect.top < 16) {
+                try { span.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { }
+            }
+        };
+
+        const detachListeners = () => {
+            document.removeEventListener('keydown', onKeyDown, true);
+            document.removeEventListener('pointerdown', onOutsidePointerDown, true);
+            if (vv) {
+                vv.removeEventListener('resize', syncViewport);
+                vv.removeEventListener('scroll', syncViewport);
+            }
+        };
+
+        const closeBar = () => {
+            if (closed) return;
+            closed = true;
+            detachListeners();
+            span.classList.remove('mv-edit-focus');
+            document.body.classList.remove('mv-voice-editing');
+            bar.classList.remove('visible');
+            setTimeout(() => { try { bar.remove(); } catch { } }, 200);
+        };
+
+        bar._mvCleanup = () => {
+            if (closed) return;
+            closed = true;
+            detachListeners();
+            span.classList.remove('mv-edit-focus');
+            document.body.classList.remove('mv-voice-editing');
+            try { bar.remove(); } catch { }
+        };
+
+        const submit = async (regenerate) => {
+            const nextText = ta ? ta.value : '';
+            if (!String(nextText || '').replace(/[\r\n]+/g, ' ').trim()) {
+                if (window.toastr) window.toastr.warning('台词内容不能为空');
+                if (ta) ta.focus();
+                return;
+            }
+            closeBar();
+            await _applyInlineDialogueEdit(span, nextText, { regenerate });
+        };
+
+        const onKeyDown = (ev) => {
+            if (ev.key === 'Escape') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                closeBar();
+            } else if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                submit(true);
+            }
+        };
+
+        const onOutsidePointerDown = (ev) => {
+            if (bar.contains(ev.target)) return;
+            if (span.contains(ev.target)) {
+                _inlineSuppressClickUntil = Date.now() + 300;
+            }
+            closeBar();
+        };
+
+        document.addEventListener('keydown', onKeyDown, true);
+        if (vv) {
+            vv.addEventListener('resize', syncViewport);
+            vv.addEventListener('scroll', syncViewport);
+        }
+        requestAnimationFrame(() => {
+            if (closed) return;
+            document.addEventListener('pointerdown', onOutsidePointerDown, true);
+        });
+
+        if (ta) {
+            ta.value = oldText;
+            ta.addEventListener('input', resizeTa);
+            ta.addEventListener('scroll', syncBadgeScroll, { passive: true });
+            syncBadgeIndent();
+            resizeTa();
+            requestAnimationFrame(() => {
+                if (closed) return;
+                syncViewport();
+                bar.classList.add('visible');
+                syncBadgeIndent();
+                resizeTa();
+                try { ta.focus({ preventScroll: true }); } catch { ta.focus(); }
+                ta.setSelectionRange(ta.value.length, ta.value.length);
+                setTimeout(ensureSpanVisible, 260);
+            });
+            if (document.fonts && typeof document.fonts.ready?.then === 'function') {
+                document.fonts.ready.then(() => {
+                    if (closed || !bar.isConnected) return;
+                    syncBadgeIndent();
+                    resizeTa();
+                }).catch(() => { });
+            }
+        } else {
+            requestAnimationFrame(() => {
+                if (closed) return;
+                syncViewport();
+                bar.classList.add('visible');
+            });
+        }
+
+        if (saveBtn) saveBtn.onclick = () => submit(false);
+        if (regenBtn) regenBtn.onclick = () => submit(true);
+    }
+
+    async function _openInlineSaveOverlay(span) {
+        if (!span || !span.isConnected) return;
+        const myToken = ++_inlineSaveOpenToken;
         if (_inlineSaveActiveSpan && _inlineSaveActiveSpan !== span) {
             _inlineSaveActiveSpan.classList.remove('mv-save-blur');
         }
@@ -12304,41 +12669,42 @@ export function onUpdate() {
         const overlay = _ensureInlineSaveOverlay();
         const voiceBtn = overlay.querySelector('.mv-inline-save-btn[data-mode="voice"]');
         const mixBtn = overlay.querySelector('.mv-inline-save-btn[data-mode="mixed"]');
+        const editBtn = overlay.querySelector('.mv-inline-save-btn[data-mode="edit"]');
         const voiceLabelEl = voiceBtn?.querySelector('.mv-inline-save-label');
         const mixLabelEl = mixBtn?.querySelector('.mv-inline-save-label');
 
-        const msgEl = span.closest('.mes');
         const encT = span.dataset.t || '';
         const encC = span.dataset.c || '';
-        const regenSelector = `.breezetts2-inline-regen[data-t="${encT}"]` + (encC ? `[data-c="${encC}"]` : '');
-        const hasReadyHint = !!(msgEl && msgEl.querySelector(`${regenSelector}.ready`));
-
-        const applyOverlayMode = ({ hasAudio, hasScene }) => {
-            overlay.classList.toggle('has-mix', !!hasScene);
-            if (voiceLabelEl) voiceLabelEl.textContent = hasAudio ? '人声' : '生成人声';
-            if (mixLabelEl) mixLabelEl.textContent = '音效+人声';
-        };
-
-        // 先按行内状态瞬间弹出，避免长按后等待异步造成迟滞
-        applyOverlayMode({ hasAudio: hasReadyHint, hasScene: false });
-        if (voiceBtn) voiceBtn.disabled = false;
-        if (mixBtn) mixBtn.disabled = false;
-
-        overlay.classList.add('visible');
-        _positionInlineSaveOverlay(span, overlay);
-        requestAnimationFrame(() => _positionInlineSaveOverlay(span, overlay));
 
         const cachedPromise = _resolveCachedBlobForSpan(span);
-        const tracksPromise = resolveSceneTracksForSpan(span);
+        // 在弹出可见态之前就确定是否存在同步音效（目录已缓存时为同步零耗时，冷启动最多等 150ms），
+        // 避免先按窄按钮弹出、再展开双/三按钮导致位置重算跳动
+        let resolvedTracks = null;
+        const syncCat = AmbientPlayer.getCatalogSync();
+        if (syncCat) {
+            resolvedTracks = resolveSceneTracksForSpanWithCatalog(span, syncCat);
+        } else {
+            resolvedTracks = await Promise.race([
+                resolveSceneTracksForSpan(span),
+                new Promise(r => setTimeout(() => r([]), 150)),
+            ]);
+        }
+        if (myToken !== _inlineSaveOpenToken || _inlineSaveActiveSpan !== span || !span.isConnected) return;
 
-        Promise.all([cachedPromise, tracksPromise]).then(([info, tracks]) => {
-            if (_inlineSaveActiveSpan !== span || _inlineSaveBusy) return;
-            applyOverlayMode({
-                hasAudio: Boolean(info?.blob),
-                hasScene: Array.isArray(tracks) && tracks.length > 0,
-            });
-            requestAnimationFrame(() => _positionInlineSaveOverlay(span, overlay));
-        }).catch(() => { });
+        const hasScene = Array.isArray(resolvedTracks) && resolvedTracks.length > 0;
+        overlay.classList.toggle('has-mix', hasScene);
+        if (voiceLabelEl) voiceLabelEl.textContent = '人声';
+        if (mixLabelEl) mixLabelEl.textContent = '人声+音效';
+        if (voiceBtn) voiceBtn.disabled = false;
+        if (mixBtn) mixBtn.disabled = false;
+        if (editBtn) editBtn.disabled = false;
+
+        // 先在不可见状态下按最终宽度精准定位，再单帧淡入，彻底杜绝水平跳动
+        _positionInlineSaveOverlay(span, overlay);
+        requestAnimationFrame(() => {
+            if (myToken !== _inlineSaveOpenToken || _inlineSaveActiveSpan !== span) return;
+            overlay.classList.add('visible');
+        });
 
         const handleSaveClick = async (mode, ev) => {
             ev.preventDefault();
@@ -12347,14 +12713,15 @@ export function onUpdate() {
             _inlineSaveBusy = true;
             if (voiceBtn) voiceBtn.disabled = true;
             if (mixBtn) mixBtn.disabled = true;
+            if (editBtn) editBtn.disabled = true;
             const activeLabel = mode === 'mixed' ? mixLabelEl : voiceLabelEl;
 
             try {
-                const [info, tracks] = await Promise.all([cachedPromise, tracksPromise]);
+                const info = await cachedPromise;
+                const tracks = resolvedTracks || [];
                 let voiceBlob = info?.blob || null;
                 if (!voiceBlob) {
                     if (activeLabel) activeLabel.textContent = '生成中...';
-                    _positionInlineSaveOverlay(span, overlay);
                     await preemptIllusForUserVoice();
                     setLineGenerating(info.msgEl, encT, encC, true);
                     try {
@@ -12385,7 +12752,6 @@ export function onUpdate() {
 
                 if (mode === 'mixed' && Array.isArray(tracks) && tracks.length > 0) {
                     if (activeLabel) activeLabel.textContent = '混音中...';
-                    _positionInlineSaveOverlay(span, overlay);
                     const mixRes = await mixVoiceWithSceneTracks(voiceBlob, tracks);
                     if (mixRes && mixRes.mixed && mixRes.blob) {
                         finalBlob = mixRes.blob;
@@ -12421,12 +12787,23 @@ export function onUpdate() {
                 _inlineSaveBusy = false;
                 if (voiceBtn) voiceBtn.disabled = false;
                 if (mixBtn) mixBtn.disabled = false;
+                if (editBtn) editBtn.disabled = false;
                 dismissInlineSaveOverlay();
             }
         };
 
         if (voiceBtn) voiceBtn.onclick = (ev) => handleSaveClick('voice', ev);
         if (mixBtn) mixBtn.onclick = (ev) => handleSaveClick('mixed', ev);
+        if (editBtn) {
+            editBtn.onclick = (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (_inlineSaveBusy) return;
+                const targetSpan = span;
+                dismissInlineSaveOverlay();
+                _openInlineEditModal(targetSpan);
+            };
+        }
     }
 
     function setupInlineLongPressSave() {

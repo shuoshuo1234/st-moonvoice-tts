@@ -9275,9 +9275,8 @@ body[data-breezetts2-inline-scroll="true"] .breezetts2-dialogue.mv-save-blur .br
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
     min-height: 34px;
-    padding: 6px 13px;
+    padding: 6px 14px;
     border: none;
     border-radius: 0;
     background: transparent;
@@ -9306,12 +9305,7 @@ body[data-breezetts2-inline-scroll="true"] .breezetts2-dialogue.mv-save-blur .br
     cursor: wait;
 }
 
-.mv-inline-save-divider,
-.mv-inline-save-btn-mix {
-    display: none;
-}
-
-.mv-inline-save-overlay.has-mix .mv-inline-save-divider {
+.mv-inline-save-divider {
     display: block;
     width: 1px;
     height: 16px;
@@ -9319,20 +9313,239 @@ body[data-breezetts2-inline-scroll="true"] .breezetts2-dialogue.mv-save-blur .br
     background: rgba(255, 255, 255, 0.18);
 }
 
+.mv-inline-save-divider-mix,
+.mv-inline-save-btn-mix {
+    display: none;
+}
+
+.mv-inline-save-overlay.has-mix .mv-inline-save-divider-mix {
+    display: block;
+}
+
 .mv-inline-save-overlay.has-mix .mv-inline-save-btn-mix {
     display: inline-flex;
 }
 
-.mv-inline-save-ico {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 13px;
-    color: var(--mv-save-accent, #f0b8c9);
+/* === 正文单句台词底部极简编辑条（贴合软键盘） === */
+.breezetts2-dialogue.mv-edit-focus {
+    background: color-mix(in srgb, var(--breezetts2-inline-accent, #e2a5b8) 18%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--breezetts2-inline-accent, #e2a5b8) 32%, transparent);
+    border-radius: 6px;
 }
 
-.mv-inline-save-ico .mv-ico,
-.mv-inline-save-ico svg {
-    width: 14px;
-    height: 14px;
+body[data-breezetts2-inline-scroll="true"] .breezetts2-dialogue.mv-edit-focus .breezetts2-dialogue-inner {
+    animation-play-state: paused !important;
+}
+
+/* 编辑台词期间临时淡出酒馆原生输入栏（保留占位与草稿，消除叠放鬼影） */
+body.mv-voice-editing #send_form {
+    opacity: 0 !important;
+    pointer-events: none !important;
+    transition: opacity 0.14s ease;
+}
+
+.mv-voice-edit-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    margin-left: auto;
+    margin-right: auto;
+    margin-bottom: -10px;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+    z-index: 100000;
+    width: min(680px, calc(100vw - 24px));
+    border-radius: 22px;
+    overflow: hidden;
+    background: rgba(20, 21, 25, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+    /* 直接挂在 fixed 容器且不使用 transform，避免 Chromium / WebView 生成新 backdrop root 导致模糊失效 */
+    backdrop-filter: blur(24px) saturate(135%) brightness(0.92) !important;
+    -webkit-backdrop-filter: blur(24px) saturate(135%) brightness(0.92) !important;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, margin-bottom 0.22s cubic-bezier(0.22, 1, 0.36, 1), bottom 0.14s ease-out;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .mv-voice-edit-bar {
+        background: rgba(20, 21, 25, 0.94);
+    }
+}
+
+.mv-voice-edit-bar.visible {
+    margin-bottom: 0;
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.mv-voice-edit-dock {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    padding: 11px 12px 11px 14px;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.mv-voice-edit-field {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 28px;
+    font-size: 14.5px;
+    line-height: 1.5;
+    color: rgba(255, 255, 255, 0.96);
+}
+
+.mv-voice-edit-badge {
+    position: absolute !important;
+    left: 0;
+    top: calc(3px + 0.75em);
+    transform: translateY(-50%);
+    z-index: 2;
+    pointer-events: none;
+    white-space: nowrap;
+    vertical-align: baseline !important;
+    transition: opacity 0.14s ease !important;
+}
+
+.mv-voice-edit-badge-text {
+    display: inline-block;
+    max-width: 112px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+}
+
+/* 原版简约主题下正文隐藏了角色徽标，编辑框内仍保留气泡徽标样式提示当前说话角色 */
+body[data-breezetts2-inline-theme="original"] .mv-voice-edit-badge {
+    display: inline-flex;
+    padding: 0 7px;
+    margin-right: 9px;
+    border-radius: 6px 6px 2px 6px;
+    background: linear-gradient(135deg, var(--breezetts2-inline-accent, #e6a2b8), color-mix(in srgb, var(--breezetts2-inline-accent, #e6a2b8) 78%, #2a1820));
+    color: #fff;
+    font-size: 0.74em;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 1.45;
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.22);
+    filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--breezetts2-inline-accent, #e6a2b8) 38%, transparent));
+}
+
+body[data-breezetts2-inline-theme="original"] .mv-voice-edit-badge::after {
+    content: '';
+    position: absolute;
+    right: -4px;
+    bottom: 2px;
+    width: 0;
+    height: 0;
+    border-top: 4px solid transparent;
+    border-bottom: 2px solid transparent;
+    border-left: 5px solid color-mix(in srgb, var(--breezetts2-inline-accent, #e6a2b8) 80%, #2a1820);
+}
+
+.mv-voice-edit-textarea {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    min-height: 24px;
+    max-height: 104px;
+    margin: 0;
+    padding: 3px 0;
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
+    resize: none;
+    background: transparent !important;
+    color: rgba(255, 255, 255, 0.96);
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+    overflow-y: hidden;
+    caret-color: var(--mv-edit-accent, #f0b8c9);
+    box-sizing: border-box;
+}
+
+.mv-voice-edit-textarea::placeholder {
+    color: rgba(255, 255, 255, 0.45);
+}
+
+.mv-voice-edit-actions {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    gap: 4px;
+    padding-left: 10px;
+    margin-bottom: 1px;
+    border-left: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.mv-voice-edit-btn {
+    min-height: 28px;
+    padding: 4px 10px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 1.2;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    cursor: pointer;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+    transition: color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.mv-voice-edit-btn:hover {
+    color: rgba(255, 255, 255, 0.95);
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.mv-voice-edit-btn:active {
+    transform: scale(0.94);
+}
+
+.mv-voice-edit-btn.is-gen {
+    color: color-mix(in srgb, var(--mv-edit-accent, #f0b8c9) 78%, #ffffff);
+    font-weight: 600;
+    text-shadow: 0 0 12px color-mix(in srgb, var(--mv-edit-accent, #e2a5b8) 55%, transparent);
+}
+
+.mv-voice-edit-btn.is-gen:hover {
+    color: #ffffff;
+    background: color-mix(in srgb, var(--mv-edit-accent, #e2a5b8) 20%, transparent);
+}
+
+@media (max-width: 640px) {
+    .mv-voice-edit-bar {
+        width: calc(100vw - 16px);
+        border-radius: 20px;
+    }
+
+    .mv-voice-edit-dock {
+        padding: 10px 10px 10px 13px;
+    }
+
+    .mv-voice-edit-field {
+        font-size: 16px;
+    }
+
+    .mv-voice-edit-badge-text {
+        max-width: 92px;
+    }
+
+    .mv-voice-edit-btn {
+        min-height: 30px;
+        padding: 5px 10px;
+        font-size: 14px;
+    }
 }
