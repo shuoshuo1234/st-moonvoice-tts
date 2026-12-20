@@ -2817,7 +2817,43 @@ export function onUpdate() {
         }
         function getVolume(trackId = 'ambient') { return _trackVolume(trackId); }
 
-        return { init, preloadScenes, fetchFreshCatalog, setDirHandle, getDirHandle, requestPermission, playScene, stop, stopImmediate, setVolume, getVolume, isEventScene, getActiveNames, pause, resume };
+        function getCatalogSync() { return catalog; }
+        async function getCatalog() { return catalog || await _getCatalog(); }
+        async function fetchSceneAudioBlob(url) {
+            const urlStr = String(url || '');
+            if (!urlStr) return null;
+            if (sceneBlobCache.has(urlStr)) {
+                try {
+                    const cachedUrl = sceneBlobCache.get(urlStr);
+                    const resp = await fetch(cachedUrl);
+                    if (resp.ok) {
+                        const blob = await resp.blob();
+                        if (blob && blob.size > 0) return blob;
+                    }
+                } catch { /* 继续尝试拉取 */ }
+            }
+            if (!/^https?:/i.test(urlStr)) {
+                try {
+                    const resp = await fetch(urlStr);
+                    if (resp.ok) return await resp.blob();
+                } catch { return null; }
+                return null;
+            }
+            try {
+                const resp = await fetchWithTimeout(urlStr, { mode: 'cors' }, 8000);
+                if (!resp.ok) return null;
+                const blob = await resp.blob();
+                if (blob && blob.size > 0) {
+                    const blobUrl = URL.createObjectURL(blob);
+                    sceneBlobCache.set(urlStr, blobUrl);
+                    _evictSceneBlobIfNeeded();
+                    return blob;
+                }
+            } catch { /* 离线或拉取失败 */ }
+            return null;
+        }
+
+        return { init, preloadScenes, fetchFreshCatalog, getCatalogSync, getCatalog, fetchSceneAudioBlob, setDirHandle, getDirHandle, requestPermission, playScene, stop, stopImmediate, setVolume, getVolume, isEventScene, getActiveNames, pause, resume };
     })();
 
     function fetchWithTimeout(url, options = {}, timeout = 90000) {
@@ -11840,7 +11876,7 @@ export function onUpdate() {
     let _inlineSaveActiveSpan = null;
     let _inlineSaveBusy = false;
 
-    function buildSavedAudioFilename(character, text, blob) {
+    function buildSavedAudioFilename(character, text, blob, suffix = '') {
         const safeChar = String(character || '角色').replace(/[\\/:*?"<>|\r\n\t]+/g, '').trim().slice(0, 12) || '角色';
         const safeText = String(text || '语音').replace(/[\\/:*?"<>|\r\n\t\s]+/g, '').slice(0, 14) || '语音';
         const mime = String(blob?.type || '').toLowerCase();
@@ -11848,7 +11884,8 @@ export function onUpdate() {
             : mime.includes('ogg') ? 'ogg'
                 : 'wav';
         const stamp = String(Date.now()).slice(-6);
-        return `${safeChar}_${safeText}_${stamp}.${ext}`;
+        const tag = suffix ? `_${suffix}` : '';
+        return `${safeChar}_${safeText}${tag}_${stamp}.${ext}`;
     }
 
     function _triggerAnchorDownload(href, filename) {
@@ -11978,12 +12015,214 @@ export function onUpdate() {
         }
     }
 
+    async function resolveSceneTracksForSpan(span) {
+        if (!span) return [];
+        const catalog = await AmbientPlayer.getCatalog().catch(() => null);
+        if (!catalog) return [];
+        const hasAnyAudio = TRACK_RULES.some(r => Object.keys(catalog[r.id] || {}).length > 0);
+        if (!hasAnyAudio) return [];
+
+        const text = base64ToUtf8(span.dataset.t || '').trim();
+        const character = base64ToUtf8(span.dataset.c || '').trim();
+        const directScene = span.dataset.s || null;
+        const msgEl = span.closest('.mes');
+
+        let state = createMixState();
+        let lastActions = [];
+        let simulated = false;
+
+        if (msgEl && text) {
+            try {
+                const lines = collectVNLinesFromMessage(msgEl);
+                if (Array.isArray(lines) && lines.length > 0) {
+                    // 定位本句在同楼层中相同 (data-t, data-c) 的第 nth 次出现，避免重复台词定位偏差
+                    const encT = span.dataset.t || '';
+                    const encC = span.dataset.c || '';
+                    const sameSpans = Array.from(msgEl.querySelectorAll('.breezetts2-dialogue')).filter(el =>
+                        (el.dataset.t || '') === encT && (el.dataset.c || '') === encC
+                    );
+                    const targetNth = Math.max(0, sameSpans.indexOf(span));
+
+                    let targetIdx = -1;
+                    let seen = 0;
+                    for (let i = 0; i < lines.length; i++) {
+                        const l = lines[i];
+                        const lText = String(l?.text || '').trim();
+                        const lChar = String(l?.character || '').trim();
+                        if (lText === text && (!character || lChar === character)) {
+                            if (seen === targetNth) { targetIdx = i; break; }
+                            seen++;
+                        }
+                    }
+                    if (targetIdx < 0) {
+                        targetIdx = lines.findIndex(l => String(l?.text || '').trim() === text);
+                    }
+                    if (targetIdx >= 0) {
+                        for (let i = 0; i <= targetIdx; i++) {
+                            const res = planScene(state, lines[i]?.scene || null, catalog);
+                            state = res.state;
+                            lastActions = res.actions;
+                        }
+                        simulated = true;
+                    }
+                }
+            } catch (e) {
+                console.warn('[MoonVoice] 推演本句同步音效失败，回退单句标签:', e);
+            }
+        }
+
+        if (!simulated) {
+            const res = planScene(createMixState(), directScene, catalog);
+            state = res.state;
+            lastActions = res.actions;
+        }
+
+        const tracks = [];
+        for (const r of TRACK_RULES) {
+            if (r.kind !== 'ambient') continue;
+            const st = state[r.id];
+            if (!st || !st.name) continue;
+            const url = catalog[r.id]?.[st.name];
+            if (!url) continue;
+            const effVol = Math.max(0, Math.min(1, AmbientPlayer.getVolume(r.id) * (st.scale ?? 1)));
+            if (effVol <= 0.001) continue;
+            tracks.push({ kind: 'ambient', track: r.id, name: st.name, url, volume: effVol });
+        }
+        for (const a of lastActions) {
+            if (a.kind !== 'event' || !a.url) continue;
+            const effVol = Math.max(0, Math.min(1, AmbientPlayer.getVolume(a.track)));
+            if (effVol <= 0.001) continue;
+            tracks.push({ kind: 'event', track: a.track, name: a.name, url: a.url, volume: effVol });
+        }
+        return tracks;
+    }
+
+    async function mixVoiceWithSceneTracks(voiceBlob, tracks) {
+        if (!voiceBlob || !Array.isArray(tracks) || !tracks.length) {
+            return { blob: voiceBlob, mixed: false, loadedCount: 0 };
+        }
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+        if (!AudioCtx || !OfflineCtx) {
+            return { blob: voiceBlob, mixed: false, loadedCount: 0 };
+        }
+
+        const decodeCtx = new AudioCtx();
+        try {
+            const voiceBuf = await decodeCtx.decodeAudioData(await voiceBlob.arrayBuffer());
+            const decodedTracks = await Promise.all(tracks.map(async (t) => {
+                try {
+                    const sfxBlob = await AmbientPlayer.fetchSceneAudioBlob(t.url);
+                    if (!sfxBlob) return null;
+                    const buf = await decodeCtx.decodeAudioData(await sfxBlob.arrayBuffer());
+                    return { ...t, buffer: buf };
+                } catch (e) {
+                    console.warn(`[MoonVoice] 解码音效失败(${t.name}):`, e);
+                    return null;
+                }
+            }));
+            const validTracks = decodedTracks.filter(Boolean);
+            if (!validTracks.length) {
+                return { blob: voiceBlob, mixed: false, loadedCount: 0 };
+            }
+
+            const settings = getSettings();
+            const speed = Math.max(0.5, Math.min(2.0, parseFloat(settings.speed || 1.0) || 1.0));
+            const voiceVol = Math.max(0, Math.min(1, parseFloat(settings.volume || 1.0) || 1.0));
+            const voiceDur = voiceBuf.duration / speed;
+
+            let maxEventDur = 0;
+            for (const t of validTracks) {
+                if (t.kind === 'event' && t.buffer.duration > maxEventDur) {
+                    maxEventDur = t.buffer.duration;
+                }
+            }
+            const totalDur = Math.max(0.1, voiceDur, Math.min(voiceDur + 1.5, maxEventDur));
+            const sampleRate = voiceBuf.sampleRate || 24000;
+            const outChannels = Math.min(
+                2,
+                Math.max(voiceBuf.numberOfChannels || 1, ...validTracks.map(t => t.buffer.numberOfChannels || 1))
+            );
+            const totalFrames = Math.max(1, Math.ceil(totalDur * sampleRate));
+
+            const offlineCtx = new OfflineCtx(outChannels, totalFrames, sampleRate);
+
+            // 轻量软限幅器，防止人声 + 强节奏音效叠加破音削波
+            const limiter = offlineCtx.createDynamicsCompressor();
+            limiter.threshold.setValueAtTime(-3, 0);
+            limiter.knee.setValueAtTime(12, 0);
+            limiter.ratio.setValueAtTime(4, 0);
+            limiter.attack.setValueAtTime(0.005, 0);
+            limiter.release.setValueAtTime(0.12, 0);
+            limiter.connect(offlineCtx.destination);
+
+            // 1. 人声轨
+            const voiceSrc = offlineCtx.createBufferSource();
+            voiceSrc.buffer = voiceBuf;
+            voiceSrc.playbackRate.setValueAtTime(speed, 0);
+            const voiceGain = offlineCtx.createGain();
+            voiceGain.gain.setValueAtTime(voiceVol, 0);
+            voiceSrc.connect(voiceGain);
+            voiceGain.connect(limiter);
+            voiceSrc.start(0);
+
+            // 2. 同步激活的循环轨 & 事件轨
+            const fadeInDur = Math.min(0.25, totalDur * 0.25);
+            const fadeOutDur = Math.min(0.6, totalDur * 0.35);
+
+            for (const t of validTracks) {
+                const src = offlineCtx.createBufferSource();
+                src.buffer = t.buffer;
+                const gain = offlineCtx.createGain();
+                if (t.kind === 'ambient') {
+                    src.loop = true;
+                    gain.gain.setValueAtTime(0.0001, 0);
+                    gain.gain.linearRampToValueAtTime(t.volume, fadeInDur);
+                    const fadeOutStart = Math.max(fadeInDur, totalDur - fadeOutDur);
+                    gain.gain.setValueAtTime(t.volume, fadeOutStart);
+                    gain.gain.linearRampToValueAtTime(0.0001, totalDur);
+                    src.connect(gain);
+                    gain.connect(limiter);
+                    src.start(0);
+                    src.stop(totalDur);
+                } else {
+                    src.loop = false;
+                    gain.gain.setValueAtTime(t.volume, 0);
+                    if (t.buffer.duration > totalDur) {
+                        const tailStart = Math.max(0, totalDur - 0.25);
+                        gain.gain.setValueAtTime(t.volume, tailStart);
+                        gain.gain.linearRampToValueAtTime(0.0001, totalDur);
+                    }
+                    src.connect(gain);
+                    gain.connect(limiter);
+                    src.start(0);
+                }
+            }
+
+            const rendered = await offlineCtx.startRendering();
+            const mixedBlob = audioBufferToWav(rendered);
+            return { blob: mixedBlob, mixed: true, loadedCount: validTracks.length };
+        } finally {
+            try { await decodeCtx.close(); } catch { /* 忽略 */ }
+        }
+    }
+
     function _ensureInlineSaveOverlay() {
         if (_inlineSaveOverlayEl && _inlineSaveOverlayEl.isConnected) return _inlineSaveOverlayEl;
         const el = document.createElement('div');
         el.id = 'mv-inline-save-overlay';
         el.className = 'mv-inline-save-overlay';
-        el.innerHTML = `<button type="button" class="mv-inline-save-btn"><span class="mv-inline-save-ico">${mvIcon('download')}</span><span class="mv-inline-save-label">保存音频</span></button>`;
+        el.innerHTML = `<div class="mv-inline-save-pill">
+            <button type="button" class="mv-inline-save-btn" data-mode="voice">
+                <span class="mv-inline-save-ico">${mvIcon('download')}</span>
+                <span class="mv-inline-save-label">人声</span>
+            </button>
+            <span class="mv-inline-save-divider" aria-hidden="true"></span>
+            <button type="button" class="mv-inline-save-btn mv-inline-save-btn-mix" data-mode="mixed">
+                <span class="mv-inline-save-ico">${mvIcon('speaker')}</span>
+                <span class="mv-inline-save-label">音效+人声</span>
+            </button>
+        </div>`;
         document.body.appendChild(el);
         _inlineSaveOverlayEl = el;
         return el;
@@ -11995,7 +12234,7 @@ export function onUpdate() {
         if (!rect || (rect.width === 0 && rect.height === 0)) return;
         const vw = window.innerWidth || document.documentElement.clientWidth || 360;
         const vh = window.innerHeight || document.documentElement.clientHeight || 640;
-        const btnW = Math.max(overlay.offsetWidth || 116, 108);
+        const btnW = Math.max(overlay.offsetWidth || 96, 84);
         const btnH = Math.max(overlay.offsetHeight || 34, 34);
         let cx = rect.left + rect.width / 2;
         let cy = rect.top + rect.height / 2;
@@ -12063,86 +12302,131 @@ export function onUpdate() {
         span.classList.add('mv-save-blur');
 
         const overlay = _ensureInlineSaveOverlay();
-        const btn = overlay.querySelector('.mv-inline-save-btn');
-        const labelEl = overlay.querySelector('.mv-inline-save-label');
+        const voiceBtn = overlay.querySelector('.mv-inline-save-btn[data-mode="voice"]');
+        const mixBtn = overlay.querySelector('.mv-inline-save-btn[data-mode="mixed"]');
+        const voiceLabelEl = voiceBtn?.querySelector('.mv-inline-save-label');
+        const mixLabelEl = mixBtn?.querySelector('.mv-inline-save-label');
 
-        // 先根据行内状态快速预判文案，再异步用真实缓存精确校准
         const msgEl = span.closest('.mes');
         const encT = span.dataset.t || '';
         const encC = span.dataset.c || '';
         const regenSelector = `.breezetts2-inline-regen[data-t="${encT}"]` + (encC ? `[data-c="${encC}"]` : '');
         const hasReadyHint = !!(msgEl && msgEl.querySelector(`${regenSelector}.ready`));
-        if (labelEl) labelEl.textContent = hasReadyHint ? '保存音频' : '生成并保存';
-        if (btn) btn.disabled = false;
+
+        const applyOverlayMode = ({ hasAudio, hasScene }) => {
+            overlay.classList.toggle('has-mix', !!hasScene);
+            if (voiceLabelEl) voiceLabelEl.textContent = hasAudio ? '人声' : '生成人声';
+            if (mixLabelEl) mixLabelEl.textContent = '音效+人声';
+        };
+
+        // 先按行内状态瞬间弹出，避免长按后等待异步造成迟滞
+        applyOverlayMode({ hasAudio: hasReadyHint, hasScene: false });
+        if (voiceBtn) voiceBtn.disabled = false;
+        if (mixBtn) mixBtn.disabled = false;
 
         overlay.classList.add('visible');
         _positionInlineSaveOverlay(span, overlay);
         requestAnimationFrame(() => _positionInlineSaveOverlay(span, overlay));
 
-        let cachedPromise = _resolveCachedBlobForSpan(span);
-        cachedPromise.then(info => {
+        const cachedPromise = _resolveCachedBlobForSpan(span);
+        const tracksPromise = resolveSceneTracksForSpan(span);
+
+        Promise.all([cachedPromise, tracksPromise]).then(([info, tracks]) => {
             if (_inlineSaveActiveSpan !== span || _inlineSaveBusy) return;
-            if (labelEl) labelEl.textContent = info?.blob ? '保存音频' : '生成并保存';
-            _positionInlineSaveOverlay(span, overlay);
+            applyOverlayMode({
+                hasAudio: Boolean(info?.blob),
+                hasScene: Array.isArray(tracks) && tracks.length > 0,
+            });
+            requestAnimationFrame(() => _positionInlineSaveOverlay(span, overlay));
         }).catch(() => { });
 
-        if (btn) {
-            btn.onclick = async (ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                if (_inlineSaveBusy) return;
-                _inlineSaveBusy = true;
-                btn.disabled = true;
-                try {
-                    const info = await cachedPromise;
-                    let blob = info?.blob || null;
-                    if (!blob) {
-                        if (labelEl) labelEl.textContent = '生成中...';
-                        _positionInlineSaveOverlay(span, overlay);
-                        await preemptIllusForUserVoice();
-                        setLineGenerating(info.msgEl, encT, encC, true);
-                        try {
-                            const rec = await ensureAudioRecord({
-                                text: info.text,
-                                character: info.character,
-                                voice: info.voice,
-                                allowFetch: true,
-                                emotion: info.emotion,
-                                forceRegen: false,
-                                priority: 'high',
-                                mesId: info.mesId,
-                            });
-                            if (!rec || !rec.blob) {
-                                if (window.toastr) window.toastr.warning('未能生成音频，请检查后端连接');
-                                return;
-                            }
-                            blob = rec.blob;
-                            markLineRegenReady(info.msgEl, encT, encC);
-                        } finally {
-                            setLineGenerating(info.msgEl, encT, encC, false);
+        const handleSaveClick = async (mode, ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (_inlineSaveBusy) return;
+            _inlineSaveBusy = true;
+            if (voiceBtn) voiceBtn.disabled = true;
+            if (mixBtn) mixBtn.disabled = true;
+            const activeLabel = mode === 'mixed' ? mixLabelEl : voiceLabelEl;
+
+            try {
+                const [info, tracks] = await Promise.all([cachedPromise, tracksPromise]);
+                let voiceBlob = info?.blob || null;
+                if (!voiceBlob) {
+                    if (activeLabel) activeLabel.textContent = '生成中...';
+                    _positionInlineSaveOverlay(span, overlay);
+                    await preemptIllusForUserVoice();
+                    setLineGenerating(info.msgEl, encT, encC, true);
+                    try {
+                        const rec = await ensureAudioRecord({
+                            text: info.text,
+                            character: info.character,
+                            voice: info.voice,
+                            allowFetch: true,
+                            emotion: info.emotion,
+                            forceRegen: false,
+                            priority: 'high',
+                            mesId: info.mesId,
+                        });
+                        if (!rec || !rec.blob) {
+                            if (window.toastr) window.toastr.warning('未能生成音频，请检查后端连接');
+                            return;
                         }
+                        voiceBlob = rec.blob;
+                        markLineRegenReady(info.msgEl, encT, encC);
+                    } finally {
+                        setLineGenerating(info.msgEl, encT, encC, false);
                     }
-                    if (labelEl) labelEl.textContent = '保存中...';
-                    const filename = buildSavedAudioFilename(info.character, info.text, blob);
-                    const result = await saveAudioBlobToDevice(blob, filename);
-                    if (result === 'saved') {
-                        if (window.toastr) window.toastr.success(`已保存音频：${filename}`);
-                    } else if (result === 'shared') {
-                        if (window.toastr) window.toastr.success('已调起系统分享/保存面板');
-                    } else if (result === 'fallback_download') {
-                        if (window.toastr) window.toastr.info(`已尝试保存 ${filename}（若 TT 酒馆拦截下载，请在系统面板或浏览器中保存）`);
-                    }
-                } catch (err) {
-                    if (!isTtsCancelError(err) && window.toastr) {
-                        window.toastr.error('保存音频失败: ' + (err?.message || err));
-                    }
-                } finally {
-                    _inlineSaveBusy = false;
-                    btn.disabled = false;
-                    dismissInlineSaveOverlay();
                 }
-            };
-        }
+
+                let finalBlob = voiceBlob;
+                let suffix = '';
+                let fallbackOfflineNote = false;
+
+                if (mode === 'mixed' && Array.isArray(tracks) && tracks.length > 0) {
+                    if (activeLabel) activeLabel.textContent = '混音中...';
+                    _positionInlineSaveOverlay(span, overlay);
+                    const mixRes = await mixVoiceWithSceneTracks(voiceBlob, tracks);
+                    if (mixRes && mixRes.mixed && mixRes.blob) {
+                        finalBlob = mixRes.blob;
+                        suffix = '混音';
+                    } else {
+                        fallbackOfflineNote = true;
+                    }
+                }
+
+                if (activeLabel) activeLabel.textContent = '保存中...';
+                const filename = buildSavedAudioFilename(info.character, info.text, finalBlob, suffix);
+                const result = await saveAudioBlobToDevice(finalBlob, filename);
+                if (result === 'saved') {
+                    if (window.toastr) {
+                        window.toastr.success(fallbackOfflineNote
+                            ? `离线无法获取音效，已保存纯人声：${filename}`
+                            : `已保存音频：${filename}`);
+                    }
+                } else if (result === 'shared') {
+                    if (window.toastr) {
+                        window.toastr.success(fallbackOfflineNote
+                            ? '离线无法获取音效，已调起系统面板保存纯人声'
+                            : '已调起系统分享/保存面板');
+                    }
+                } else if (result === 'fallback_download') {
+                    if (window.toastr) window.toastr.info(`已尝试保存 ${filename}（若 TT 酒馆拦截下载，请在系统面板或浏览器中保存）`);
+                }
+            } catch (err) {
+                if (!isTtsCancelError(err) && window.toastr) {
+                    window.toastr.error('保存音频失败: ' + (err?.message || err));
+                }
+            } finally {
+                _inlineSaveBusy = false;
+                if (voiceBtn) voiceBtn.disabled = false;
+                if (mixBtn) mixBtn.disabled = false;
+                dismissInlineSaveOverlay();
+            }
+        };
+
+        if (voiceBtn) voiceBtn.onclick = (ev) => handleSaveClick('voice', ev);
+        if (mixBtn) mixBtn.onclick = (ev) => handleSaveClick('mixed', ev);
     }
 
     function setupInlineLongPressSave() {
