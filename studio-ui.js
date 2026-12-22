@@ -865,6 +865,13 @@ export function renderCastTab() {
         return;
     }
 
+    const curPortraitCardId = typeof _ctx.getCardId === 'function' ? (_ctx.getCardId() || 'default') : 'default';
+    if (_portraitsCardId !== curPortraitCardId) {
+        _refreshPortraitsCache(false).then(() => {
+            if (_activeMainTab === 'cast' && !_portraitViewChar) renderCastTab();
+        });
+    }
+
     const voiceMap = _ctx.getVoiceMap();
     const characters = _ctx.getMergedCharacterList() || [];
 

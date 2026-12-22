@@ -607,16 +607,30 @@ export function onUpdate() {
         return 'default';
     }
 
-    // 方案 A：绑定作用域按“角色卡 + 当前聊天”隔离，开新聊天即干净空白，切回旧聊天自动恢复原绑定
+    // 方案 A：新聊天按“角色卡 + 当前聊天”完全隔离；升级前已在进行的旧聊天自动兼容原 char_X 绑定与立绘
     function getCardId() {
         const base = getBaseCardId();
         if (base === 'default') return 'default';
         try {
             const ctx = window.SillyTavern?.getContext?.() || window.getContext?.();
             const rawChatId = (ctx?.chatId !== undefined && ctx?.chatId !== null) ? String(ctx.chatId).trim() : '';
-            if (rawChatId) {
-                return `${base}__c_${_mvParaHash(rawChatId)}`;
+            if (!rawChatId) return base;
+            const scopedId = `${base}__c_${_mvParaHash(rawChatId)}`;
+            const root = getRootSettings();
+            if (root?.chatScopedKnown?.[scopedId] === 'scoped') {
+                return scopedId;
             }
+            const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
+            if (chatLen <= 1) {
+                if (root) {
+                    if (!root.chatScopedKnown) root.chatScopedKnown = {};
+                    root.chatScopedKnown[scopedId] = 'scoped';
+                    saveSettings();
+                }
+                return scopedId;
+            }
+            // 旧版升级前的已有长对话（未标记 scoped）：沿用原 base ID，避免已绑定的透明立绘/声线/底盘丢失
+            return base;
         } catch (e) { console.error('[MoonVoice] 获取聊天隔离ID失败:', e); }
         return base;
     }
@@ -1840,8 +1854,23 @@ export function onUpdate() {
 
     function handleChatChangedVoiceHistory() {
         const ctx = getContext();
+        const chatId = ctx?.chatId ? String(ctx.chatId).trim() : '';
+        const base = getBaseCardId();
+        const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
+
+        if (base !== 'default' && chatId && chatLen <= 1) {
+            const root = getRootSettings();
+            if (root) {
+                const scopedId = `${base}__c_${_mvParaHash(chatId)}`;
+                if (!root.chatScopedKnown) root.chatScopedKnown = {};
+                if (root.chatScopedKnown[scopedId] !== 'scoped') {
+                    root.chatScopedKnown[scopedId] = 'scoped';
+                    saveSettings();
+                }
+            }
+        }
+
         const cardId = getCardId();
-        const chatId = ctx?.chatId ? String(ctx.chatId) : '';
         const curKey = `${cardId}::${chatId}`;
 
         mesCharsCache.clear();
