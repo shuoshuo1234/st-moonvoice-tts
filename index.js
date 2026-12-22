@@ -224,7 +224,7 @@ export function onUpdate() {
             //   sceneList —— 你自己维护：可用音效清单那一节。插件**永不覆盖**它，
             //                所以增减环境音只需要改这里，不会被版本更新冲掉。
             // 注入时拼成 body + sceneList。
-            body: '# 附加语音与格式规范（不改变原预设文风与对话密度）\n**重要原则：1. 完整保留原预设的角色对话密度与互动频次，绝不要减少角色开口说话的次数；2. 旁白、环境描写、动作神态与心理活动按原预设自然写作，绝对不要给旁白加 `[旁白|...]` 标签；3. 只要角色真正开口说话（哪怕只有一两个字或短句），必须单独另起一行并严格套用下方台词标签，严禁把台词直接写成普通引号夹在旁白段落里。**\n\n## 台词格式：\n[角色名|性别-年龄段][情感描述][场景]“台词内容”\n\n### 角色名：\n当前说话的人物名称。**名字后面必须用竖线附上「性别-年龄段」标签**，从下列 11 个里选一个最贴切的：\n\n男-儿童 / 男-少年 / 男-青年 / 男-中年 / 男-老年\n女-儿童 / 女-少年 / 女-青年 / 女-中年 / 女-老年\n中性-未定\n\n- 判断不了性别、非人类、群体，一律用 `中性-未定`\n- 标签必须来自上面的列表，不要自创；名字里不要出现竖线以外的特殊符号\n\n### 情感描述：\n用 10~30 字自然语言描述这句台词**怎么说**（语气、情绪、语速、音色），不要复述台词，不要出现 `]` 符号，语言与台词一致，不可留空。\n\n### 台词内容：\n用「」或 “” 包裹角色说出口的台词。\n\n### 场景（可留空 `[]`）：\n- **严格取自文末清单，严禁自造清单外的标签**（例如不要自行编造「高潮余韵」「温馨」等未列出的词）。\n- **支持多轨并用**：第 3 个方括号可用顿号 `、` 并写多个不同轨道的标签同时生效（如 `[雨声、正常抽插-2档、暧昧]` = 环境底噪 + 节奏循环 + 视觉氛围）。\n- **真实音效优先**：剧情有对应音效时，必须优先填写清单内的真实音效名（带 `-1档~4档` 的按当前节奏强度选准确档位）；视觉氛围标签仅作可选补充附在后面，绝不要用氛围标签顶替真实音效。\n- **4 类音效轨用法**：\n  1. **环境底噪（ambient）**：仅在进入对应环境或需要烘托时填写，切入安静室内或无需底噪时留空 `[]`（或写 `[安静]`）；\n  2. **节奏/第二循环轨（ambient1）**：可与环境底噪并存，按强度选 `-1档~4档`；\n  3. **瞬时事件音（event）**：仅在动作发生的那一句填写，不打断底噪；\n  4. **转折/打断事件音（event1）**：在高潮、关门等转折瞬间填写，会自动打断节奏轨。\n\n## 正文混排示例（保留完整叙事与高频对白，仅台词加标签）：\n窗外的雨丝斜斜敲打在玻璃上，昏暗的玄关里还残留着一丝潮湿的凉意。他站在门边沉默了片刻，指尖无意识地摩挲着衣角。\n[小明|男-少年][语气轻快上扬，带着藏不住的笑意，语速偏快][雨声]“今天的天气还挺凉快的呢。”\n说完，他抬起眼看向屋檐下的身影，嘴角的弧度微微收敛了几分。\n[小雪|女-少年][声音低沉缓慢，带着压抑的鼻音，像刚哭过][雨声]“我没事，真的没事。”\n\n---\n\n## 可用环境音\n\n**这一节只是资源清单，与剧情无关。** 选不到合适的就写 `[]`，不要为了用音效而强行改变剧情，也绝不要编造清单里没有的标签。\n\n',
+            body: '# 附加语音与格式规范（严禁缩水篇幅，保留原预设文风与对话密度）\n**核心原则：1. 全额遵守原预设规定的正文字数、细节密度、人称与对话频次，绝不因标签缩水或提前收尾；2. 旁白、环境、动作与心理照常写作，绝不给旁白加 `[旁白|...]` 标签；3. 只要角色真正开口说话（哪怕一两个字或短句），必须另起一行套用下方标签，严禁普通引号夹在旁白里。**\n\n## 台词格式：\n[角色名|性别-年龄段][情感描述][场景]“台词内容”\n\n- **角色名**：附竖线与 11 选 1 性别年龄段（`男-儿童 / 男-少年 / 男-青年 / 男-中年 / 男-老年 / 女-儿童 / 女-少年 / 女-青年 / 女-中年 / 女-老年 / 中性-未定`），勿自创。\n- **情感描述**：10~30 字自然语言描述语气、情绪、语速、音色，不复述台词、不含 `]`、不可留空。\n- **台词内容**：用「」或 “” 包裹。\n- **场景（可留空 `[]`）**：严格取自文末清单，严禁自造；可用顿号 `、` 多轨并用（如 `[雨声、正常抽插-2档、暧昧]`），有对应真实音效时优先填写（带档位按强度选），氛围标签仅作补充。4 轨：1. `ambient` 环境底噪（安静时留空 `[]`）；2. `ambient1` 节奏/第二循环轨；3. `event` 瞬时事件音；4. `event1` 转折/打断事件音。\n\n## 单段格式切片示例（仅供展示标签写法，严禁模仿其短篇幅）：\n窗外的雨丝斜斜敲打在玻璃上，昏暗的玄关里还残留着一丝潮湿的凉意。他站在门边沉默了片刻，指尖无意识地摩挲着衣角。\n[小明|男-少年][语气轻快上扬，带着藏不住的笑意，语速偏快][雨声]“今天的天气还挺凉快的呢。”\n说完，他抬起眼看向屋檐下的身影，嘴角的弧度微微收敛了几分。\n[小雪|女-少年][声音低沉缓慢，带着压抑的鼻音，像刚哭过][雨声]“我没事，真的没事。”\n（以上仅为局部 4 行排版切片，不代表回复总长度；实际正文必须写足原预设规定的字数、细节描写与对话回合。）\n\n---\n\n## 可用环境音\n\n**这一节只是资源清单，与剧情无关。** 选不到合适的就写 `[]`，不要为了用音效而强行改变剧情，也绝不要编造清单里没有的标签。\n\n',
             sceneList: '#### 正常场景列表：\n乡村_傍晚、森林、森林_清晨、森林_起风、沙滩_海浪、瀑布、雨声、雨声_室内、房间_开门\n#### NSFW场景列表：\n',
             followUpdates: true,
             depth: 4,
@@ -10499,16 +10499,30 @@ export function onUpdate() {
                 eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, (eventData) => {
                     const settings = getSettings();
 
-                    // ---- 同步角色底盘语料库到 {{mv_image_corpus}} 占位符 + 月声辅助生图规则统一注入 ----
-                    let hadCorpusPlaceholder = false;
+                    // ---- 1. 先处理历史消息里的语音标签（已排除 [画面|...] 插画标签，且必须原地修改）----
+                    try {
+                        const stripCfg = settings.stripHistoryTags || {};
+                        // 必须原地改：openai.js 那条路径不会读回 eventData.chat（详见 chat-filter.js 注释）
+                        applyPromptTagStripInPlace(eventData.chat, stripCfg);
+                    } catch (e) {
+                        console.warn('[MoonVoice] 处理历史标签时出错（本次不处理）:', e);
+                    }
+
+                    // ---- 2. 组装语音规则与生图规则，合并为单条结构化 system 消息按用户设定深度注入 ----
+                    const config = settings.promptInjection;
+                    const ma = settings.moonAssist || {};
+                    const assistOn = ma.enabled !== false;
+                    let voiceContent = '';
+                    let imgContent = '';
+
+                    // 2a. 同步角色底盘语料库到 {{mv_image_corpus}} 占位符 + 组装生图规则
                     try {
                         const comfyCfg = getComfyConfig();
-                        const ma = settings.moonAssist || {};
-                        const assistOn = ma.enabled !== false;
                         const corpusOn = assistOn && (ma.imageCorpus !== false) && (comfyCfg.syncCorpusToPrompt !== false);
                         const corpusText = (comfyCfg.enabled !== false && corpusOn)
                             ? buildChassisCorpusPromptText(comfyCfg, getCardId())
                             : '';
+                        let hadCorpusPlaceholder = false;
                         if (Array.isArray(eventData?.chat)) {
                             for (const m of eventData.chat) {
                                 if (m && typeof m.content === 'string' && m.content.includes('{{mv_image_corpus}}')) {
@@ -10521,7 +10535,7 @@ export function onUpdate() {
                         if (assistOn && comfyCfg.enabled !== false && (maImageOn || (!hadCorpusPlaceholder && corpusText))) {
                             const imgParts = [];
                             if (maImageOn) {
-                                imgParts.push('【插画规则隔离声明】以下规则仅用于生成 `[画面|...]` 行内标签的摄影机机位与画面描述，**绝对不要改变小说正文的叙事人称、文风与剧情视角**（例如原预设为第三人称时，正文必须严格保持第三人称，严禁因画面规则里的 POV/主观机位而把正文写成“我”）。');
+                                imgParts.push('【插画视角隔离】以下仅控制 `[画面|...]` 镜头机位，不得改变正文叙事人称（如第三人称严禁因 POV 写成“我”），也不得缩短正文字数。');
                                 imgParts.push(buildImageAssistPrompt(ma.imageRulesBody || '', comfyCfg.imageFreqMode || 'rich'));
                                 if (ma.intimateEnabled && ma.intimateRulesCipher) {
                                     try {
@@ -10533,42 +10547,18 @@ export function onUpdate() {
                                 }
                             }
                             if (corpusText && !hadCorpusPlaceholder) {
-                                imgParts.push(`【当前角色卡生图底盘语料库（由插件在生图时自动前置，或仅在多人无参考场景按需选用，切勿在引号描述中写出角色名字）】\n${corpusText}`);
+                                imgParts.push(`【当前角色卡生图底盘语料库（生图自动前置，切勿在引号描述中写出角色名字）】\n${corpusText}`);
                             }
-                            const imgContent = imgParts.join('\n\n').trim();
-                            if (imgContent && Array.isArray(eventData?.chat)) {
-                                const imgDepth = (settings.moonAssist?.enabled !== false) ? 4 : (parseInt(settings.promptInjection?.depth) || 4);
-                                const idx = planSpecInsertIndex(eventData.chat.length, imgDepth);
-                                eventData.chat.splice(idx, 0, { role: settings.promptInjection?.role || 'system', content: imgContent });
-                            }
+                            imgContent = imgParts.join('\n\n').trim();
                         }
                     } catch (e) {
-                        console.warn('[MoonVoice] 同步月声辅助规则失败:', e);
+                        console.warn('[MoonVoice] 同步月声辅助生图规则失败:', e);
                     }
 
-                    // ---- 先去掉历史里的标签（只留最近几条当示范）----
-                    // 为什么：模型每轮都能看到自己上一轮写的标签，而"上一条具体例子"比系统提示里的
-                    // 抽象要求更有影响力 —— 情感描述会照着上一轮抄、越写越固定。去掉它们、格式交给
-                    // 提示词约束；留最近一条带标签的消息当活样板，格式漂了能靠它纠回来，顺带把
-                    // "当前场景"也留在了上下文里（否则模型可能每句微调场景名 → 环境音反复重启）。
-                    // 只改这份请求用的副本：聊天记录、显示、以及插件自己读场景名做音效都不受影响。
-                    try {
-                        const stripCfg = settings.stripHistoryTags || {};
-                        // 必须原地改：openai.js 那条路径不会读回 eventData.chat（详见 chat-filter.js 注释）
-                        applyPromptTagStripInPlace(eventData.chat, stripCfg);
-                    } catch (e) {
-                        console.warn('[MoonVoice] 处理历史标签时出错（本次不处理）:', e);
-                    }
-
-                    const config = settings.promptInjection;
-                    const maVoiceOn = (settings.moonAssist?.enabled !== false) && (settings.moonAssist?.voiceRules !== false);
+                    // 2b. 组装语音与四轨音效规则
+                    const maVoiceOn = assistOn && (ma.voiceRules !== false);
                     if (config && maVoiceOn) {
-                        // 注入的是「插件维护的正文」+「用户维护的清单」，两块分开存是为了
-                        // 让正文能随版本更新，而用户增删音效名不会被冲掉。
                         const parts = [];
-                        if (settings.moonAssist?.enabled !== false) {
-                            parts.push('【月声辅助附加规范（保留原预设文风与对话密度）】请完全保持原预设的叙事文风、篇幅、人称、剧情张力与**原有的角色对话密度**（不要因为加了格式就减少角色开口说话的次数）。凡是角色开口说出的台词（哪怕只有短句），**必须**单独成行并用下述台词标签包装（严禁只用普通引号写在旁白里）；纯旁白与动作描写按原预设正常写作，不加语音标签：');
-                        }
                         const rawSceneList = config.sceneList || defaultSettings.promptInjection.sceneList;
                         const filteredSceneList = filterDisabledSceneList(
                             rawSceneList,
@@ -10581,12 +10571,22 @@ export function onUpdate() {
                                 parts.push(`#### 视觉氛围标签（仅作可选补充，可与真实音效用顿号 \`、\` 并写在同一方括号内如 \`[雨声、暧昧]\`，不得替代上方真实音效，更严禁自造未列出的标签或插入旁白）：\n${vfxTags.join('、')}`);
                             }
                         }
-                        const content = parts
+                        voiceContent = parts
                             .filter(s => typeof s === 'string' && s.trim())
                             .join('\n\n');
-                        if (!content) return;
-                        const depth = (settings.moonAssist?.enabled !== false) ? 2 : (parseInt(config.depth) || 2);
-                        const injection = { role: config.role || 'system', content };
+                    }
+
+                    // 2c. 合并注入：避免在聊天中段连插两条大 system 消息冲淡预设字数与出图数量要求
+                    if (Array.isArray(eventData?.chat) && (voiceContent || imgContent)) {
+                        const mergedHeader = '【月声扩展输出规范 — 原预设字数与文风优先】请全额执行原预设规定的**正文字数区间、叙事文风、人称与角色对话密度**；绝不要因附加语音或插画标签而缩短篇幅或提前收尾。';
+                        // 语音放前、插画放后：让“出图数量（硬性）”处于规则块尾部，注意力更稳
+                        const sections = [mergedHeader];
+                        if (voiceContent) sections.push(voiceContent);
+                        if (imgContent) sections.push(imgContent);
+                        const finalContent = sections.join('\n\n---\n\n').trim();
+                        const parsedDepth = parseInt(config?.depth, 10);
+                        const depth = (Number.isFinite(parsedDepth) && parsedDepth >= 0) ? parsedDepth : 2;
+                        const injection = { role: config?.role || 'system', content: finalContent };
                         const index = planSpecInsertIndex(eventData.chat.length, depth);
                         eventData.chat.splice(index, 0, injection);
                     }

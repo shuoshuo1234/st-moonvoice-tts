@@ -422,16 +422,17 @@ export function planSpecInsertIndex(length, depth) {
 /**
  * 行首的标签前缀：1~4 组方括号，**且后面紧跟引号**才认。
  * 保守是故意的 —— 台词/正文里出现的方括号（比如「[笑声]」）不会被误伤。
+ * 额外排除 `[画面|...]` 插画标签，避免把历史插画描述剥成裸引号文本。
  */
-const TAG_PREFIX_RE = /^[ \t]*(?:\[[^\]\n]*\]){1,4}[ \t]*(?=[「“『"])/gm;
+const TAG_PREFIX_RE = /^[ \t]*(?:\[(?!\s*画面\s*[\]|])[^\]\n]*\]){1,4}[ \t]*(?=[「“『"])/gm;
+const TAG_PREFIX_TEST_RE = /^[ \t]*(?:\[(?!\s*画面\s*[\]|])[^\]\n]*\]){1,4}[ \t]*(?=[「“『"])/m;
 
-/** 这一行是不是以 [标签]“……” 开头的格式行。 */
+/** 这一行是不是以 [标签]“……” 开头的格式行（排除 [画面|...] 插画标签）。 */
 export function hasFormatTags(text) {
-    return typeof text === 'string'
-        && /^[ \t]*(?:\[[^\]\n]*\]){1,4}[ \t]*(?=[「“『"])/m.test(text);
+    return typeof text === 'string' && TAG_PREFIX_TEST_RE.test(text);
 }
 
-/** 去掉**行首**的标签，保留台词本体。正文里的方括号不动。 */
+/** 去掉**行首**的语音标签，保留台词本体与 [画面|...] 插画标签。正文里的方括号不动。 */
 export function stripFormatTags(text) {
     return typeof text === 'string' ? text.replace(TAG_PREFIX_RE, '') : text;
 }
