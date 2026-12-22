@@ -39,4 +39,4 @@ Use this as a starting index when opening a new session or locating a feature. P
 
 ## Validation references
 
-The handoff guide specifies the bundled Node `--check index.js` command and an ESM import check for `comfyui-studio.js` and `studio-ui.js`. Confirm the executable path still exists before running it. Check `docs/IMPLEMENTATION.md` for package-building and compatibility notes; verify referenced scripts exist before relying on them.
+For JavaScript syntax validation, use the compatible Node executable available in the current environment with `node --check index.js`; confirm the executable is available before running it. For module-load checks, use the project's browser/runtime environment because these modules may depend on SillyTavern or browser globals. Check `docs/IMPLEMENTATION.md` for package-building and compatibility notes; verify referenced scripts exist before relying on them.

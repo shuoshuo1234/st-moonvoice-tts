@@ -2510,6 +2510,7 @@ export function onUpdate() {
         let catalogFetchTime = 0;
         let catalogPromise = null;
         const SCENE_LIST_TTL = 60000;
+        let disabledSceneNames = [];
 
         function _baseUrl() {
             const raw = getSettings().apiUrl || 'http://127.0.0.1:7881';
@@ -2531,6 +2532,9 @@ export function onUpdate() {
                     catalog = (data && data.tracks)
                         ? catalogFromTracks(data.tracks, toUrl)
                         : catalogFromLegacy(data, toUrl);
+                    disabledSceneNames = Array.isArray(data?.disabled_names)
+                        ? data.disabled_names.filter(x => typeof x === 'string' && x.trim())
+                        : [];
                     catalogFetchTime = Date.now();
                     const counts = TRACK_RULES
                         .map(r => `${r.id} ${Object.keys(catalog[r.id] || {}).length}`).join(' / ');
@@ -2818,6 +2822,7 @@ export function onUpdate() {
         function getVolume(trackId = 'ambient') { return _trackVolume(trackId); }
 
         function getCatalogSync() { return catalog; }
+        function getDisabledNames() { return disabledSceneNames; }
         async function getCatalog() { return catalog || await _getCatalog(); }
         async function fetchSceneAudioBlob(url) {
             const urlStr = String(url || '');
@@ -2853,7 +2858,7 @@ export function onUpdate() {
             return null;
         }
 
-        return { init, preloadScenes, fetchFreshCatalog, getCatalogSync, getCatalog, fetchSceneAudioBlob, setDirHandle, getDirHandle, requestPermission, playScene, stop, stopImmediate, setVolume, getVolume, isEventScene, getActiveNames, pause, resume };
+        return { init, preloadScenes, fetchFreshCatalog, getCatalogSync, getDisabledNames, getCatalog, fetchSceneAudioBlob, setDirHandle, getDirHandle, requestPermission, playScene, stop, stopImmediate, setVolume, getVolume, isEventScene, getActiveNames, pause, resume };
     })();
 
     function fetchWithTimeout(url, options = {}, timeout = 90000) {
@@ -3487,6 +3492,71 @@ export function onUpdate() {
             text = text.replace(new RegExp(`<(?!/?(?:${allowedTags})\\b)[a-z][a-z0-9]*\\b[^>]*>[\\s\\S]*?</[a-z][a-z0-9]*\\s*>`, 'gi'), ' ');
         } while (text !== prev);
         return text;
+    }
+
+    /**
+     * 按侧车返回的 disabled_names（已停用的用户自定义音效包与 R 级扩展音效），
+     * 在注入给 AI 的瞬间无损过滤 sceneList，不修改用户本地保存的提示词设置。
+     */
+    function filterDisabledSceneList(sceneListText, disabledNames) {
+        if (typeof sceneListText !== 'string' || !sceneListText.trim()) return sceneListText || '';
+        if (!Array.isArray(disabledNames) || disabledNames.length === 0) return sceneListText;
+
+        const disabledExact = new Set();
+        const disabledBases = new Set();
+        for (const raw of disabledNames) {
+            const name = String(raw || '').trim();
+            if (!name) continue;
+            disabledExact.add(name);
+            const base = name.replace(/[-_\s]*\d+\s*档$/, '').trim();
+            if (base) disabledBases.add(base);
+        }
+
+        const isTokenDisabled = (token) => {
+            const clean = token.trim();
+            if (!clean) return false;
+            if (disabledExact.has(clean)) return true;
+            const base = clean
+                .replace(/[（(][^）)]*档[^）)]*[）)]$/g, '')
+                .replace(/[-_\s]*\d+\s*(?:[~～-]\s*\d+)?\s*档$/g, '')
+                .trim();
+            return Boolean(base && (disabledExact.has(base) || disabledBases.has(base)));
+        };
+
+        const lines = sceneListText.split(/\r?\n/);
+        const outLines = [];
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('#')) {
+                outLines.push(line);
+                continue;
+            }
+            const sep = trimmed.includes('、') ? '、' : (trimmed.includes('，') ? '，' : ',');
+            const parts = line.split(/[、，,]/).map(s => s.trim()).filter(Boolean);
+            if (parts.length <= 1) {
+                if (!isTokenDisabled(trimmed)) outLines.push(line);
+                continue;
+            }
+            const kept = parts.filter(p => !isTokenDisabled(p));
+            if (kept.length > 0) {
+                outLines.push(kept.join(sep));
+            }
+        }
+
+        const cleaned = [];
+        for (let i = 0; i < outLines.length; i++) {
+            const cur = outLines[i];
+            const isHeading = cur.trim().startsWith('####');
+            if (isHeading) {
+                const next = outLines[i + 1];
+                if (!next || !next.trim() || next.trim().startsWith('####')) {
+                    continue;
+                }
+            }
+            cleaned.push(cur);
+        }
+        return cleaned.join('\n').trim();
     }
 
     function escapeHtml(str) {
@@ -10499,7 +10569,12 @@ export function onUpdate() {
                         if (settings.moonAssist?.enabled !== false) {
                             parts.push('【月声辅助附加规范（保留原预设文风与对话密度）】请完全保持原预设的叙事文风、篇幅、人称、剧情张力与**原有的角色对话密度**（不要因为加了格式就减少角色开口说话的次数）。凡是角色开口说出的台词（哪怕只有短句），**必须**单独成行并用下述台词标签包装（严禁只用普通引号写在旁白里）；纯旁白与动作描写按原预设正常写作，不加语音标签：');
                         }
-                        parts.push(config.body || defaultSettings.promptInjection.body, config.sceneList || defaultSettings.promptInjection.sceneList);
+                        const rawSceneList = config.sceneList || defaultSettings.promptInjection.sceneList;
+                        const filteredSceneList = filterDisabledSceneList(
+                            rawSceneList,
+                            AmbientPlayer.getDisabledNames?.() || []
+                        );
+                        parts.push(config.body || defaultSettings.promptInjection.body, filteredSceneList);
                         if (settings.sceneVfxEnabled !== false && settings.sceneVfxSyncPrompt !== false) {
                             const vfxTags = SceneVfx.getPromptTagSummary();
                             if (vfxTags.length) {

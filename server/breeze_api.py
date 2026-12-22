@@ -20,6 +20,7 @@ import base64
 import hashlib
 import io
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -32,6 +33,7 @@ import ipaddress
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 from urllib.parse import quote, urlsplit
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
@@ -112,6 +114,104 @@ ILLUS_CACHE_DIR = DATA_DIR / "illus_cache"
 # 场景音效目录。插件按「场景标签名」找 <名字>.<后缀>，所以文件名必须与提示词里的
 # 场景标签完全一致（含大小写）。原版 IndexTTS 的 api.py 也是放在脚本旁边的 pjy/。
 SCENE_AUDIO_DIR = DATA_DIR / "pjy"
+PACKS_DIR = DATA_DIR / "packs"
+PACKS_STATE_FILE = PACKS_DIR / ".moondock_packs.json"
+EXT_STATE_FILE = DATA_DIR.parent / ".moondock_ext.json"
+_PACK_ARCHIVE_LOCK = threading.Lock()
+_PACK_ARCHIVE_INDEX: dict[str, tuple[float, dict[str, str]]] = {}
+_R_LEVEL_AUDIO_KEYWORDS = (
+    "抽插", "打桩", "口交", "吮吸", "手淫", "指交", "震动棒",
+    "舔舐", "深喉", "体内", "粘液", "射精", "口爆", "高潮", "潮吹",
+    "插入", "拔出", "亲吻", "解皮带", "撕裂", "吞咽", "干呕",
+    "衣物拉链", "衣物首饰", "呼吸嗅闻", "心跳-",
+)
+
+
+def _is_ext_audio_enabled() -> bool:
+    for cand in (EXT_STATE_FILE, DATA_DIR / ".moondock_ext.json"):
+        if cand.is_file():
+            try:
+                raw = json.loads(cand.read_text(encoding="utf-8"))
+                return bool(raw.get("ext_audio_enabled", False))
+            except Exception:
+                return False
+    return False
+
+
+def _is_r_level_scene_audio(fname: str, rel: str = "") -> bool:
+    rel_norm = str(rel or "").replace("\\", "/").lower()
+    if any(seg in ("亲密", "intimate", "nsfw", "r18", "r-18") for seg in rel_norm.split("/")):
+        return True
+    if fname in DEFAULT_SCENE_AUDIO_FILES:
+        return False
+    return any(kw in fname for kw in _R_LEVEL_AUDIO_KEYWORDS)
+
+
+def _collect_disabled_pack_assets() -> tuple[set[str], set[str], set[str]]:
+    """收集所有已停用资源包的 (音色相对路径, 立绘 folder/char_key, 自定义/R级音效基名)。"""
+    disabled_voices: set[str] = set()
+    disabled_portraits: set[str] = set()
+    disabled_audio_stems: set[str] = set()
+    if not PACKS_DIR.is_dir():
+        return disabled_voices, disabled_portraits, disabled_audio_stems
+
+    enabled_map, _ = _load_packs_state()
+    enabled_voices: set[str] = set()
+    enabled_portraits: set[str] = set()
+    enabled_audio_stems: set[str] = set()
+    audio_exts = (".wav", ".mp3", ".flac", ".m4a", ".ogg", ".aac")
+
+    for entry in sorted(PACKS_DIR.iterdir(), key=lambda p: p.name):
+        name = entry.name
+        if name.startswith("."):
+            continue
+        if entry.is_dir():
+            pid = name
+            is_on = enabled_map.get(pid, True)
+            for sub in ("assets/voices", "voices"):
+                vdir = entry / sub
+                if not vdir.is_dir():
+                    continue
+                wavs = list(vdir.glob("*.wav"))
+                for s in vdir.iterdir():
+                    if s.is_dir():
+                        wavs.extend(s.glob("*.wav"))
+                for w in wavs:
+                    rel = w.relative_to(vdir).as_posix()
+                    (enabled_voices if is_on else disabled_voices).add(rel)
+            for sub in ("assets/portrait_library", "portrait_library"):
+                pdir = entry / sub
+                if not pdir.is_dir():
+                    continue
+                for fdir in pdir.iterdir():
+                    if not fdir.is_dir():
+                        continue
+                    for cdir in fdir.iterdir():
+                        if cdir.is_dir() and (cdir / "meta.json").is_file():
+                            key = f"{fdir.name}/{cdir.name}"
+                            (enabled_portraits if is_on else disabled_portraits).add(key)
+            for sub in ("assets/pjy", "pjy", "assets/ambient", "ambient"):
+                adir = entry / sub
+                if not adir.is_dir():
+                    continue
+                for f in adir.rglob("*"):
+                    if f.is_file() and f.suffix.lower() in audio_exts:
+                        if f.name not in DEFAULT_SCENE_AUDIO_FILES:
+                            (enabled_audio_stems if is_on else disabled_audio_stems).add(f.stem)
+        elif entry.is_file() and name.lower().endswith(".mvpack"):
+            pid = entry.stem
+            is_on = enabled_map.get(pid, False)
+            idx = _get_archive_pjy_index(entry)
+            for inner_rel in idx.keys():
+                fname = Path(inner_rel).name
+                if fname not in DEFAULT_SCENE_AUDIO_FILES:
+                    (enabled_audio_stems if is_on else disabled_audio_stems).add(Path(fname).stem)
+
+    return (
+        disabled_voices - enabled_voices,
+        disabled_portraits - enabled_portraits,
+        disabled_audio_stems - enabled_audio_stems,
+    )
 # 四个子文件夹决定播放行为（提示词无需为此改动，模型照常写标签）：
 #   环境音效    -> 循环、顶替上一段、带淡入淡出（旧行为，永不被事件打断）
 #   环境音效01  -> 第二条循环轨：与环境音效**并存**，可被事件音效01 打断
@@ -192,9 +292,13 @@ class Voice:
     sample_rate: int = 0
     tag: str = ""                # NPC 标签，由文件夹名推导（根目录音色可手填）
     created: float = field(default_factory=time.time)
+    pack_id: str = ""            # 来源资源包 ID（空字符串表示基础音色目录）
+    _source_wav: Path | None = field(default=None, repr=False, compare=False)
 
     @property
     def wav_path(self) -> Path:
+        if self._source_wav is not None:
+            return self._source_wav
         return VOICES_DIR / self.id
 
     @property
@@ -265,15 +369,18 @@ def _rel_id(wav: Path) -> str:
     return wav.relative_to(VOICES_DIR).as_posix()
 
 
-def _load_meta(wav: Path) -> Voice:
-    meta = Voice(id=_rel_id(wav), name=wav.stem)
+def _load_meta(wav: Path, base_dir: Path | None = None, pack_id: str = "") -> Voice:
+    root = base_dir or VOICES_DIR
+    rel = wav.relative_to(root).as_posix()
+    vid = f"pack:{pack_id}/{rel}" if pack_id else rel
+    meta = Voice(id=vid, name=wav.stem, pack_id=pack_id, _source_wav=wav)
     side = wav.with_suffix(".json")
     data: dict = {}
     if side.is_file():
         try:
             data = json.loads(side.read_text(encoding="utf-8"))
             for key, value in data.items():
-                if hasattr(meta, key) and key not in ("id", "tag"):
+                if hasattr(meta, key) and key not in ("id", "tag", "pack_id", "_source_wav"):
                     setattr(meta, key, value)
         except Exception:
             pass
@@ -290,19 +397,21 @@ def _load_meta(wav: Path) -> Voice:
 
     # 标签：文件夹名优先，其次 JSON 里的 tag 字段
     folder = wav.parent.name
-    if wav.parent != VOICES_DIR and folder in VOICE_TAGS:
+    if wav.parent != root and folder in VOICE_TAGS:
         meta.tag = folder
     else:
         raw_tag = str(data.get("tag", "") or "").strip()
         meta.tag = raw_tag if raw_tag in VOICE_TAGS else ""
 
-    meta.id = _rel_id(wav)
+    meta.id = vid
     return meta
 
 
 def _save_meta(voice: Voice) -> None:
     payload = asdict(voice)
     payload.pop("id", None)
+    payload.pop("pack_id", None)
+    payload.pop("_source_wav", None)
     voice.json_path.parent.mkdir(parents=True, exist_ok=True)
     voice.json_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -326,26 +435,157 @@ def _sync_transcript(voice: Voice) -> None:
         voice.txt_path.unlink(missing_ok=True)
 
 
-def list_voices() -> list[Voice]:
-    """根目录 + 一层标签子目录里的所有 wav。"""
-    if not VOICES_DIR.is_dir():
+def _load_packs_state() -> tuple[dict[str, bool], list[str]]:
+    if not PACKS_STATE_FILE.is_file():
+        return {}, []
+    try:
+        raw = json.loads(PACKS_STATE_FILE.read_text(encoding="utf-8"))
+        enabled = raw.get("enabled") if isinstance(raw.get("enabled"), dict) else {}
+        order = raw.get("order") if isinstance(raw.get("order"), list) else []
+        return {str(k): bool(v) for k, v in enabled.items()}, [str(x) for x in order]
+    except Exception:
+        return {}, []
+
+
+def _iter_enabled_packs() -> list[tuple[str, str, Path, str]]:
+    """按优先级返回所有已启用资源包: [(pack_id, pack_name, path, storage_mode)]."""
+    if not PACKS_DIR.is_dir():
         return []
-    found: list[Path] = list(VOICES_DIR.glob("*.wav"))
-    for sub in sorted(x for x in VOICES_DIR.iterdir() if x.is_dir()):
-        found.extend(sub.glob("*.wav"))
-    return [_load_meta(w) for w in sorted(found, key=_rel_id)]
+    enabled_map, order_list = _load_packs_state()
+    order_idx = {pid: i for i, pid in enumerate(order_list)}
+    found: list[tuple[int, str, str, Path, str]] = []
+
+    for entry in PACKS_DIR.iterdir():
+        name = entry.name
+        if name.startswith("."):
+            continue
+        if entry.is_dir():
+            pid = name
+            if not enabled_map.get(pid, True):
+                continue
+            pname = pid
+            mf = entry / "manifest.json"
+            if mf.is_file():
+                try:
+                    m = json.loads(mf.read_text(encoding="utf-8"))
+                    if isinstance(m.get("name"), str) and m["name"].strip():
+                        pname = m["name"].strip()
+                except Exception:
+                    pass
+            found.append((order_idx.get(pid, 10**9), pid, pname, entry, "folder"))
+        elif entry.is_file() and name.lower().endswith(".mvpack"):
+            pid = entry.stem
+            if not enabled_map.get(pid, False):
+                continue
+            found.append((order_idx.get(pid, 10**9), pid, pid, entry, "archive"))
+
+    found.sort(key=lambda t: (t[0], t[1]))
+    return [(pid, pname, path, mode) for _, pid, pname, path, mode in found]
+
+
+def _get_archive_pjy_index(archive_path: Path) -> dict[str, str]:
+    """返回单文件 .mvpack 内 pjy 相对路径 -> zip 内部成员名的内存索引（不解包落地）。"""
+    key = str(archive_path.resolve())
+    try:
+        mtime = archive_path.stat().st_mtime
+    except OSError:
+        return {}
+    with _PACK_ARCHIVE_LOCK:
+        cached = _PACK_ARCHIVE_INDEX.get(key)
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+    index: dict[str, str] = {}
+    audio_exts = (".wav", ".mp3", ".flac", ".m4a", ".ogg", ".aac")
+    try:
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                norm = info.filename.replace("\\", "/").lstrip("/")
+                if not norm.lower().endswith(audio_exts):
+                    continue
+                lower = norm.lower()
+                rel: str | None = None
+                for prefix in ("assets/pjy/", "pjy/", "assets/ambient/", "ambient/"):
+                    if lower.startswith(prefix):
+                        rel = norm[len(prefix):]
+                        break
+                if rel:
+                    index[rel] = info.filename
+    except Exception:
+        index = {}
+    with _PACK_ARCHIVE_LOCK:
+        _PACK_ARCHIVE_INDEX[key] = (mtime, index)
+    return index
+
+
+def list_voices() -> list[Voice]:
+    """基础 voices/ 目录 + 所有已启用资源包里的 wav（支持热插拔停用隐藏与重名消歧）。"""
+    voices: list[Voice] = []
+    seen_base_rel: set[str] = set()
+    seen_names: set[str] = set()
+    disabled_voices, _, _ = _collect_disabled_pack_assets()
+
+    if VOICES_DIR.is_dir():
+        found: list[Path] = list(VOICES_DIR.glob("*.wav"))
+        for sub in sorted(x for x in VOICES_DIR.iterdir() if x.is_dir()):
+            found.extend(sub.glob("*.wav"))
+        for w in sorted(found, key=_rel_id):
+            rel = _rel_id(w)
+            if rel in disabled_voices:
+                continue
+            v = _load_meta(w)
+            voices.append(v)
+            seen_base_rel.add(v.id)
+            seen_names.add(v.name or Path(v.id).stem)
+
+    for pid, pname, pack_path, mode in _iter_enabled_packs():
+        if mode != "folder":
+            continue
+        for sub_name in ("assets/voices", "voices"):
+            vdir = pack_path / sub_name
+            if not vdir.is_dir():
+                continue
+            p_found: list[Path] = list(vdir.glob("*.wav"))
+            for sub in sorted(x for x in vdir.iterdir() if x.is_dir()):
+                p_found.extend(sub.glob("*.wav"))
+            for w in sorted(p_found, key=lambda p: p.relative_to(vdir).as_posix()):
+                rel = w.relative_to(vdir).as_posix()
+                if rel in seen_base_rel:
+                    continue
+                v = _load_meta(w, base_dir=vdir, pack_id=pid)
+                display = v.name or w.stem
+                if display in seen_names:
+                    v.name = f"{display} ({pname})"
+                seen_names.add(v.name)
+                voices.append(v)
+    return voices
 
 
 def find_voice(voice_id: str) -> Voice:
-    """接受 'xingmi02'、'xingmi02.wav'、'男-中年/车夫.wav'（斜杠或反斜杠皆可）。"""
+    """接受 'xingmi02'、'男-中年/车夫.wav' 或 'pack:<pack_id>/男-儿童/小黑.wav'。"""
     raw = str(voice_id).strip().replace("\\", "/").lstrip("/")
     if not raw:
         raise HTTPException(status_code=400, detail="音色名为空")
+    if raw.startswith("pack:"):
+        rest = raw[len("pack:"):]
+        if "/" in rest:
+            pid, rel = rest.split("/", 1)
+            stem_rel = rel[:-4] if rel.lower().endswith(".wav") else rel
+            for sub_name in ("assets/voices", "voices"):
+                vdir = (PACKS_DIR / pid / sub_name).resolve()
+                if not vdir.is_dir():
+                    continue
+                cand = (vdir / f"{stem_rel}.wav").resolve()
+                try:
+                    cand.relative_to(vdir)
+                except ValueError:
+                    continue
+                if cand.is_file():
+                    return _load_meta(cand, base_dir=vdir, pack_id=pid)
+        raise HTTPException(status_code=404, detail=f"未知资源包音色: {voice_id}")
+
     stem = raw[:-4] if raw.lower().endswith(".wav") else raw
-    # 只认 <stem>.wav。早先这里还有一个「原样当路径」的候选，于是同目录的 .txt / .json
-    # 也能被解析成「音色」：DELETE 留下的孤儿 .txt 会被 /voices/<名字>.txt/audio 当作音频
-    # 吐出来（174 的 H 组据此报过一条"注意"），PUT/DELETE 也能对着一个 .txt 操作。
-    # 音色库本来就只收 wav（list_voices 只扫 *.wav）。
     path = (VOICES_DIR / f"{stem}.wav").resolve()
     try:
         path.relative_to(VOICES_DIR.resolve())     # 防目录穿越
@@ -353,7 +593,6 @@ def find_voice(voice_id: str) -> Voice:
         path = None
     if path is not None and path.is_file():
         return _load_meta(path)
-    # 退化：只给文件名时在子目录里找同名
     base = Path(raw).name
     for w in list_voices():
         if Path(w.id).name == base or Path(w.id).stem == base:
@@ -589,31 +828,86 @@ SCENE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 # 用户拿到手只看到一个空的 pjy/，不知道该往哪放、也不知道有几种播放方式。
 for _sub in SCENE_TRACKS.values():
     (SCENE_AUDIO_DIR / _sub).mkdir(exist_ok=True)
-app.mount("/pjy", StaticFiles(directory=str(SCENE_AUDIO_DIR)), name="pjy")
+
+
+@app.get("/pjy/{rel_path:path}")
+def serve_scene_audio(rel_path: str):
+    """统一提供基础 pjy/ 目录、已启用文件夹资源包与单文件 .mvpack 内存直读音频。"""
+    clean = str(rel_path or "").replace("\\", "/").lstrip("/")
+    if not clean or ".." in clean.split("/"):
+        raise HTTPException(status_code=400, detail="非法音效路径")
+
+    if clean.startswith("_pack/"):
+        rest = clean[len("_pack/"):]
+        if "/" not in rest:
+            raise HTTPException(status_code=404, detail="音效不存在")
+        pid, inner_rel = rest.split("/", 1)
+        if not pid or "/" in pid or ".." in inner_rel.split("/"):
+            raise HTTPException(status_code=400, detail="非法资源包路径")
+
+        pack_folder = (PACKS_DIR / pid).resolve()
+        if pack_folder.is_dir():
+            for prefix in ("assets/pjy", "pjy", "assets/ambient", "ambient"):
+                base = (pack_folder / prefix).resolve()
+                if not base.is_dir():
+                    continue
+                target = (base / inner_rel).resolve()
+                try:
+                    target.relative_to(base)
+                except ValueError:
+                    continue
+                if target.is_file():
+                    mt = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+                    return FileResponse(target, media_type=mt)
+
+        archive_path = (PACKS_DIR / f"{pid}.mvpack").resolve()
+        if archive_path.is_file():
+            idx = _get_archive_pjy_index(archive_path)
+            member = idx.get(inner_rel)
+            if member:
+                try:
+                    with zipfile.ZipFile(archive_path, "r") as zf:
+                        data = zf.read(member)
+                    mt = mimetypes.guess_type(inner_rel)[0] or "application/octet-stream"
+                    return Response(content=data, media_type=mt)
+                except Exception as exc:
+                    raise HTTPException(status_code=500, detail=f"读取容器音效失败: {exc}") from exc
+
+        raise HTTPException(status_code=404, detail="资源包音效不存在")
+
+    base = SCENE_AUDIO_DIR.resolve()
+    target = (base / clean).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="非法音效路径") from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="音效不存在")
+    mt = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+    return FileResponse(target, media_type=mt)
+
+
+@app.post("/api/v1/packs/reload")
+def reload_resource_packs() -> dict:
+    """MoonDock 开关/导入/移除资源包后调用，清理单文件容器缓存并热刷新。"""
+    with _PACK_ARCHIVE_LOCK:
+        _PACK_ARCHIVE_INDEX.clear()
+    v_count = len(list_voices())
+    s_info = get_scene_audios()
+    return {
+        "ok": True,
+        "voices_count": v_count,
+        "scene_audios_count": s_info.get("count", 0),
+    }
 
 
 @app.get("/api/v1/scene_audios")
 def get_scene_audios() -> dict:
-    """场景音效清单。插件靠它判断某个场景标签有没有文件、以及该按哪种方式播放。
-
-    按子文件夹区分播放行为（文件夹名见 SCENE_TRACKS），**提示词不需要为此改动**：
-    模型只需要照常写 `[敲门]` 这样的标签，类型判断发生在下游。
-
-    返回里有两套字段：
-
-      · `tracks` / `track_counts` —— 新：四个轨道各自的「名字 -> 相对路径」。
-        同名文件可以分布在多个轨道里，插件会把它们**一起**播（房间底噪 + BGM + 开门声）。
-      · `scenes` / `events` / `paths` —— 旧：两分类视图，供**老版本插件**继续工作。
-        新轨道里的文件也会并进去（老插件会当成普通环境音/事件音播，属于尽力兼容）。
-
-    注意插件的匹配是**大小写敏感**的，所以 `.MP3` 这种大写后缀不会被匹配到。
-    重名时优先级：环境音效（含根目录）> 环境音效01 > 事件音效 > 事件音效01。
-    """
+    """场景音效清单。插件靠它判断某个场景标签有没有文件、以及该按哪种方式播放。"""
     audio_extensions = (".wav", ".mp3", ".flac", ".m4a", ".ogg", ".aac")
 
-    def scan(subdir: str) -> list[tuple[str, str]]:
-        """返回 [(文件名, 相对 pjy 的路径)]，按文件名排序（子目录支持一层/多层递归，根目录仅扫顶层）。"""
-        d = SCENE_AUDIO_DIR / subdir if subdir else SCENE_AUDIO_DIR
+    def scan_dir(base_dir: Path, subdir: str, rel_prefix: str = "") -> list[tuple[str, str]]:
+        d = base_dir / subdir if subdir else base_dir
         if not d.is_dir():
             return []
         out = []
@@ -622,34 +916,70 @@ def get_scene_audios() -> dict:
             if f.is_file() and f.suffix.lower() in audio_extensions:
                 rel_sub = f.relative_to(d).as_posix()
                 rel = f"{subdir}/{rel_sub}" if subdir else rel_sub
-                out.append((f.name, rel))
+                out.append((f.name, f"{rel_prefix}{rel}"))
         return out
 
-    # 根目录也当环境音：兼容旧布局，也符合「没分类的就是背景环境」的直觉
-    root = scan("")
+    ext_enabled = _is_ext_audio_enabled()
+    _, _, disabled_audio_stems = _collect_disabled_pack_assets()
+    disabled_names: set[str] = set(disabled_audio_stems)
+
+    root = scan_dir(SCENE_AUDIO_DIR, "")
     tracks: dict[str, dict[str, str]] = {}
     for track_id, subdir in SCENE_TRACKS.items():
-        # 环境音轨还包含 pjy 根目录。重名时**子目录优先**：与旧实现一致
-        # （旧代码先收根目录、再让 环境音效/ 覆盖同名项），所以这里把子目录放前面。
-        found = scan(subdir) + list(root) if track_id == "ambient" else scan(subdir)
+        found = scan_dir(SCENE_AUDIO_DIR, subdir) + list(root) if track_id == "ambient" else scan_dir(SCENE_AUDIO_DIR, subdir)
         per_track: dict[str, str] = {}
         for name, rel in found:
+            if not ext_enabled and _is_r_level_scene_audio(name, rel):
+                disabled_names.add(Path(name).stem)
+                continue
             per_track.setdefault(name, rel)
         tracks[track_id] = per_track
 
-    # 旧字段：按优先级合成的两分类视图（先放低优先级的，再被高优先级的覆盖）
+    for pid, _pname, pack_path, mode in _iter_enabled_packs():
+        prefix = f"_pack/{pid}/"
+        if mode == "folder":
+            for sub_root_name in ("assets/pjy", "pjy", "assets/ambient", "ambient"):
+                pjy_root = pack_path / sub_root_name
+                if not pjy_root.is_dir():
+                    continue
+                pack_root_files = scan_dir(pjy_root, "", prefix)
+                for track_id, subdir in SCENE_TRACKS.items():
+                    p_found = (
+                        scan_dir(pjy_root, subdir, prefix) + list(pack_root_files)
+                        if track_id == "ambient"
+                        else scan_dir(pjy_root, subdir, prefix)
+                    )
+                    for name, rel in p_found:
+                        tracks[track_id].setdefault(name, rel)
+        elif mode == "archive":
+            idx = _get_archive_pjy_index(pack_path)
+            for inner_rel in sorted(idx.keys()):
+                fname = Path(inner_rel).name
+                matched_track: str | None = None
+                for track_id, subdir in SCENE_TRACKS.items():
+                    if inner_rel.startswith(f"{subdir}/"):
+                        matched_track = track_id
+                        break
+                if matched_track is None and "/" not in inner_rel:
+                    matched_track = "ambient"
+                if matched_track is not None:
+                    tracks[matched_track].setdefault(fname, f"{prefix}{inner_rel}")
+
     priority = ["event1", "event", "ambient1", "ambient"]
     paths: dict[str, str] = {}
     for track_id in priority:
         for name, rel in tracks[track_id].items():
             paths[name] = rel
 
+    active_stems = {Path(n).stem for tid in tracks for n in tracks[tid]}
+    disabled_names = {s for s in disabled_names if s and s not in active_stems}
+
     return {
-        # ---- 新字段 ----
-        "tracks": tracks,                                  # 轨道 id -> { 名字: 相对路径 }
+        "tracks": tracks,
         "track_counts": {k: len(v) for k, v in tracks.items()},
         "defaults": sorted(DEFAULT_SCENE_AUDIO_FILES),
-        # ---- 旧字段（老插件继续可用）----
+        "disabled_names": sorted(disabled_names),
+        "ext_audio_enabled": ext_enabled,
         "scenes": sorted({n for tid in ("ambient", "ambient1") for n in tracks[tid]}),
         "events": sorted({n for tid in ("event", "event1") for n in tracks[tid]}),
         "paths": paths,
@@ -2627,6 +2957,7 @@ def bgm_import(payload: dict) -> dict:
 @app.get("/library/folders")
 def list_library_folders() -> dict:
     PORTRAIT_LIB_DIR.mkdir(parents=True, exist_ok=True)
+    _, disabled_portraits, _ = _collect_disabled_pack_assets()
     folders = []
     for d in sorted(PORTRAIT_LIB_DIR.iterdir()):
         if not d.is_dir():
@@ -2636,6 +2967,8 @@ def list_library_folders() -> dict:
         for sub in d.iterdir():
             mf = sub / "meta.json"
             if sub.is_dir() and mf.is_file():
+                if f"{d.name}/{sub.name}" in disabled_portraits:
+                    continue
                 cnt += 1
                 if not has_bgm:
                     try:
@@ -2668,11 +3001,14 @@ def delete_library_folder(folder_name: str) -> dict:
 def list_library_items(folder: str = "") -> dict:
     fname = _safe_lib_folder(folder)
     fdir = PORTRAIT_LIB_DIR / fname
+    _, disabled_portraits, _ = _collect_disabled_pack_assets()
     items = []
     if fdir.is_dir():
         for cdir in sorted(fdir.iterdir()):
             mf = cdir / "meta.json"
             if not cdir.is_dir() or not mf.is_file():
+                continue
+            if f"{fname}/{cdir.name}" in disabled_portraits:
                 continue
             try:
                 meta = json.loads(mf.read_text(encoding="utf-8"))

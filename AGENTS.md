@@ -1,3 +1,7 @@
+## Session start
+
+At the start of a task, read `docs/agents/SESSION-START.md` for the short context path and task-specific references. Then follow the existing rules below; do not load long implementation notes unless the task needs them.
+
 ## Agent skills
 
 ### Feature code map
