@@ -598,13 +598,27 @@ export function onUpdate() {
         return 'ok';
     }
 
-    function getCardId() {
+    function getBaseCardId() {
         try {
             const ctx = window.SillyTavern?.getContext?.() || window.getContext?.();
             if (ctx?.characterId !== undefined && ctx?.characterId !== null) return `char_${ctx.characterId}`;
             if (ctx?.groupId) return `group_${ctx.groupId}`;
         } catch (e) { console.error('[MoonVoice] 获取卡片ID失败:', e); }
         return 'default';
+    }
+
+    // 方案 A：绑定作用域按“角色卡 + 当前聊天”隔离，开新聊天即干净空白，切回旧聊天自动恢复原绑定
+    function getCardId() {
+        const base = getBaseCardId();
+        if (base === 'default') return 'default';
+        try {
+            const ctx = window.SillyTavern?.getContext?.() || window.getContext?.();
+            const rawChatId = (ctx?.chatId !== undefined && ctx?.chatId !== null) ? String(ctx.chatId).trim() : '';
+            if (rawChatId) {
+                return `${base}__c_${_mvParaHash(rawChatId)}`;
+            }
+        } catch (e) { console.error('[MoonVoice] 获取聊天隔离ID失败:', e); }
+        return base;
     }
 
     function getCardName() {
@@ -1534,7 +1548,7 @@ export function onUpdate() {
         const cfg = getComfyConfig();
         if (cfg.enabled === false) return;
         const mesId = getMessageId(msg);
-        const cardId = getCardId();
+        const cardId = getBaseCardId();
         let html = mesText.innerHTML;
         let replaced = false;
         let idx = 0;
@@ -1829,24 +1843,9 @@ export function onUpdate() {
         const cardId = getCardId();
         const chatId = ctx?.chatId ? String(ctx.chatId) : '';
         const curKey = `${cardId}::${chatId}`;
-        const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
 
         mesCharsCache.clear();
-
-        if (chatId && lastTrackedCardChatKey && lastTrackedCardChatKey !== curKey && chatLen <= 1) {
-            const root = getRootSettings();
-            if (root) {
-                if (!root.voiceMap) root.voiceMap = {};
-                if (!root.voiceSourceMap) root.voiceSourceMap = {};
-                if (!root.charFirstFloorMap) root.charFirstFloorMap = {};
-                if (!root.charArchivedMap) root.charArchivedMap = {};
-                root.voiceMap[cardId] = {};
-                root.voiceSourceMap[cardId] = {};
-                root.charFirstFloorMap[cardId] = {};
-                root.charArchivedMap[cardId] = {};
-                saveSettings();
-            }
-        }
+        mvCardPortraitsMem.clear();
         lastTrackedCardChatKey = curKey;
         setTimeout(() => refreshStudioCastIfOpen(), 150);
     }
@@ -5323,11 +5322,11 @@ export function onUpdate() {
         const mesText = msg.querySelector('.mes_text');
         if (!mesText) return;
         const settings = getSettings();
-        const curCardChatKey = `${getCardId()}::${_getIllusChatKey()}`;
+        const curCardChatKey = `${getBaseCardId()}::${_getIllusChatKey()}`;
         if (force || mesText.dataset.mvParaInjected !== '1' || mesText.dataset.mvParaChatKey !== curCardChatKey) {
             processInlineImageDirectives(msg, mesText);
             _injectParagraphIllusButtons(msg, mesText);
-            if (getCardId() !== 'default' && getContext()?.chatId) {
+            if (getBaseCardId() !== 'default' && getContext()?.chatId) {
                 mesText.dataset.mvParaInjected = '1';
                 mesText.dataset.mvParaChatKey = curCardChatKey;
             }
@@ -10674,12 +10673,12 @@ export function onUpdate() {
                 lastScrollObserveAt = now;
                 observeChatParagraphsForScroll();
             }
-            const curCardChatKey = `${getCardId()}::${_getIllusChatKey()}`;
+            const curCardChatKey = `${getBaseCardId()}::${_getIllusChatKey()}`;
             document.querySelectorAll('.mes[is_user="false"]').forEach(msg => {
                 injectMessageButtons(msg);
                 const mesText = msg.querySelector('.mes_text');
                 if (!mesText) return;
-                if (mesText.dataset.mvParaChatKey !== curCardChatKey && getCardId() !== 'default' && getContext()?.chatId) {
+                if (mesText.dataset.mvParaChatKey !== curCardChatKey && getBaseCardId() !== 'default' && getContext()?.chatId) {
                     delete mesText.dataset.breezetts2Injected;
                     delete mesText.dataset.mvParaInjected;
                 } else if (mesText.dataset.breezetts2Injected === 'true') {
@@ -11159,7 +11158,7 @@ export function onUpdate() {
         const manualMode = cfg.enabled !== false && cfg.manualParaIllustrate !== false;
         mesText.querySelectorAll('.mv-para-illus-btn').forEach(el => el.remove());
 
-        const cardId = getCardId();
+        const cardId = getBaseCardId();
         const mesId = getMessageId(msg) || '0';
         const paraItems = [];
         mesText.querySelectorAll('p').forEach(pEl => {
@@ -11735,7 +11734,7 @@ export function onUpdate() {
     async function _openParaPrepCard(pEl, msgEl, paraText, preChar = '', preTag = '') {
         const cfg = getComfyConfig();
         const cardId = getCardId();
-        const key = `para_${cardId}_${_getIllusChatKey()}_${getMessageId(msgEl) || '0'}_${_mvParaHash(paraText)}`;
+        const key = `para_${getBaseCardId()}_${_getIllusChatKey()}_${getMessageId(msgEl) || '0'}_${_mvParaHash(paraText)}`;
         let cardEl = pEl.nextElementSibling;
         if (!cardEl || !cardEl.classList?.contains('mv-inline-illus-card')) {
             cardEl = document.createElement('div');

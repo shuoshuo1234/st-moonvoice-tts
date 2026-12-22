@@ -536,12 +536,17 @@ let _portraitsVersion = Date.now();
 async function _refreshPortraitsCache(force = false) {
     if (!_ctx || typeof _ctx.getCardId !== 'function') return;
     const cardId = _ctx.getCardId() || 'default';
-    if (!force && _portraitsCardId === cardId && _portraitsByChar.size > 0) return;
+    const cardChanged = _portraitsCardId !== cardId;
+    if (!force && !cardChanged && _portraitsByChar.size > 0) return;
     _portraitsCardId = cardId;
-    if (force) _portraitsVersion = Date.now();
+    if (cardChanged) {
+        _portraitsByChar = new Map();
+    }
+    if (force || cardChanged) _portraitsVersion = Date.now();
     try {
         const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
         const res = await fetchCardPortraits(sidecarOrigin, cardId);
+        if (_portraitsCardId !== cardId) return;
         const next = new Map();
         (res?.items || []).forEach(it => {
             if (it?.char_name) next.set(it.char_name, it);
