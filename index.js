@@ -224,7 +224,7 @@ export function onUpdate() {
             //   sceneList —— 你自己维护：可用音效清单那一节。插件**永不覆盖**它，
             //                所以增减环境音只需要改这里，不会被版本更新冲掉。
             // 注入时拼成 body + sceneList。
-            body: '# 附加语音与格式规范（严禁缩水篇幅，保留原预设文风与对话密度）\n**核心原则：1. 全额遵守原预设规定的正文字数、细节密度、人称与对话频次，绝不因标签缩水或提前收尾；2. 旁白、环境、动作与心理照常写作，绝不给旁白加 `[旁白|...]` 标签；3. 只要角色真正开口说话（哪怕一两个字或短句），必须另起一行套用下方标签，严禁普通引号夹在旁白里。**\n\n## 台词格式：\n[角色名|性别-年龄段][情感描述][场景]“台词内容”\n\n- **角色名**：附竖线与 11 选 1 性别年龄段（`男-儿童 / 男-少年 / 男-青年 / 男-中年 / 男-老年 / 女-儿童 / 女-少年 / 女-青年 / 女-中年 / 女-老年 / 中性-未定`），勿自创。\n- **情感描述**：10~30 字自然语言描述语气、情绪、语速、音色，不复述台词、不含 `]`、不可留空。\n- **台词内容**：用「」或 “” 包裹。\n- **场景（可留空 `[]`）**：严格取自文末清单，严禁自造；可用顿号 `、` 多轨并用（如 `[雨声、正常抽插-2档、暧昧]`），有对应真实音效时优先填写（带档位按强度选），氛围标签仅作补充。4 轨：1. `ambient` 环境底噪（安静时留空 `[]`）；2. `ambient1` 节奏/第二循环轨；3. `event` 瞬时事件音；4. `event1` 转折/打断事件音。\n\n## 单段格式切片示例（仅供展示标签写法，严禁模仿其短篇幅）：\n窗外的雨丝斜斜敲打在玻璃上，昏暗的玄关里还残留着一丝潮湿的凉意。他站在门边沉默了片刻，指尖无意识地摩挲着衣角。\n[小明|男-少年][语气轻快上扬，带着藏不住的笑意，语速偏快][雨声]“今天的天气还挺凉快的呢。”\n说完，他抬起眼看向屋檐下的身影，嘴角的弧度微微收敛了几分。\n[小雪|女-少年][声音低沉缓慢，带着压抑的鼻音，像刚哭过][雨声]“我没事，真的没事。”\n（以上仅为局部 4 行排版切片，不代表回复总长度；实际正文必须写足原预设规定的字数、细节描写与对话回合。）\n\n---\n\n## 可用环境音\n\n**这一节只是资源清单，与剧情无关。** 选不到合适的就写 `[]`，不要为了用音效而强行改变剧情，也绝不要编造清单里没有的标签。\n\n',
+            body: '# 附加语音与格式规范（严禁缩水篇幅，保留原预设文风与对话密度）\n**核心原则：1. 全额遵守原预设规定的正文字数、细节密度、人称与对话频次，绝不因标签缩水或提前收尾；2. 旁白、环境、动作与心理照常写作，绝不给旁白加 `[旁白|...]` 标签；3. 只要角色真正开口说话（哪怕一两个字或短句），必须另起一行套用下方标签，严禁普通引号夹在旁白里。**\n\n## 台词格式：\n[角色名|性别-年龄段][情感描述][场景]“台词内容”\n\n- **角色名**：附竖线与固定 11 选 1 性别年龄段（`男-儿童 / 男-少年 / 男-青年 / 男-中年 / 男-老年 / 女-儿童 / 女-少年 / 女-青年 / 女-中年 / 女-老年 / 中性-未定`），**必须原样照抄上述 11 项之一，严禁自创**（严禁写 `男-成年`、`女-成年`、`女-少女`、`女-熟女`、`男-壮年` 等词；拿不准、非人或群体一律用 `中性-未定`）。\n- **情感描述**：10~30 字自然语言描述语气、情绪、语速、音色，不复述台词、不含 `]`、不可留空。\n- **台词内容**：用「」或 “” 包裹。\n- **场景（可留空 `[]`）**：严格取自文末清单，严禁自造；可用顿号 `、` 多轨并用（如 `[雨声、正常抽插-2档、暧昧]`），有对应真实音效时优先填写（带档位按强度选），氛围标签仅作补充。4 轨：1. `ambient` 环境底噪（安静时留空 `[]`）；2. `ambient1` 节奏/第二循环轨；3. `event` 瞬时事件音；4. `event1` 转折/打断事件音。\n\n## 单段格式切片示例（仅供展示标签写法，严禁模仿其短篇幅）：\n窗外的雨丝斜斜敲打在玻璃上，昏暗的玄关里还残留着一丝潮湿的凉意。他站在门边沉默了片刻，指尖无意识地摩挲着衣角。\n[小明|男-少年][语气轻快上扬，带着藏不住的笑意，语速偏快][雨声]“今天的天气还挺凉快的呢。”\n说完，他抬起眼看向屋檐下的身影，嘴角的弧度微微收敛了几分。\n[小雪|女-少年][声音低沉缓慢，带着压抑的鼻音，像刚哭过][雨声]“我没事，真的没事。”\n（以上仅为局部 4 行排版切片，不代表回复总长度；实际正文必须写足原预设规定的字数、细节描写与对话回合。）\n\n---\n\n## 可用环境音\n\n**这一节只是资源清单，与剧情无关。** 选不到合适的就写 `[]`，不要为了用音效而强行改变剧情，也绝不要编造清单里没有的标签。\n\n',
             sceneList: '#### 正常场景列表：\n乡村_傍晚、森林、森林_清晨、森林_起风、沙滩_海浪、瀑布、雨声、雨声_室内、房间_开门\n#### NSFW场景列表：\n',
             followUpdates: true,
             depth: 4,
@@ -1701,6 +1701,22 @@ export function onUpdate() {
             if (touchCharacterPresence(c.name, idNum)) changed = true;
         });
 
+        // 新出场角色若开启了自动选配且音色库已就绪，立刻按标签/档案落盘匹配声线，避免绑定页空着
+        const settingsNow = getSettings();
+        if (settingsNow.npcAutoVoice !== false && (npcVoicePool || []).length && newChars.length) {
+            const voiceMapNow = getVoiceMap();
+            const hasUnbound = newChars.some(c => c?.name && !voiceMapNow[c.name]);
+            if (hasUnbound) {
+                const profiles = collectChatCharacterProfiles();
+                newChars.forEach(c => {
+                    if (c?.name && !voiceMapNow[c.name]) {
+                        const picked = resolveNpcVoice(c.name, c.tag, { commit: true, profiles });
+                        if (picked) changed = true;
+                    }
+                });
+            }
+        }
+
         if (oldSet && oldSet.size) {
             const voiceMap = getVoiceMap();
             const sourceMap = getVoiceSourceMap();
@@ -2940,10 +2956,33 @@ export function onUpdate() {
     let npcResolvedCache = {};   // 角色名 -> 音色 id，保证同一会话内同一角色永远同一音色
 
     function parseVoiceTag(tag) {
-        const t = String(tag || '').trim();
-        if (!VOICE_TAGS.includes(t)) return null;
-        const parts = t.split('-');
-        return { gender: parts[0], age: parts[1], raw: t };
+        const raw = String(tag || '').trim();
+        if (!raw) return null;
+        if (VOICE_TAGS.includes(raw)) {
+            const parts = raw.split('-');
+            return { gender: parts[0], age: parts[1], raw };
+        }
+        // 容错归一化：防止模型偶发滑词（如 男-成年、女-少女、女-熟女、男-壮年）导致判空或跨性别乱配
+        const clean = raw.replace(/[—–_·/\s]+/g, '-');
+        if (/中性|未知|非人|群体|未定/.test(clean) && !/[男女]/.test(clean)) {
+            return { gender: '中性', age: '未定', raw: '中性-未定' };
+        }
+        const gMatch = clean.match(/(男|女)/);
+        if (!gMatch) return null;
+        const gender = gMatch[1];
+        let age = '';
+        if (/儿童|幼儿|幼童|幼年|小孩|正太|萝莉|男童|女童|孩童/.test(clean)) age = '儿童';
+        else if (/少年|少女|青少|高中|初中|学生/.test(clean)) age = '少年';
+        else if (/老年|老人|老者|长者|老翁|老妇|年迈/.test(clean)) age = '老年';
+        else if (/中年|壮年|熟女|大叔|阿姨|少妇|中壮/.test(clean)) age = '中年';
+        else if (/青年|成年|成人|年轻|御姐|青壮/.test(clean)) age = '青年';
+        else {
+            const byNum = ageNumberToStage(clean);
+            age = byNum || '青年';
+        }
+        const normalized = `${gender}-${age}`;
+        if (!VOICE_TAGS.includes(normalized)) return null;
+        return { gender, age, raw: normalized };
     }
 
     // 角色名可能带标签： [中年车夫|男-中年]  ->  name="中年车夫", tag="男-中年"
@@ -7604,6 +7643,8 @@ export function onUpdate() {
             getMergedCharacterList,
             syncCastCharacters,
             collectChatCharacterProfiles,
+            resolveNpcVoice,
+            normalizeVoiceTag: (t) => parseVoiceTag(t)?.raw || '',
             getCharacterFirstAppearanceMap,
             resolveCharColor,
             setCharColor: (charName, hex) => {

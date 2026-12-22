@@ -9538,3 +9538,101 @@ body[data-breezetts2-inline-theme="original"] .mv-voice-edit-badge::after {
         font-size: 14px;
     }
 }
+
+/* ==================== 定制磨砂确认弹窗 & 编辑弹窗清除立绘按钮 ==================== */
+.mv-wiz-portrait-btns {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.mv-confirm-backdrop {
+    z-index: 10020;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+
+.mv-confirm-modal {
+    width: min(380px, calc(100vw - 32px));
+    padding: 18px 18px 16px;
+    border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: linear-gradient(180deg, rgba(30, 32, 40, 0.94), rgba(20, 22, 28, 0.96));
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    animation: mvConfirmPop 0.16s ease-out;
+}
+
+@keyframes mvConfirmPop {
+    from { opacity: 0; transform: scale(0.95) translateY(4px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.mv-confirm-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.mv-confirm-ico {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.08);
+    color: #e5e7eb;
+    flex-shrink: 0;
+}
+
+.mv-confirm-modal.is-danger .mv-confirm-ico {
+    background: rgba(239, 68, 68, 0.16);
+    color: #f87171;
+}
+
+.mv-confirm-title {
+    flex: 1;
+    font-size: 15px;
+    font-weight: 600;
+    color: #f3f4f6;
+}
+
+.mv-confirm-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 2px 2px 4px;
+}
+
+.mv-confirm-msg {
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: rgba(243, 244, 246, 0.92);
+}
+
+.mv-confirm-detail {
+    font-size: 12px;
+    line-height: 1.5;
+    color: rgba(209, 213, 219, 0.68);
+}
+
+.mv-confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 4px;
+}
+
+.mv-confirm-danger-btn {
+    background: linear-gradient(135deg, #ef4444, #dc2626);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.mv-confirm-danger-btn:hover {
+    filter: brightness(1.08);
+}

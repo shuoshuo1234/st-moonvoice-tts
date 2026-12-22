@@ -887,6 +887,13 @@ export function renderCastTab() {
     const profiles = typeof _ctx.collectChatCharacterProfiles === 'function'
         ? (_ctx.collectChatCharacterProfiles() || {})
         : {};
+    if (_ctx.getSettings?.()?.npcAutoVoice !== false && typeof _ctx.resolveNpcVoice === 'function' && _voicesCache.length) {
+        characters.forEach(entry => {
+            if (entry?.name && !voiceMap[entry.name]) {
+                _ctx.resolveNpcVoice(entry.name, entry.tag, { commit: true, profiles });
+            }
+        });
+    }
     const firstMap = typeof _ctx.getCharacterFirstAppearanceMap === 'function'
         ? (_ctx.getCharacterFirstAppearanceMap() || {})
         : {};
@@ -900,8 +907,11 @@ export function renderCastTab() {
         const isPlaying = _previewVoiceId && _previewVoiceId === vid;
 
         const prof = profiles[charName] || {};
-        const rawTag = [prof.gender, prof.age].filter(Boolean).join('-') || entry.tag || voiceObj?.tag || '';
-        const idTokens = rawTag ? String(rawTag).split(/[-/·\s]+/).filter(Boolean).slice(0, 2) : [];
+        const fallbackRawTag = [prof.gender, prof.age].filter(Boolean).join('-') || entry.tag || voiceObj?.tag || '';
+        const normTag = typeof _ctx.normalizeVoiceTag === 'function'
+            ? (_ctx.normalizeVoiceTag(fallbackRawTag) || fallbackRawTag)
+            : fallbackRawTag;
+        const idTokens = normTag ? String(normTag).split(/[-/·\s]+/).filter(Boolean).slice(0, 2) : [];
         const idBadgesHtml = idTokens.map(t => `<span class="mv-id-pill">${_esc(t)}</span>`).join('');
         const firstText = firstMap[charName] || '未在正文出场';
 
@@ -1105,10 +1115,19 @@ export function renderCastTab() {
         else img.addEventListener('load', () => _autoFrameCastCutout(img), { once: true });
     });
     root.querySelectorAll('.mv-cast-del-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
+        btn.addEventListener('click', async (e) => {
             e.stopPropagation();
             const ch = btn.dataset.char || '';
-            if (!ch || !confirm(`确定删除角色「${ch}」的声线卡片吗？`)) return;
+            if (!ch) return;
+            const ok = await _openGlassConfirmModal({
+                title: '删除角色卡片',
+                message: `确定要删除角色「${ch}」的绑定卡片吗？`,
+                detail: '将清除该角色在当前角色卡中的声线绑定与卡片显示，图坊内已保存的历史立绘原图不受影响。',
+                confirmText: '确认删除',
+                cancelText: '取消',
+                danger: true,
+            });
+            if (!ok) return;
             if (typeof _ctx.deleteCastCharacter === 'function') {
                 _ctx.deleteCastCharacter(ch);
             }
@@ -1795,7 +1814,10 @@ function _renderWizardHtml() {
                         </div>
                         <div class="mv-wiz-portrait-ops">
                             <input type="file" id="mv-wiz-portrait-file" accept="image/*" style="display:none;">
-                            <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-upload-portrait">${mvIcon('upload')} 上传角色立绘</button>
+                            <div class="mv-wiz-portrait-btns">
+                                <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-wiz-upload-portrait">${mvIcon('upload')} 上传角色立绘</button>
+                                ${wizPortraitUrl ? `<button type="button" class="mv-pill-btn mv-pill-ghost mv-btn-danger" id="mv-wiz-clear-portrait">${mvIcon('trash')} 清除立绘</button>` : ''}
+                            </div>
                             <label class="mv-wiz-solid-chk"><input type="checkbox" id="mv-wiz-portrait-solid" checked> 纯色背景（开启抠图，超出声线卡展示；不勾选则不抠图，卡内渐隐）</label>
                         </div>
                     </div>
@@ -2330,6 +2352,27 @@ function _bindWizardEvents(root) {
                 document.body.appendChild(z);
             });
             root.querySelector('#mv-wiz-upload-portrait')?.addEventListener('click', () => ptFile?.click());
+            root.querySelector('#mv-wiz-clear-portrait')?.addEventListener('click', async () => {
+                const ok = await _openGlassConfirmModal({
+                    title: '清除角色立绘',
+                    message: `确定清除「${activeWizChar}」当前绑定的角色立绘与展示抠图吗？`,
+                    detail: '仅解除当前立绘绑定与卡片展示，保留角色卡片与声线配置。',
+                    confirmText: '清除立绘',
+                    cancelText: '取消',
+                    danger: true,
+                });
+                if (!ok) return;
+                try {
+                    const sidecarOrigin = getSidecarOrigin(_ctx.getSettings());
+                    await deleteCardPortrait(sidecarOrigin, cardId, activeWizChar);
+                    await _refreshPortraitsCache(true);
+                    renderCastTab();
+                    renderStudioTab();
+                    _toast('success', `已清除「${activeWizChar}」的角色立绘`);
+                } catch (err) {
+                    _toast('error', `清除立绘失败: ${err.message}`);
+                }
+            });
             ptFile?.addEventListener('change', () => {
                 const file = ptFile.files?.[0];
                 if (!file) return;
@@ -4128,6 +4171,57 @@ async function _renderPortraitLibraryView(root) {
 
     await refreshLibrary();
     if (await syncJobBar()) startJobPolling();
+}
+
+function _openGlassConfirmModal({
+    title = '确认操作',
+    message = '',
+    detail = '',
+    confirmText = '确认',
+    cancelText = '取消',
+    danger = false,
+} = {}) {
+    return new Promise((resolve) => {
+        const existing = document.getElementById('mv-glass-confirm-modal');
+        if (existing) existing.remove();
+        const modal = document.createElement('div');
+        modal.id = 'mv-glass-confirm-modal';
+        modal.className = 'mv-comfy-modal-backdrop mv-confirm-backdrop';
+        modal.innerHTML = `
+            <div class="mv-comfy-modal mv-confirm-modal${danger ? ' is-danger' : ''}" role="dialog" aria-modal="true">
+                <div class="mv-confirm-head">
+                    <div class="mv-confirm-ico">${mvIcon(danger ? 'trash' : 'sparkle')}</div>
+                    <div class="mv-confirm-title">${_esc(title)}</div>
+                    <button type="button" class="mv-circle-btn mv-confirm-x" aria-label="关闭">${mvIcon('close')}</button>
+                </div>
+                <div class="mv-confirm-body">
+                    <div class="mv-confirm-msg">${_esc(message)}</div>
+                    ${detail ? `<div class="mv-confirm-detail">${_esc(detail)}</div>` : ''}
+                </div>
+                <div class="mv-confirm-actions">
+                    <button type="button" class="mv-pill-btn mv-pill-ghost mv-confirm-cancel">${_esc(cancelText)}</button>
+                    <button type="button" class="mv-pill-btn ${danger ? 'mv-confirm-danger-btn' : 'mv-pill-primary'} mv-confirm-ok">${_esc(confirmText)}</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+        let settled = false;
+        const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            document.removeEventListener('keydown', onKey);
+            modal.remove();
+            resolve(val);
+        };
+        const onKey = (ev) => {
+            if (ev.key === 'Escape') finish(false);
+        };
+        document.addEventListener('keydown', onKey);
+        modal.addEventListener('click', (ev) => { if (ev.target === modal) finish(false); });
+        modal.querySelector('.mv-confirm-x')?.addEventListener('click', () => finish(false));
+        modal.querySelector('.mv-confirm-cancel')?.addEventListener('click', () => finish(false));
+        modal.querySelector('.mv-confirm-ok')?.addEventListener('click', () => finish(true));
+    });
 }
 
 async function _openPortraitHistoryModal(charName) {
