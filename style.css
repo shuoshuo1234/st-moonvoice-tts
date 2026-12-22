@@ -7895,6 +7895,21 @@ body.no-blur #mv-studio-overlay[data-mv-glass="true"] .mv-studio-sheet {
     padding-right: 2px;
 }
 
+.mv-lib-grid.is-empty {
+    column-count: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 180px;
+}
+
+.mv-lib-grid .mv-ph-empty {
+    column-span: all;
+    -webkit-column-span: all;
+    width: 100%;
+    line-height: 1.6;
+}
+
 .mv-lib-grid[data-cols="4"] .mv-lib-mini-thumbs {
     display: none !important;
 }

@@ -3355,11 +3355,11 @@ async function _renderPortraitLibraryView(root) {
             </div>
         </div>
 
-        <div class="mv-lib-folder-bar">
+        <div class="mv-lib-folder-bar" id="mv-lib-folder-bar" style="display:none;">
             <div class="mv-lib-folder-pills" id="mv-lib-folders"></div>
         </div>
 
-        <div id="mv-lib-grid" class="mv-lib-grid" data-cols="${_libCols}" style="--mv-lib-cols:${_libCols};max-height:none;"><div class="mv-ph-empty">加载中...</div></div>
+        <div id="mv-lib-grid" class="mv-lib-grid is-empty" data-cols="${_libCols}" style="--mv-lib-cols:${_libCols};max-height:none;"><div class="mv-ph-empty">加载中...</div></div>
     `;
 
     root.querySelector('#mv-lib-qb-cancel')?.addEventListener('click', () => {
@@ -3368,6 +3368,7 @@ async function _renderPortraitLibraryView(root) {
     });
 
     const modal = root;
+    const folderBarEl = modal.querySelector('#mv-lib-folder-bar');
     const foldersEl = modal.querySelector('#mv-lib-folders');
     const gridEl = modal.querySelector('#mv-lib-grid');
     const bgmPanel = modal.querySelector('#mv-lib-bgm-panel');
@@ -3703,9 +3704,11 @@ async function _renderPortraitLibraryView(root) {
             ? _currentFolderItems.filter(it => String(it.char_name || '').toLowerCase().includes(q))
             : _currentFolderItems;
         if (!items.length) {
-            gridEl.innerHTML = `<div class="mv-ph-empty">${q ? '没有匹配的角色' : '该分类暂无立绘，可用上方 Bangumi 采集或点「上传」。'}</div>`;
+            gridEl.classList.add('is-empty');
+            gridEl.innerHTML = `<div class="mv-ph-empty">${q ? '没有匹配的角色' : '还没有立绘，可以导入番薯计划链接或在生图台中创建立绘哦。'}</div>`;
             return;
         }
+        gridEl.classList.remove('is-empty');
         const maxThumbs = _libCols === 2 ? 5 : (_libCols === 3 ? 3 : 0);
         gridEl.innerHTML = items.map((it, idx) => {
             const ver = it.mtime || 1;
@@ -3850,6 +3853,7 @@ async function _renderPortraitLibraryView(root) {
             _currentFolderItems = cached;
             renderGridItems();
         } else {
+            gridEl.classList.add('is-empty');
             gridEl.innerHTML = '<div class="mv-ph-empty">加载中...</div>';
         }
         try {
@@ -3860,7 +3864,10 @@ async function _renderPortraitLibraryView(root) {
             _currentFolderItems = fresh;
             if (changed || forceNetwork) renderGridItems();
         } catch (err) {
-            if (!cached) gridEl.innerHTML = `<div class="mv-ph-empty">加载立绘库失败: ${_esc(err.message)}</div>`;
+            if (!cached) {
+                gridEl.classList.add('is-empty');
+                gridEl.innerHTML = `<div class="mv-ph-empty">加载立绘库失败: ${_esc(err.message)}</div>`;
+            }
         }
     };
 
@@ -3869,16 +3876,22 @@ async function _renderPortraitLibraryView(root) {
         const folders = _libSourceFilter === 'fanshu'
             ? allFolders.filter(isFanshuFolder)
             : (_libSourceFilter === 'personal' ? allFolders.filter(f => !isFanshuFolder(f)) : allFolders);
-        if (!folders.length) {
-            foldersEl.innerHTML = `<span style="font-size:0.78em;opacity:0.7;">${_libSourceFilter ? '该来源暂无分类' : '暂无分类'}</span>`;
+        const totalItems = folders.reduce((sum, f) => sum + (Number(f?.count) || 0), 0);
+        if (!folders.length || totalItems === 0) {
+            if (folderBarEl) folderBarEl.style.display = 'none';
+            foldersEl.innerHTML = '';
             _currentFolderItems = [];
-            gridEl.innerHTML = '<div class="mv-ph-empty">暂无立绘，可粘贴番薯链接采集或点右上角「+」上传。</div>';
+            gridEl.classList.add('is-empty');
+            gridEl.innerHTML = '<div class="mv-ph-empty">还没有立绘，可以导入番薯计划链接或在生图台中创建立绘哦。</div>';
             return false;
         }
-        if (!_libActiveFolder || !folders.some(f => f.name === _libActiveFolder)) {
-            _libActiveFolder = folders[0].name;
+        if (folderBarEl) folderBarEl.style.display = '';
+        const visibleFolders = folders.filter(f => (Number(f?.count) || 0) > 0);
+        const tabFolders = visibleFolders.length ? visibleFolders : folders;
+        if (!_libActiveFolder || !tabFolders.some(f => f.name === _libActiveFolder)) {
+            _libActiveFolder = tabFolders[0].name;
         }
-        foldersEl.innerHTML = folders.map(f => {
+        foldersEl.innerHTML = tabFolders.map(f => {
             const disp = f.name === 'Bangumi采集' ? '番薯采集' : f.name;
             return `
             <span class="mv-lib-ftab${f.name === _libActiveFolder ? ' is-active' : ''}" data-folder="${_esc(f.name)}">
@@ -3913,6 +3926,8 @@ async function _renderPortraitLibraryView(root) {
             }
         } catch (err) {
             if (!Array.isArray(_libFoldersCache)) {
+                if (folderBarEl) folderBarEl.style.display = 'none';
+                gridEl.classList.add('is-empty');
                 gridEl.innerHTML = `<div class="mv-ph-empty">连接侧车立绘库失败: ${_esc(err.message)}（请先重启新版侧车）</div>`;
             }
         }

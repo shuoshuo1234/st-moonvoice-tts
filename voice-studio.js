@@ -9,8 +9,26 @@ export const VOICE_TAGS = [
     '中性-未定',
 ];
 
+function _isVirtualOrLoopbackHost(hostname, protocol) {
+    const proto = String(protocol || '').toLowerCase();
+    if (proto && proto !== 'http:' && proto !== 'https:') return true;
+    const h = String(hostname || '').trim().toLowerCase();
+    if (!h) return true;
+    return (
+        h === '127.0.0.1' ||
+        h === 'localhost' ||
+        h === '::1' ||
+        h === '[::1]' ||
+        h === '0.0.0.0' ||
+        h === 'tauri.localhost' ||
+        h === 'asset.localhost' ||
+        h.endsWith('.localhost')
+    );
+}
+
 /**
  * 从插件设置推导侧车根地址；若在手机/局域网访问酒馆且配置为本机回环地址，自动映射为当前主机名。
+ * 排除 Tauri/TT酒馆 的虚拟主机（tauri.localhost / *.localhost / tauri: 协议），避免把 127.0.0.1 误改写导致 Failed to fetch。
  */
 export function getSidecarOrigin(settings) {
     const raw = (settings?.voiceListUrl || settings?.apiUrl || 'http://127.0.0.1:7881').trim();
@@ -18,9 +36,8 @@ export function getSidecarOrigin(settings) {
         const u = new URL(raw);
         if (
             typeof window !== 'undefined' &&
-            window.location?.hostname &&
-            window.location.hostname !== '127.0.0.1' &&
-            window.location.hostname !== 'localhost' &&
+            window.location &&
+            !_isVirtualOrLoopbackHost(window.location.hostname, window.location.protocol) &&
             (u.hostname === '127.0.0.1' || u.hostname === 'localhost')
         ) {
             u.hostname = window.location.hostname;
