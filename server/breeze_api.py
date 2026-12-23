@@ -116,6 +116,7 @@ ILLUS_CACHE_DIR = DATA_DIR / "illus_cache"
 SCENE_AUDIO_DIR = DATA_DIR / "pjy"
 PACKS_DIR = DATA_DIR / "packs"
 PACKS_STATE_FILE = PACKS_DIR / ".moondock_packs.json"
+COMFY_MODEL_OVERRIDES_FILE = DATA_DIR / "comfy_model_overrides.json"
 EXT_STATE_FILE = DATA_DIR.parent / ".moondock_ext.json"
 _PACK_ARCHIVE_LOCK = threading.Lock()
 _PACK_ARCHIVE_INDEX: dict[str, tuple[float, dict[str, str]]] = {}
@@ -651,7 +652,7 @@ def loudness_warning(dbfs: float) -> str | None:
 
 def backend_health() -> dict:
     try:
-        with urllib.request.urlopen(_BACKEND + "/health", timeout=5) as response:
+        with urllib.request.urlopen(_BACKEND + "/health", timeout=0.6) as response:
             return json.loads(response.read().decode("utf-8"))
     except Exception as exc:  # noqa: BLE001
         return {"status": "unreachable", "error": f"{type(exc).__name__}: {exc}"}
@@ -1651,6 +1652,186 @@ def _inject_snapref_reference(workflow: dict, ref_name: str) -> None:
             inputs["reference_1"] = ref_name or "none"
 
 
+_COMFY_OVERRIDES_CACHE: tuple[float, dict[str, str]] = (0.0, {})
+_COMFY_MODEL_LISTS_CACHE: dict[str, dict[str, list[str]]] = {}
+
+_COMFY_DEFAULT_MODEL_RULES: tuple[tuple[str, str, str, str], ...] = (
+    ("UNETLoader", "unet_name", "moss-unet-int8", "moss_image_sft_int8_convrot.safetensors"),
+    ("CLIPLoader", "clip_name", "moss-clip-qwen", "qwen3.5_9b_w4a8_gptq.safetensors"),
+    ("VAELoader", "vae_name", "moss-vae-flux2", "flux2-vae.safetensors"),
+    ("SnapRefMoss", "adapter", "moss-snapref-pre1", "snapref_moss_v1_pre1.safetensors"),
+    ("LoraLoaderModelOnly", "lora_name", "moss-lora-2step", "moss_sft_2step_rank_64_lora_comfyui.safetensors"),
+    ("LoraLoaderModelOnly", "lora_name", "moss-lora-4step", "moss_sft_4step_rank_64_lora_comfyui.safetensors"),
+)
+
+_COMFY_RECONCILE_NODES: tuple[tuple[str, str], ...] = (
+    ("UNETLoader", "unet_name"),
+    ("CLIPLoader", "clip_name"),
+    ("VAELoader", "vae_name"),
+    ("LoraLoaderModelOnly", "lora_name"),
+    ("SnapRefMoss", "adapter"),
+)
+
+
+def _load_comfy_model_overrides() -> dict[str, str]:
+    """Read MoonDock-synced model path overrides with mtime caching (<0.1ms)."""
+    global _COMFY_OVERRIDES_CACHE
+    try:
+        if not COMFY_MODEL_OVERRIDES_FILE.is_file():
+            _COMFY_OVERRIDES_CACHE = (0.0, {})
+            return {}
+        mtime = COMFY_MODEL_OVERRIDES_FILE.stat().st_mtime
+        if _COMFY_OVERRIDES_CACHE[0] == mtime:
+            return _COMFY_OVERRIDES_CACHE[1]
+        raw = json.loads(COMFY_MODEL_OVERRIDES_FILE.read_text(encoding="utf-8"))
+        out: dict[str, str] = {}
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(k, str) and isinstance(v, str) and v.strip():
+                    out[k.strip()] = v.strip()
+        _COMFY_OVERRIDES_CACHE = (mtime, out)
+        return out
+    except Exception:
+        return {}
+
+
+def _extract_comfy_choices(entry: object) -> list[str]:
+    if not isinstance(entry, list) or not entry:
+        return []
+    if isinstance(entry[0], list):
+        return [str(x) for x in entry[0] if isinstance(x, str) and x]
+    if len(entry) >= 2 and isinstance(entry[1], dict) and isinstance(entry[1].get("options"), list):
+        return [str(x) for x in entry[1]["options"] if isinstance(x, str) and x]
+    return []
+
+
+def _get_comfy_model_lists(origin: str, force_refresh: bool = False) -> dict[str, list[str]]:
+    """Fetch and cache ComfyUI /object_info model lists per origin."""
+    key = origin.rstrip("/")
+    if not force_refresh and key in _COMFY_MODEL_LISTS_CACHE:
+        return _COMFY_MODEL_LISTS_CACHE[key]
+    lists: dict[str, list[str]] = {}
+    for node_name, field in _COMFY_RECONCILE_NODES:
+        try:
+            raw = _comfy_request(key, f"/object_info/{node_name}", timeout=3.0)
+            data = json.loads(raw.decode("utf-8"))
+            req = ((data.get(node_name) or {}).get("input") or {}).get("required") or {}
+            choices = _extract_comfy_choices(req.get(field))
+            if choices:
+                lists[f"{node_name}.{field}"] = choices
+        except Exception:
+            continue
+    if lists:
+        _COMFY_MODEL_LISTS_CACHE[key] = lists
+    return lists
+
+
+def _match_comfy_choice(current: str, choices: list[str]) -> str | None:
+    if not current or not choices:
+        return None
+    if current in choices:
+        return current
+    norm_cur = current.replace("\\", "/").lower()
+    for c in choices:
+        if c.replace("\\", "/").lower() == norm_cur:
+            return c
+    base = norm_cur.rsplit("/", 1)[-1]
+    for c in choices:
+        if c.replace("\\", "/").lower().rsplit("/", 1)[-1] == base:
+            return c
+    return None
+
+
+def _reconcile_comfy_workflow_models(
+    origin: str,
+    workflow: dict,
+    force_refresh: bool = False,
+) -> int:
+    """Apply MoonDock overrides and reconcile model paths against ComfyUI's cached lists."""
+    if not isinstance(workflow, dict):
+        return 0
+    overrides = _load_comfy_model_overrides()
+    adjusted = 0
+
+    # 1. Replace default placeholder model paths with MoonDock-saved overrides
+    if overrides:
+        for node in workflow.values():
+            if not isinstance(node, dict):
+                continue
+            ct = node.get("class_type")
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            for rule_ct, field, model_id, default_base in _COMFY_DEFAULT_MODEL_RULES:
+                if ct != rule_ct or model_id not in overrides:
+                    continue
+                cur = inputs.get(field)
+                if not isinstance(cur, str):
+                    continue
+                cur_base = cur.replace("\\", "/").lower().rsplit("/", 1)[-1]
+                if cur_base == default_base.lower():
+                    ov = overrides[model_id]
+                    if ov and ov != cur:
+                        inputs[field] = ov
+                        adjusted += 1
+
+    # 2. Align paths against ComfyUI's actual /object_info choices (cached)
+    lists = _get_comfy_model_lists(origin, force_refresh=force_refresh)
+    if not lists:
+        return adjusted
+    for node in workflow.values():
+        if not isinstance(node, dict):
+            continue
+        ct = node.get("class_type")
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for rule_ct, field in _COMFY_RECONCILE_NODES:
+            if ct != rule_ct:
+                continue
+            cur = inputs.get(field)
+            if not isinstance(cur, str) or not cur.strip():
+                continue
+            choices = lists.get(f"{rule_ct}.{field}")
+            if not choices:
+                continue
+            matched = _match_comfy_choice(cur, choices)
+            if matched and matched != cur:
+                inputs[field] = matched
+                adjusted += 1
+    return adjusted
+
+
+def _format_comfy_validation_error(err_body: str) -> str | None:
+    """Turn ComfyUI's Value-not-in-list 400 payload into a plain Chinese diagnostic."""
+    try:
+        data = json.loads(err_body)
+    except Exception:
+        return None
+    node_errors = data.get("node_errors")
+    if not isinstance(node_errors, dict) or not node_errors:
+        return None
+    parts: list[str] = []
+    for nid, nerr in node_errors.items():
+        if not isinstance(nerr, dict):
+            continue
+        ct = nerr.get("class_type") or f"节点 {nid}"
+        for e in nerr.get("errors") or []:
+            if not isinstance(e, dict):
+                continue
+            msg = str(e.get("message") or "")
+            details = str(e.get("details") or "")
+            if "Value not in list" in msg or "not in [" in details:
+                parts.append(f"{ct}: {details or msg}")
+    if not parts:
+        return None
+    return (
+        "ComfyUI 模型路径不匹配或缺少对应模型（"
+        + "；".join(parts[:2])
+        + "）。请在 MoonDock「引擎与扩展 → 生图模型」下载或指定本地已有模型后重试。"
+    )
+
+
 def _comfy_free_vram(origin: str) -> bool:
     try:
         _comfy_request(origin, "/free", method="POST", json_body={"unload_models": True, "free_memory": True}, timeout=10.0)
@@ -1741,8 +1922,9 @@ def comfyui_loras(origin: str = "") -> dict:
             node_info = data.get(node_name) or {}
             req = (node_info.get("input") or {}).get("required") or {}
             lora_entry = req.get("lora_name")
-            if isinstance(lora_entry, list) and lora_entry and isinstance(lora_entry[0], list):
-                loras = [str(x) for x in lora_entry[0] if x]
+            parsed = _extract_comfy_choices(lora_entry)
+            if parsed:
+                loras = parsed
                 break
         except Exception:
             continue
@@ -1830,13 +2012,39 @@ def comfyui_generate(payload: dict) -> dict:
         else:
             _inject_snapref_reference(workflow, "none")
 
-        # 3. Queue prompt
+        # 2.5 Apply MoonDock model path overrides & cached ComfyUI list reconciliation
+        _reconcile_comfy_workflow_models(origin, workflow, force_refresh=False)
+
+        # 3. Queue prompt (if validation fails with Value not in list, refresh cache & retry once)
         client_id = f"mv_{uuid.uuid4().hex[:8]}"
-        try:
-            q_raw = _comfy_request(origin, "/prompt", method="POST", json_body={"prompt": workflow, "client_id": client_id}, timeout=20.0)
-            q_data = json.loads(q_raw.decode("utf-8"))
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"提交 ComfyUI 生图失败: {exc}") from exc
+        q_data = None
+        for attempt in range(2):
+            try:
+                q_raw = _comfy_request(
+                    origin,
+                    "/prompt",
+                    method="POST",
+                    json_body={"prompt": workflow, "client_id": client_id},
+                    timeout=20.0,
+                )
+                q_data = json.loads(q_raw.decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                err_body = ""
+                try:
+                    err_body = exc.read().decode("utf-8", errors="replace")
+                except Exception:
+                    pass
+                if attempt == 0 and exc.code == 400 and ("Value not in list" in err_body or "prompt_outputs_failed_validation" in err_body):
+                    changed = _reconcile_comfy_workflow_models(origin, workflow, force_refresh=True)
+                    if changed > 0:
+                        continue
+                friendly = _format_comfy_validation_error(err_body)
+                if friendly:
+                    raise HTTPException(status_code=400, detail=friendly) from exc
+                raise HTTPException(status_code=502, detail=f"提交 ComfyUI 生图失败: HTTP {exc.code} {err_body[:240]}") from exc
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"提交 ComfyUI 生图失败: {exc}") from exc
 
         prompt_id = q_data.get("prompt_id")
         if not prompt_id:
