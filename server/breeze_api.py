@@ -1795,24 +1795,31 @@ def comfyui_generate(payload: dict) -> dict:
     char_name = (payload.get("char_name") or "").strip()
     free_after = payload.get("free_after", True)
 
+    # 先校验并解码参考图，避免参数错误时误停正在运行的 TTS 后端
+    ref_bytes: bytes | None = None
+    if ref_b64:
+        if ref_b64.lower().startswith(("http://", "https://")):
+            raise HTTPException(
+                status_code=400,
+                detail="reference_image_b64 收到的是网址而非图片数据，请升级 MoonDock 客户端后重试",
+            )
+        if "," in ref_b64:
+            ref_b64 = ref_b64.split(",", 1)[1]
+        try:
+            ref_bytes = base64.b64decode(ref_b64)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"reference_image_b64 无效: {exc}") from exc
+    elif card_id and char_name:
+        cdir, chash = _safe_portrait_key(card_id, char_name)
+        p_orig = cdir / f"{chash}.png"
+        if p_orig.is_file():
+            ref_bytes = p_orig.read_bytes()
+
     with _LOCK:
         # 1. Stop Breeze audiocpp_server.exe to vacate ~5-8GB VRAM
         stop_tts_backend_for_gpu()
 
-        # 2. Resolve reference portrait image if requested
-        ref_bytes: bytes | None = None
-        if ref_b64:
-            if "," in ref_b64:
-                ref_b64 = ref_b64.split(",", 1)[1]
-            try:
-                ref_bytes = base64.b64decode(ref_b64)
-            except Exception as exc:
-                raise HTTPException(status_code=400, detail=f"reference_image_b64 无效: {exc}") from exc
-        elif card_id and char_name:
-            cdir, chash = _safe_portrait_key(card_id, char_name)
-            p_orig = cdir / f"{chash}.png"
-            if p_orig.is_file():
-                ref_bytes = p_orig.read_bytes()
+        # 2. Upload reference portrait image if requested
 
         if ref_bytes:
             try:
