@@ -3445,7 +3445,7 @@ async function _renderPortraitLibraryView(root) {
                     </div>
                     <div class="mv-comfy-modal-body mv-lcm-body">
                         <div class="mv-lcm-preview-wrap">
-                            <img id="mv-lcm-main-img" src="${_esc(initialUrl)}" alt="${_esc(it.char_name)}">
+                            <img id="mv-lcm-main-img" crossorigin="anonymous" src="${_esc(initialUrl)}" alt="${_esc(it.char_name)}">
                         </div>
                         ${allMedia.length ? `
                             <div class="mv-lcm-strip" id="mv-lcm-strip">
@@ -3684,13 +3684,30 @@ async function _renderPortraitLibraryView(root) {
                 const imgSrc = mainImg?.src || selectedMedia.url;
                 if (!imgSrc) return;
                 try {
-                    const resp = await fetch(imgSrc);
-                    const blob = await resp.blob();
-                    const dataUrl = await new Promise((resolve) => {
-                        const r = new FileReader();
-                        r.onload = () => resolve(String(r.result || ''));
-                        r.readAsDataURL(blob);
-                    });
+                    let dataUrl = '';
+                    try {
+                        const bustSep = imgSrc.includes('?') ? '&' : '?';
+                        const fetchUrl = `${imgSrc}${bustSep}_cors=${Date.now()}`;
+                        const resp = await fetch(fetchUrl, { mode: 'cors', cache: 'no-store' });
+                        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                        const blob = await resp.blob();
+                        dataUrl = await new Promise((resolve, reject) => {
+                            const r = new FileReader();
+                            r.onload = () => resolve(String(r.result || ''));
+                            r.onerror = () => reject(new Error('读取图片数据失败'));
+                            r.readAsDataURL(blob);
+                        });
+                    } catch (fetchErr) {
+                        if (mainImg && mainImg.complete && mainImg.naturalWidth > 0) {
+                            const cv = document.createElement('canvas');
+                            cv.width = mainImg.naturalWidth;
+                            cv.height = mainImg.naturalHeight;
+                            cv.getContext('2d').drawImage(mainImg, 0, 0);
+                            dataUrl = cv.toDataURL('image/png');
+                        } else {
+                            throw fetchErr;
+                        }
+                    }
                     const cfg = _getComfyCfg();
                     _imgLabRefDataUrl = dataUrl;
                     _imgLabLibTarget = { folderName: _libActiveFolder, charName: it.char_name || '' };
@@ -4003,7 +4020,7 @@ async function _renderPortraitLibraryView(root) {
                     <div class="mv-lib-bgm-list">
                         ${subs.map(s => `
                             <button type="button" class="mv-lib-bgm-sub-btn" data-sid="${s.id}">
-                                ${s.image_url ? `<img src="${_esc(s.image_url)}" alt="">` : ''}
+                                ${s.image_url ? `<img src="${_esc(s.image_url)}" referrerpolicy="no-referrer" loading="lazy" alt="">` : ''}
                                 <span>${_esc(s.name_cn || s.name)}</span>
                             </button>
                         `).join('')}
@@ -4055,7 +4072,7 @@ async function _renderPortraitLibraryView(root) {
                         return `
                         <label class="mv-lib-bgm-char">
                             <input type="checkbox" class="mv-bgm-chk" data-idx="${i}"${inSame ? '' : ' checked'}>
-                            ${it.image_url ? `<img src="${_esc(it.image_url)}" alt="">` : ''}
+                            ${it.image_url ? `<img src="${_esc(it.image_url)}" referrerpolicy="no-referrer" loading="lazy" alt="">` : ''}
                             <span>${_esc(it.char_name)}${inSame ? ' <small style="opacity:0.6;">(已下载)</small>' : (inOther ? ' <small style="opacity:0.72;">(将归入)</small>' : '')}</span>
                         </label>`;
                     }).join('')}
