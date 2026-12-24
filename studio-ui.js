@@ -3475,10 +3475,13 @@ async function _renderPortraitLibraryView(root) {
         </div>
 
         <div class="mv-lib-folder-bar" id="mv-lib-folder-bar" style="display:none;">
-            <div style="display:flex;align-items:center;gap:6px;width:100%;">
-                <div class="mv-lib-folder-pills" id="mv-lib-folders" style="flex:1;min-width:0;"></div>
-                <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lib-folder-drawer-btn" style="flex-shrink:0;padding:3px 8px;font-size:0.76em;white-space:nowrap;" title="展开全部分类并搜索">全部分类 ▾</button>
-            </div>
+            <button type="button" class="mv-lib-folder-trigger" id="mv-lib-folder-drawer-btn" aria-expanded="false" title="点击展开全部分类并搜索">
+                <span class="mv-lib-folder-trigger-main">
+                    <span class="mv-lib-folder-trigger-name" id="mv-lib-folder-current-name">分类</span>
+                    <span class="mv-lib-folder-trigger-count" id="mv-lib-folder-current-count"></span>
+                </span>
+                <span class="mv-lib-folder-trigger-meta" id="mv-lib-folder-drawer-meta">共 0 类 ▾</span>
+            </button>
             <div id="mv-lib-folder-drawer" style="display:none;margin-top:8px;padding:8px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.09);">
                 <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">
                     <input type="text" id="mv-lib-folder-search" class="mv-studio-input" placeholder="筛选分类名..." style="flex:1;padding:4px 8px;font-size:0.8em;">
@@ -3500,7 +3503,6 @@ async function _renderPortraitLibraryView(root) {
 
     const modal = root;
     const folderBarEl = modal.querySelector('#mv-lib-folder-bar');
-    const foldersEl = modal.querySelector('#mv-lib-folders');
     const gridEl = modal.querySelector('#mv-lib-grid');
     const bgmPanel = modal.querySelector('#mv-lib-bgm-panel');
     const jobBar = modal.querySelector('#mv-lib-job-bar');
@@ -4073,6 +4075,9 @@ async function _renderPortraitLibraryView(root) {
     };
 
     const folderDrawerBtn = modal.querySelector('#mv-lib-folder-drawer-btn');
+    const folderCurrentNameEl = modal.querySelector('#mv-lib-folder-current-name');
+    const folderCurrentCountEl = modal.querySelector('#mv-lib-folder-current-count');
+    const folderDrawerMetaEl = modal.querySelector('#mv-lib-folder-drawer-meta');
     const folderDrawerEl = modal.querySelector('#mv-lib-folder-drawer');
     const folderDrawerSearch = modal.querySelector('#mv-lib-folder-search');
     const folderDrawerGrid = modal.querySelector('#mv-lib-folder-drawer-grid');
@@ -4087,6 +4092,27 @@ async function _renderPortraitLibraryView(root) {
         try { localStorage.setItem(_PINNED_FOLDERS_KEY, JSON.stringify(_pinnedFolders)); } catch {}
     };
     let _lastRenderedTabFolders = [];
+
+    const _syncFolderTrigger = () => {
+        const active = _lastRenderedTabFolders.find(f => f.name === _libActiveFolder) || null;
+        const disp = active ? (active.name === 'Bangumi采集' ? '番薯采集' : active.name) : '暂无分类';
+        const isPinned = active ? _pinnedFolders.includes(active.name) : false;
+        const isOpen = !!(folderDrawerEl && folderDrawerEl.style.display !== 'none');
+        if (folderCurrentNameEl) {
+            folderCurrentNameEl.textContent = active ? `${isPinned ? '★ ' : ''}${disp}` : disp;
+            folderCurrentNameEl.title = active ? disp : '';
+        }
+        if (folderCurrentCountEl) {
+            folderCurrentCountEl.textContent = active ? `(${active.count})` : '';
+        }
+        if (folderDrawerMetaEl) {
+            folderDrawerMetaEl.textContent = isOpen ? '收起 ▴' : `共 ${_lastRenderedTabFolders.length} 类 ▾`;
+        }
+        if (folderDrawerBtn) {
+            folderDrawerBtn.classList.toggle('is-open', isOpen);
+            folderDrawerBtn.setAttribute('aria-expanded', String(isOpen));
+        }
+    };
 
     const _renderFolderDrawerGrid = () => {
         if (!folderDrawerGrid) return;
@@ -4118,7 +4144,6 @@ async function _renderPortraitLibraryView(root) {
                 if (!fn) return;
                 _libActiveFolder = fn;
                 if (folderDrawerEl) folderDrawerEl.style.display = 'none';
-                if (folderDrawerBtn) folderDrawerBtn.textContent = `全部分类 (${_lastRenderedTabFolders.length}) ▾`;
                 _renderFolderTabsFromList(_libFoldersCache || []);
                 loadFolderItems(_libActiveFolder);
             };
@@ -4143,9 +4168,7 @@ async function _renderPortraitLibraryView(root) {
         folderDrawerBtn.onclick = () => {
             const open = folderDrawerEl.style.display === 'none';
             folderDrawerEl.style.display = open ? '' : 'none';
-            folderDrawerBtn.textContent = open
-                ? `收起分类 ▴`
-                : `全部分类 (${_lastRenderedTabFolders.length}) ▾`;
+            _syncFolderTrigger();
             if (open) {
                 _renderFolderDrawerGrid();
                 folderDrawerSearch?.focus();
@@ -4155,19 +4178,11 @@ async function _renderPortraitLibraryView(root) {
     if (folderDrawerClose && folderDrawerEl) {
         folderDrawerClose.onclick = () => {
             folderDrawerEl.style.display = 'none';
-            if (folderDrawerBtn) folderDrawerBtn.textContent = `全部分类 (${_lastRenderedTabFolders.length}) ▾`;
+            _syncFolderTrigger();
         };
     }
     if (folderDrawerSearch) {
         folderDrawerSearch.oninput = () => _renderFolderDrawerGrid();
-    }
-    if (foldersEl) {
-        foldersEl.addEventListener('wheel', (e) => {
-            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                foldersEl.scrollLeft += e.deltaY;
-                e.preventDefault();
-            }
-        }, { passive: false });
     }
 
     const _renderFolderTabsFromList = (allFolders) => {
@@ -4178,8 +4193,9 @@ async function _renderPortraitLibraryView(root) {
         const totalItems = folders.reduce((sum, f) => sum + (Number(f?.count) || 0), 0);
         if (!folders.length || totalItems === 0) {
             if (folderBarEl) folderBarEl.style.display = 'none';
-            foldersEl.innerHTML = '';
+            if (folderDrawerEl) folderDrawerEl.style.display = 'none';
             _lastRenderedTabFolders = [];
+            _syncFolderTrigger();
             _currentFolderItems = [];
             gridEl.classList.add('is-empty');
             gridEl.innerHTML = '<div class="mv-ph-empty">还没有立绘，可以导入番薯计划链接或在生图台中创建立绘哦。</div>';
@@ -4199,28 +4215,10 @@ async function _renderPortraitLibraryView(root) {
             return 0;
         });
         _lastRenderedTabFolders = tabFolders;
-        if (folderDrawerBtn && folderDrawerEl) {
-            const isOpen = folderDrawerEl.style.display !== 'none';
-            folderDrawerBtn.textContent = isOpen ? '收起分类 ▴' : `全部分类 (${tabFolders.length}) ▾`;
-        }
         if (!_libActiveFolder || !tabFolders.some(f => f.name === _libActiveFolder)) {
             _libActiveFolder = tabFolders[0].name;
         }
-        const pinSet = new Set(_pinnedFolders);
-        foldersEl.innerHTML = tabFolders.map(f => {
-            const disp = f.name === 'Bangumi采集' ? '番薯采集' : f.name;
-            return `
-            <span class="mv-lib-ftab${f.name === _libActiveFolder ? ' is-active' : ''}" data-folder="${_esc(f.name)}">
-                <span>${pinSet.has(f.name) ? '★ ' : ''}${_esc(disp)} (${f.count})</span>
-            </span>`;
-        }).join('');
-        foldersEl.querySelectorAll('.mv-lib-ftab').forEach(tab => {
-            tab.onclick = () => {
-                _libActiveFolder = tab.dataset.folder;
-                foldersEl.querySelectorAll('.mv-lib-ftab').forEach(t => t.classList.toggle('is-active', t === tab));
-                loadFolderItems(_libActiveFolder);
-            };
-        });
+        _syncFolderTrigger();
         if (folderDrawerEl && folderDrawerEl.style.display !== 'none') {
             _renderFolderDrawerGrid();
         }

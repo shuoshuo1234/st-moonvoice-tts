@@ -9798,3 +9798,69 @@ body[data-breezetts2-inline-theme="original"] .mv-voice-edit-badge::after {
     0%, 100% { box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.22); }
     50% { box-shadow: 0 0 0 5px rgba(96, 165, 250, 0.52); }
 }
+
+/* ==================== 图坊整行当前分类栏（窄屏/宽屏统一） ==================== */
+.mv-lib-folder-trigger {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 11px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    color: rgba(241, 245, 249, 0.94);
+    font-size: 0.8em;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.mv-lib-folder-trigger:hover {
+    background: rgba(255, 255, 255, 0.075);
+    border-color: rgba(255, 255, 255, 0.24);
+}
+
+.mv-lib-folder-trigger.is-open {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.36);
+}
+
+.mv-lib-folder-trigger:focus-visible {
+    outline: none;
+    border-color: rgba(255, 255, 255, 0.45);
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12);
+}
+
+.mv-lib-folder-trigger-main {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+}
+
+.mv-lib-folder-trigger-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+
+.mv-lib-folder-trigger-count {
+    flex-shrink: 0;
+    font-size: 0.9em;
+    color: rgba(235, 239, 248, 0.52);
+    font-variant-numeric: tabular-nums;
+}
+
+.mv-lib-folder-trigger-meta {
+    flex-shrink: 0;
+    white-space: nowrap;
+    font-size: 0.9em;
+    color: rgba(235, 239, 248, 0.66);
+    padding-left: 9px;
+    border-left: 1px solid rgba(255, 255, 255, 0.1);
+}
