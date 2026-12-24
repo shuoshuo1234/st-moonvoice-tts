@@ -876,6 +876,26 @@ export async function bgmImportCancel(sidecarOrigin) {
     return _sidecarJson(sidecarOrigin, '/library/bangumi/cancel', { method: 'POST' });
 }
 
+export async function fetchFolderScattered(sidecarOrigin, folderName) {
+    return _sidecarJson(sidecarOrigin, `/library/bangumi/scattered?folder=${encodeURIComponent(folderName || '')}`);
+}
+
+export async function consolidateScatteredItems(sidecarOrigin, payload) {
+    return _sidecarJson(sidecarOrigin, '/library/bangumi/consolidate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function dismissFolderScattered(sidecarOrigin, folderName) {
+    return _sidecarJson(sidecarOrigin, '/library/bangumi/dismiss_scattered', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder_name: folderName }),
+    });
+}
+
 export async function setLibraryItemFromAlbum(sidecarOrigin, payload) {
     return _sidecarJson(sidecarOrigin, '/library/items/set-from-album', {
         method: 'POST',

@@ -54,6 +54,9 @@ import {
     bgmImportStart,
     bgmImportStatus,
     bgmImportCancel,
+    fetchFolderScattered,
+    consolidateScatteredItems,
+    dismissFolderScattered,
     fetchLibraryFolders,
     createLibraryFolder,
     deleteLibraryFolder,
@@ -3368,8 +3371,20 @@ async function _renderPortraitLibraryView(root) {
         </div>
 
         <div class="mv-lib-folder-bar" id="mv-lib-folder-bar" style="display:none;">
-            <div class="mv-lib-folder-pills" id="mv-lib-folders"></div>
+            <div style="display:flex;align-items:center;gap:6px;width:100%;">
+                <div class="mv-lib-folder-pills" id="mv-lib-folders" style="flex:1;min-width:0;"></div>
+                <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-lib-folder-drawer-btn" style="flex-shrink:0;padding:3px 8px;font-size:0.76em;white-space:nowrap;" title="展开全部分类并搜索">全部分类 ▾</button>
+            </div>
+            <div id="mv-lib-folder-drawer" style="display:none;margin-top:8px;padding:8px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.09);">
+                <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">
+                    <input type="text" id="mv-lib-folder-search" class="mv-studio-input" placeholder="筛选分类名..." style="flex:1;padding:4px 8px;font-size:0.8em;">
+                    <button type="button" class="mv-bare-text-btn" id="mv-lib-folder-drawer-close" style="font-size:0.8em;">收起</button>
+                </div>
+                <div id="mv-lib-folder-drawer-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:6px;max-height:180px;overflow-y:auto;"></div>
+            </div>
         </div>
+
+        <div id="mv-lib-scattered-bar" style="display:none;margin:6px 0 4px;padding:7px 10px;border-radius:10px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.28);align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:0.8em;"></div>
 
         <div id="mv-lib-grid" class="mv-lib-grid is-empty" data-cols="${_libCols}" style="--mv-lib-cols:${_libCols};max-height:none;"><div class="mv-ph-empty">加载中...</div></div>
     `;
@@ -3875,6 +3890,58 @@ async function _renderPortraitLibraryView(root) {
         };
     });
 
+    const scatteredBarEl = modal.querySelector('#mv-lib-scattered-bar');
+
+    const loadFolderScattered = async (folder) => {
+        if (!scatteredBarEl) return;
+        if (!folder) {
+            scatteredBarEl.style.display = 'none';
+            return;
+        }
+        try {
+            const res = await fetchFolderScattered(sidecarOrigin, folder);
+            const list = Array.isArray(res?.items) ? res.items : [];
+            if (!list.length || _libActiveFolder !== folder) {
+                scatteredBarEl.style.display = 'none';
+                return;
+            }
+            const fromNames = Array.from(new Set(list.map(x => x.from_folder).filter(Boolean))).slice(0, 2);
+            const fromLabel = fromNames.map(n => `「${_esc(n)}」`).join('、') + (fromNames.length < new Set(list.map(x => x.from_folder)).size ? '等' : '');
+            scatteredBarEl.style.display = 'flex';
+            scatteredBarEl.innerHTML = `
+                <span style="flex:1;min-width:160px;opacity:0.92;">发现 <b>${list.length}</b> 位本系列零散角色位于 ${fromLabel}，是否整理归拢？</span>
+                <div style="display:flex;align-items:center;gap:6px;">
+                    <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-lib-scattered-go" style="padding:3px 10px;font-size:0.92em;">整理归拢</button>
+                    <button type="button" class="mv-bare-text-btn" id="mv-lib-scattered-dismiss" title="忽略提示">×</button>
+                </div>
+            `;
+            scatteredBarEl.querySelector('#mv-lib-scattered-go').onclick = async (ev) => {
+                const btn = ev.currentTarget;
+                btn.disabled = true;
+                try {
+                    const out = await consolidateScatteredItems(sidecarOrigin, {
+                        target_folder: folder,
+                        items: list.map(x => ({ from_folder: x.from_folder, char_key: x.char_key })),
+                    });
+                    scatteredBarEl.style.display = 'none';
+                    _libFoldersCache = null;
+                    _libItemsCache.clear();
+                    await refreshLibrary(true);
+                    _toast('success', `已将 ${out?.moved ?? list.length} 位零散角色归拢到「${folder}」`);
+                } catch (err) {
+                    _toast('error', `整理失败: ${err.message}`);
+                    btn.disabled = false;
+                }
+            };
+            scatteredBarEl.querySelector('#mv-lib-scattered-dismiss').onclick = async () => {
+                scatteredBarEl.style.display = 'none';
+                try { await dismissFolderScattered(sidecarOrigin, folder); } catch {}
+            };
+        } catch {
+            scatteredBarEl.style.display = 'none';
+        }
+    };
+
     const loadFolderItems = async (folder, forceNetwork = false) => {
         _libActiveFolder = folder;
         const cached = _libItemsCache.get(folder);
@@ -3885,6 +3952,7 @@ async function _renderPortraitLibraryView(root) {
             gridEl.classList.add('is-empty');
             gridEl.innerHTML = '<div class="mv-ph-empty">加载中...</div>';
         }
+        loadFolderScattered(folder);
         try {
             const res = await fetchLibraryItems(sidecarOrigin, folder);
             const fresh = Array.isArray(res?.items) ? res.items : [];
@@ -3900,6 +3968,104 @@ async function _renderPortraitLibraryView(root) {
         }
     };
 
+    const folderDrawerBtn = modal.querySelector('#mv-lib-folder-drawer-btn');
+    const folderDrawerEl = modal.querySelector('#mv-lib-folder-drawer');
+    const folderDrawerSearch = modal.querySelector('#mv-lib-folder-search');
+    const folderDrawerGrid = modal.querySelector('#mv-lib-folder-drawer-grid');
+    const folderDrawerClose = modal.querySelector('#mv-lib-folder-drawer-close');
+    const _PINNED_FOLDERS_KEY = 'mv.lib.pinnedFolders.v1';
+    let _pinnedFolders = [];
+    try {
+        const rawPins = JSON.parse(localStorage.getItem(_PINNED_FOLDERS_KEY) || '[]');
+        if (Array.isArray(rawPins)) _pinnedFolders = rawPins.filter(x => typeof x === 'string');
+    } catch {}
+    const _savePinnedFolders = () => {
+        try { localStorage.setItem(_PINNED_FOLDERS_KEY, JSON.stringify(_pinnedFolders)); } catch {}
+    };
+    let _lastRenderedTabFolders = [];
+
+    const _renderFolderDrawerGrid = () => {
+        if (!folderDrawerGrid) return;
+        const q = (folderDrawerSearch?.value || '').trim().toLowerCase();
+        const pinSet = new Set(_pinnedFolders);
+        const list = _lastRenderedTabFolders.filter(f => {
+            const disp = f.name === 'Bangumi采集' ? '番薯采集' : f.name;
+            return !q || disp.toLowerCase().includes(q) || f.name.toLowerCase().includes(q);
+        });
+        if (!list.length) {
+            folderDrawerGrid.innerHTML = '<div style="grid-column:1/-1;text-align:center;opacity:0.6;font-size:0.8em;padding:12px 0;">无匹配分类</div>';
+            return;
+        }
+        folderDrawerGrid.innerHTML = list.map(f => {
+            const disp = f.name === 'Bangumi采集' ? '番薯采集' : f.name;
+            const isPinned = pinSet.has(f.name);
+            const isAct = f.name === _libActiveFolder;
+            return `
+                <div class="mv-lib-drawer-item" data-folder="${_esc(f.name)}" style="display:flex;align-items:center;justify-content:space-between;gap:4px;padding:5px 8px;border-radius:8px;cursor:pointer;font-size:0.78em;border:1px solid ${isAct ? 'rgba(255,255,255,0.32)' : 'rgba(255,255,255,0.08)'};background:${isAct ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.03)'};">
+                    <span class="mv-lib-drawer-pick" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${isPinned ? '📌 ' : ''}${_esc(disp)} <small style="opacity:0.65;">(${f.count})</small></span>
+                    <button type="button" class="mv-lib-drawer-pin mv-bare-text-btn" data-pin="${_esc(f.name)}" title="${isPinned ? '取消置顶' : '置顶分类'}" style="opacity:${isPinned ? '1' : '0.45'};font-size:0.9em;padding:0 2px;">${isPinned ? '★' : '☆'}</button>
+                </div>
+            `;
+        }).join('');
+        folderDrawerGrid.querySelectorAll('.mv-lib-drawer-item').forEach(item => {
+            item.onclick = (e) => {
+                if (e.target.closest('.mv-lib-drawer-pin')) return;
+                const fn = item.dataset.folder;
+                if (!fn) return;
+                _libActiveFolder = fn;
+                if (folderDrawerEl) folderDrawerEl.style.display = 'none';
+                if (folderDrawerBtn) folderDrawerBtn.textContent = `全部分类 (${_lastRenderedTabFolders.length}) ▾`;
+                _renderFolderTabsFromList(_libFoldersCache || []);
+                loadFolderItems(_libActiveFolder);
+            };
+        });
+        folderDrawerGrid.querySelectorAll('.mv-lib-drawer-pin').forEach(btn => {
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                const fn = btn.dataset.pin;
+                if (!fn) return;
+                if (_pinnedFolders.includes(fn)) {
+                    _pinnedFolders = _pinnedFolders.filter(x => x !== fn);
+                } else {
+                    _pinnedFolders = [fn, ..._pinnedFolders];
+                }
+                _savePinnedFolders();
+                _renderFolderTabsFromList(_libFoldersCache || []);
+            };
+        });
+    };
+
+    if (folderDrawerBtn && folderDrawerEl) {
+        folderDrawerBtn.onclick = () => {
+            const open = folderDrawerEl.style.display === 'none';
+            folderDrawerEl.style.display = open ? '' : 'none';
+            folderDrawerBtn.textContent = open
+                ? `收起分类 ▴`
+                : `全部分类 (${_lastRenderedTabFolders.length}) ▾`;
+            if (open) {
+                _renderFolderDrawerGrid();
+                folderDrawerSearch?.focus();
+            }
+        };
+    }
+    if (folderDrawerClose && folderDrawerEl) {
+        folderDrawerClose.onclick = () => {
+            folderDrawerEl.style.display = 'none';
+            if (folderDrawerBtn) folderDrawerBtn.textContent = `全部分类 (${_lastRenderedTabFolders.length}) ▾`;
+        };
+    }
+    if (folderDrawerSearch) {
+        folderDrawerSearch.oninput = () => _renderFolderDrawerGrid();
+    }
+    if (foldersEl) {
+        foldersEl.addEventListener('wheel', (e) => {
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                foldersEl.scrollLeft += e.deltaY;
+                e.preventDefault();
+            }
+        }, { passive: false });
+    }
+
     const _renderFolderTabsFromList = (allFolders) => {
         const isFanshuFolder = (f) => f?.source === 'bangumi' || f?.name === 'Bangumi采集' || f?.name === '番薯采集';
         const folders = _libSourceFilter === 'fanshu'
@@ -3909,6 +4075,7 @@ async function _renderPortraitLibraryView(root) {
         if (!folders.length || totalItems === 0) {
             if (folderBarEl) folderBarEl.style.display = 'none';
             foldersEl.innerHTML = '';
+            _lastRenderedTabFolders = [];
             _currentFolderItems = [];
             gridEl.classList.add('is-empty');
             gridEl.innerHTML = '<div class="mv-ph-empty">还没有立绘，可以导入番薯计划链接或在生图台中创建立绘哦。</div>';
@@ -3916,15 +4083,31 @@ async function _renderPortraitLibraryView(root) {
         }
         if (folderBarEl) folderBarEl.style.display = '';
         const visibleFolders = folders.filter(f => (Number(f?.count) || 0) > 0);
-        const tabFolders = visibleFolders.length ? visibleFolders : folders;
+        const rawTabFolders = visibleFolders.length ? visibleFolders : folders;
+        const pinIndex = (name) => {
+            const idx = _pinnedFolders.indexOf(name);
+            return idx === -1 ? 9999 : idx;
+        };
+        const tabFolders = [...rawTabFolders].sort((a, b) => {
+            const pa = pinIndex(a.name);
+            const pb = pinIndex(b.name);
+            if (pa !== pb) return pa - pb;
+            return 0;
+        });
+        _lastRenderedTabFolders = tabFolders;
+        if (folderDrawerBtn && folderDrawerEl) {
+            const isOpen = folderDrawerEl.style.display !== 'none';
+            folderDrawerBtn.textContent = isOpen ? '收起分类 ▴' : `全部分类 (${tabFolders.length}) ▾`;
+        }
         if (!_libActiveFolder || !tabFolders.some(f => f.name === _libActiveFolder)) {
             _libActiveFolder = tabFolders[0].name;
         }
+        const pinSet = new Set(_pinnedFolders);
         foldersEl.innerHTML = tabFolders.map(f => {
             const disp = f.name === 'Bangumi采集' ? '番薯采集' : f.name;
             return `
             <span class="mv-lib-ftab${f.name === _libActiveFolder ? ' is-active' : ''}" data-folder="${_esc(f.name)}">
-                <span>${_esc(disp)} (${f.count})</span>
+                <span>${pinSet.has(f.name) ? '★ ' : ''}${_esc(disp)} (${f.count})</span>
             </span>`;
         }).join('');
         foldersEl.querySelectorAll('.mv-lib-ftab').forEach(tab => {
@@ -3934,6 +4117,9 @@ async function _renderPortraitLibraryView(root) {
                 loadFolderItems(_libActiveFolder);
             };
         });
+        if (folderDrawerEl && folderDrawerEl.style.display !== 'none') {
+            _renderFolderDrawerGrid();
+        }
         return true;
     };
 
@@ -4051,9 +4237,10 @@ async function _renderPortraitLibraryView(root) {
             const folderOptsHtml = Array.from(optMap.entries()).map(([val, lbl]) =>
                 `<option value="${_esc(val)}"${val === defFolder ? ' selected' : ''}>${_esc(lbl)}</option>`
             ).join('') + `<option value="__custom__">+ 自定义分类名...</option>`;
+            const selectableCount = items.filter(it => !it.already_in_folder).length;
             bgmPanel.innerHTML = `
                 <div class="mv-lib-bgm-res-head">
-                    <span>共识别 ${items.length} 位角色</span>
+                    <span>共识别 ${items.length} 位（可选 ${selectableCount}）</span>
                     <div style="display:flex;gap:4px;">
                         <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-bgm-sel-all">全选</button>
                         <button type="button" class="mv-pill-btn mv-pill-ghost" id="mv-bgm-sel-none">取消全选</button>
@@ -4063,17 +4250,20 @@ async function _renderPortraitLibraryView(root) {
                         <select id="mv-bgm-folder-sel" class="mv-studio-select" style="flex:1;min-width:0;">${folderOptsHtml}</select>
                         <input type="text" id="mv-bgm-folder" class="mv-studio-input" style="display:none;flex:1;min-width:90px;" value="${_esc(defFolder)}" placeholder="输入新分类名">
                     </div>
-                    <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-bgm-import-go">一键采集选中</button>
+                    <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-bgm-import-go"${selectableCount === 0 ? ' disabled' : ''}>一键采集选中</button>
                 </div>
                 <div class="mv-lib-bgm-chars">
                     ${items.map((it, i) => {
-                        const inSame = it.already_in_folder && it.already_in_folder === defFolder;
-                        const inOther = it.already_in_folder && it.already_in_folder !== defFolder;
+                        const already = Boolean(it.already_in_folder);
+                        const inSame = already && it.already_in_folder === defFolder;
+                        const statusTag = inSame
+                            ? ' <small style="opacity:0.65;">(已在本分类)</small>'
+                            : (already ? ` <small style="opacity:0.72;">(已在「${_esc(it.already_in_folder)}」)</small>` : '');
                         return `
-                        <label class="mv-lib-bgm-char">
-                            <input type="checkbox" class="mv-bgm-chk" data-idx="${i}"${inSame ? '' : ' checked'}>
+                        <label class="mv-lib-bgm-char${already ? ' is-downloaded' : ''}" style="${already ? 'opacity:0.52;cursor:not-allowed;' : ''}">
+                            <input type="checkbox" class="mv-bgm-chk" data-idx="${i}"${already ? ' disabled' : ' checked'}>
                             ${it.image_url ? `<img src="${_esc(it.image_url)}" referrerpolicy="no-referrer" loading="lazy" alt="">` : ''}
-                            <span>${_esc(it.char_name)}${inSame ? ' <small style="opacity:0.6;">(已下载)</small>' : (inOther ? ' <small style="opacity:0.72;">(将归入)</small>' : '')}</span>
+                            <span>${_esc(it.char_name)}${statusTag}</span>
                         </label>`;
                     }).join('')}
                 </div>
@@ -4093,20 +4283,34 @@ async function _renderPortraitLibraryView(root) {
                 };
             }
             bgmPanel.querySelector('#mv-bgm-sel-all').onclick = () => {
-                bgmPanel.querySelectorAll('.mv-bgm-chk').forEach(el => { el.checked = true; });
+                bgmPanel.querySelectorAll('.mv-bgm-chk:not(:disabled)').forEach(el => { el.checked = true; });
             };
             bgmPanel.querySelector('#mv-bgm-sel-none').onclick = () => {
-                bgmPanel.querySelectorAll('.mv-bgm-chk').forEach(el => { el.checked = false; });
+                bgmPanel.querySelectorAll('.mv-bgm-chk:not(:disabled)').forEach(el => { el.checked = false; });
             };
             bgmPanel.querySelector('#mv-bgm-import-go').onclick = async () => {
                 const impBtn = bgmPanel.querySelector('#mv-bgm-import-go');
                 const selVal = folderSelEl ? folderSelEl.value : defFolder;
                 const folderName = (selVal === '__custom__' ? folderInpEl?.value : selVal)?.trim() || defFolder;
-                const picked = Array.from(bgmPanel.querySelectorAll('.mv-bgm-chk:checked')).map(el => items[Number(el.dataset.idx)]).filter(Boolean);
+                const picked = Array.from(bgmPanel.querySelectorAll('.mv-bgm-chk:checked:not(:disabled)')).map(el => items[Number(el.dataset.idx)]).filter(Boolean);
                 if (!picked.length) return;
+                const scatteredForTarget = items
+                    .filter(it => it.already_in_folder && it.already_in_folder !== folderName && it.already_in_scattered && it.already_char_key)
+                    .map(it => ({
+                        char_key: it.already_char_key,
+                        char_name: it.char_name,
+                        from_folder: it.already_in_folder,
+                        image_url: it.image_url || '',
+                    }));
                 impBtn.disabled = true;
                 try {
-                    const startRes = await bgmImportStart(sidecarOrigin, { folder_name: folderName, items: picked, auto_matting: true, normalize_3_4: true });
+                    const startRes = await bgmImportStart(sidecarOrigin, {
+                        folder_name: folderName,
+                        items: picked,
+                        scattered_candidates: scatteredForTarget,
+                        auto_matting: true,
+                        normalize_3_4: true,
+                    });
                     _libActiveFolder = startRes?.job?.folder_name || folderName;
                     bgmPanel.style.display = 'none';
                     _toast('info', `已开始后台采集「${_libActiveFolder}」，切换页面也不会中断`);

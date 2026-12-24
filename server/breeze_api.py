@@ -2825,43 +2825,196 @@ def _bgm_fetch_album_urls(char_id: int | str) -> list[str]:
         return []
 
 
-def _match_existing_lib_folder(work_name: str, candidate_names: list[str] | None = None) -> str:
-    clean = _safe_lib_folder(work_name) if work_name else ""
-    cands = [clean] + [_safe_lib_folder(x) for x in (candidate_names or []) if x]
-    cands = [x for x in cands if x]
-    if PORTRAIT_LIB_DIR.is_dir() and cands:
-        existing = [d.name for d in sorted(PORTRAIT_LIB_DIR.iterdir()) if d.is_dir() and d.name not in ("Bangumi采集", "番薯采集", "默认分类")]
-        for c in cands:
-            if c in existing:
-                return c
-        for c in cands:
-            for ex in existing:
-                if ex.startswith(c) or c.startswith(ex):
-                    return ex
-    return clean or "番薯采集"
+_SCATTERED_TEMP_FOLDERS = ("Bangumi采集", "番薯采集", "默认分类")
+_SCATTERED_ORPHAN_MAX = 2
+_SCATTERED_HINTS_FILE = ".scattered_hints.json"
 
 
-def _collect_existing_bgm_ids() -> dict[str, str]:
-    """返回 { str(bangumi_id): folder_name } 以及 { char_key: folder_name } 映射。"""
-    id_map: dict[str, str] = {}
+def _strip_series_suffix(name: str) -> str:
+    """剥离多季/剧场版/外传等后缀，便于将续作与剧场版自动归入同一大系列。"""
+    s = (name or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"^(?:剧场版|电影版|动画电影)\s*[·：:「『\s]*", "", s)
+    s = re.sub(r"[」』]\s*$", "", s)
+    patterns = [
+        r"\s*(?:第[一二三四五六七八九十百\d]+[季期部篇话卷]).*$",
+        r"\s*(?:Season|Part|Cour|S)\s*\d+.*$",
+        r"\s*(?:剧场版|电影版|总集篇|完结篇|前篇|后篇|上篇|下篇|特别篇|番外篇|外传|OVA|OAD|SP|Movie).*$",
+        r"\s+(?:II|III|IV|V|VI|2|3|4|5|6)$",
+    ]
+    for pat in patterns:
+        cleaned = re.sub(pat, "", s, flags=re.IGNORECASE).strip(" ·：:-—_~()（）【】")
+        if len(cleaned) >= 2:
+            s = cleaned
+    return _safe_lib_folder(s) if s else ""
+
+
+def _collect_existing_lib_index() -> tuple[dict[str, dict], dict[str, int]]:
+    """返回 (角色索引表, 分类角色数量表)，用于精准去重、多季认亲与零散角色识别。"""
+    id_map: dict[str, dict] = {}
+    folder_counts: dict[str, int] = {}
     if not PORTRAIT_LIB_DIR.is_dir():
-        return id_map
-    for fdir in PORTRAIT_LIB_DIR.iterdir():
+        return id_map, folder_counts
+
+    folder_entries: list[tuple[str, list[tuple[str, dict]]]] = []
+    for fdir in sorted(PORTRAIT_LIB_DIR.iterdir()):
         if not fdir.is_dir():
             continue
+        chars: list[tuple[str, dict]] = []
         for cdir in fdir.iterdir():
             mf = cdir / "meta.json"
             if not cdir.is_dir() or not mf.is_file():
                 continue
             try:
                 m = json.loads(mf.read_text(encoding="utf-8"))
-                bid = m.get("bangumi_id")
-                if bid is not None:
-                    id_map[f"id:{bid}"] = fdir.name
-                id_map[f"key:{cdir.name}"] = fdir.name
+                chars.append((cdir.name, m))
             except Exception:
                 continue
-    return id_map
+        folder_counts[fdir.name] = len(chars)
+        folder_entries.append((fdir.name, chars))
+
+    for fname, chars in folder_entries:
+        cnt = folder_counts.get(fname, 0)
+        is_scattered = (fname in _SCATTERED_TEMP_FOLDERS) or (cnt <= _SCATTERED_ORPHAN_MAX)
+        for ckey, m in chars:
+            bid = m.get("bangumi_id")
+            rec = {
+                "folder_name": fname,
+                "char_key": ckey,
+                "char_name": str(m.get("char_name") or ckey),
+                "bangumi_id": bid,
+                "folder_count": cnt,
+                "is_scattered": is_scattered,
+            }
+            if bid is not None and f"id:{bid}" not in id_map:
+                id_map[f"id:{bid}"] = rec
+            if f"key:{ckey}" not in id_map:
+                id_map[f"key:{ckey}"] = rec
+    return id_map, folder_counts
+
+
+def _is_folder_scattered(folder_name: str, folder_counts: dict[str, int]) -> bool:
+    return (folder_name in _SCATTERED_TEMP_FOLDERS) or (folder_counts.get(folder_name, 0) <= _SCATTERED_ORPHAN_MAX)
+
+
+def _match_existing_lib_folder(
+    work_name: str,
+    candidate_names: list[str] | None = None,
+    overlap_folders: list[str] | None = None,
+    folder_counts: dict[str, int] | None = None,
+) -> str:
+    counts = folder_counts if folder_counts is not None else _collect_existing_lib_index()[1]
+
+    # 1. 优先通过重合角色反向认亲到已有主系列（排除临时盒；正式系列 >=3 人优先于孤儿夹）
+    if overlap_folders:
+        tally: dict[str, int] = {}
+        for fn in overlap_folders:
+            if not fn or fn in _SCATTERED_TEMP_FOLDERS:
+                continue
+            tally[fn] = tally.get(fn, 0) + 1
+        if tally:
+            best_folder = max(
+                tally.keys(),
+                key=lambda fn: (
+                    1 if counts.get(fn, 0) > _SCATTERED_ORPHAN_MAX else 0,
+                    tally[fn],
+                    counts.get(fn, 0),
+                ),
+            )
+            return best_folder
+
+    clean = _safe_lib_folder(work_name) if work_name else ""
+    raw_cands = [clean] + [_safe_lib_folder(x) for x in (candidate_names or []) if x]
+    cands: list[str] = []
+    for c in raw_cands:
+        if c and c not in cands:
+            cands.append(c)
+        base = _strip_series_suffix(c)
+        if base and base not in cands:
+            cands.append(base)
+
+    if PORTRAIT_LIB_DIR.is_dir() and cands:
+        existing = [
+            d.name for d in sorted(PORTRAIT_LIB_DIR.iterdir())
+            if d.is_dir() and d.name not in _SCATTERED_TEMP_FOLDERS
+        ]
+        # 优先匹配正式系列
+        existing.sort(key=lambda fn: (0 if counts.get(fn, 0) > _SCATTERED_ORPHAN_MAX else 1, -counts.get(fn, 0), fn))
+        for c in cands:
+            if c in existing:
+                return c
+        for c in cands:
+            for ex in existing:
+                ex_base = _strip_series_suffix(ex)
+                if ex.startswith(c) or c.startswith(ex) or (ex_base and (ex_base == c or ex_base.startswith(c) or c.startswith(ex_base))):
+                    return ex
+    return clean or "番薯采集"
+
+
+def _load_folder_scattered_hints(folder_name: str) -> list[dict]:
+    fname = _safe_lib_folder(folder_name)
+    fdir = PORTRAIT_LIB_DIR / fname
+    hfile = fdir / _SCATTERED_HINTS_FILE
+    if not hfile.is_file():
+        return []
+    try:
+        raw = json.loads(hfile.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return []
+    except Exception:
+        return []
+
+    _, folder_counts = _collect_existing_lib_index()
+    valid: list[dict] = []
+    seen: set[str] = set()
+    for it in raw:
+        if not isinstance(it, dict):
+            continue
+        from_folder = _safe_lib_folder(str(it.get("from_folder") or ""))
+        ckey = str(it.get("char_key") or "").strip()
+        if not from_folder or not ckey or from_folder == fname:
+            continue
+        uniq = f"{from_folder}/{ckey}"
+        if uniq in seen:
+            continue
+        src_dir = PORTRAIT_LIB_DIR / from_folder / ckey
+        dst_dir = fdir / ckey
+        if not (src_dir / "meta.json").is_file() or (dst_dir / "meta.json").is_file():
+            continue
+        # 严格校验来源仍属于零散分类（绝不从 3 人及以上正式系列偷人）
+        if not _is_folder_scattered(from_folder, folder_counts):
+            continue
+        seen.add(uniq)
+        cname = str(it.get("char_name") or "").strip()
+        if not cname:
+            try:
+                m = json.loads((src_dir / "meta.json").read_text(encoding="utf-8"))
+                cname = str(m.get("char_name") or ckey)
+            except Exception:
+                cname = ckey
+        valid.append({
+            "char_key": ckey,
+            "char_name": cname,
+            "from_folder": from_folder,
+            "from_folder_count": folder_counts.get(from_folder, 0),
+            "image_url": str(it.get("image_url") or ""),
+        })
+
+    if len(valid) != len(raw):
+        _save_folder_scattered_hints(fname, valid)
+    return valid
+
+
+def _save_folder_scattered_hints(folder_name: str, hints: list[dict]) -> None:
+    fname = _safe_lib_folder(folder_name)
+    fdir = PORTRAIT_LIB_DIR / fname
+    hfile = fdir / _SCATTERED_HINTS_FILE
+    if not hints:
+        hfile.unlink(missing_ok=True)
+        return
+    fdir.mkdir(parents=True, exist_ok=True)
+    hfile.write_text(json.dumps(hints, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 @app.post("/library/bangumi/inspect")
@@ -2878,24 +3031,85 @@ def bgm_inspect(payload: dict) -> dict:
             chars = _bgm_json(f"https://api.bgm.tv/v0/subjects/{sid}/characters")
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"获取 Bangumi 作品信息失败: {exc}") from exc
-        raw_folder = (sub.get("name_cn") or sub.get("name") or f"subject_{sid}") if isinstance(sub, dict) else f"subject_{sid}"
-        folder_name = _match_existing_lib_folder(raw_folder)
-        existing_map = _collect_existing_bgm_ids()
+        raw_cn = (sub.get("name_cn") or "").strip() if isinstance(sub, dict) else ""
+        raw_orig = (sub.get("name") or "").strip() if isinstance(sub, dict) else ""
+        raw_folder = raw_cn or raw_orig or f"subject_{sid}"
+        existing_map, folder_counts = _collect_existing_lib_index()
+        char_list = chars if isinstance(chars, list) else []
+
+        overlap_folders: list[str] = []
+        for c in char_list:
+            cname_tmp = (c.get("name") or "").strip()
+            cid_tmp = c.get("id")
+            ex = existing_map.get(f"id:{cid_tmp}") or existing_map.get(f"key:{_lib_char_key(cname_tmp)}")
+            if ex and ex["folder_name"] not in _SCATTERED_TEMP_FOLDERS:
+                overlap_folders.append(ex["folder_name"])
+
+        folder_name = _match_existing_lib_folder(
+            raw_folder,
+            [raw_orig] if raw_orig else [],
+            overlap_folders=overlap_folders,
+            folder_counts=folder_counts,
+        )
+
+        subject_options: list[dict[str, str]] = []
+        seen_opts: set[str] = set()
+        def _add_opt(fn: str, label: str) -> None:
+            safe_fn = _safe_lib_folder(fn)
+            if safe_fn and safe_fn not in seen_opts:
+                seen_opts.add(safe_fn)
+                subject_options.append({"folder_name": safe_fn, "label": label})
+
+        if folder_name:
+            is_existing = folder_counts.get(folder_name, 0) > 0
+            _add_opt(folder_name, f"[已有系列] {folder_name}" if is_existing else folder_name)
+        base_series = _strip_series_suffix(raw_folder)
+        if base_series:
+            _add_opt(base_series, f"[系列名] {base_series}")
+        if raw_folder:
+            _add_opt(raw_folder, raw_folder)
+        if raw_orig and raw_orig != raw_folder:
+            _add_opt(raw_orig, f"[原名] {raw_orig}")
+
         items = []
-        for c in (chars if isinstance(chars, list) else []):
+        scattered_candidates = []
+        for c in char_list:
             imgs = c.get("images") or {}
             img_url = imgs.get("large") or imgs.get("medium") or imgs.get("grid") or ""
             cname = (c.get("name") or "").strip()
             cid_val = c.get("id")
-            in_folder = existing_map.get(f"id:{cid_val}") or existing_map.get(f"key:{_lib_char_key(cname)}") or ""
+            ex = existing_map.get(f"id:{cid_val}") or existing_map.get(f"key:{_lib_char_key(cname)}")
+            in_folder = ex["folder_name"] if ex else ""
+            in_scattered = bool(ex and ex["is_scattered"] and in_folder != folder_name)
             items.append({
                 "char_id": cid_val,
                 "char_name": cname,
                 "role_name": c.get("relation") or "",
                 "image_url": img_url,
                 "already_in_folder": in_folder,
+                "already_char_key": ex["char_key"] if ex else "",
+                "already_in_scattered": in_scattered,
+                "already_folder_count": ex["folder_count"] if ex else 0,
             })
-        return {"ok": True, "mode": "subject", "subject_id": sid, "folder_name": folder_name, "items": items}
+            if in_scattered and ex:
+                scattered_candidates.append({
+                    "char_id": cid_val,
+                    "char_key": ex["char_key"],
+                    "char_name": ex["char_name"] or cname,
+                    "from_folder": in_folder,
+                    "from_folder_count": ex["folder_count"],
+                    "image_url": img_url,
+                })
+        return {
+            "ok": True,
+            "mode": "subject",
+            "subject_id": sid,
+            "subject_name": raw_folder,
+            "folder_name": folder_name,
+            "subject_options": subject_options[:10],
+            "items": items,
+            "scattered_candidates": scattered_candidates,
+        }
 
     m_char = re.search(r"(?:bangumi\.tv|bgm\.tv|chii\.in)/character/(\d+)", q)
     if m_char:
@@ -2927,7 +3141,12 @@ def bgm_inspect(payload: dict) -> dict:
                         subject_options.append({"folder_name": raw_orig, "label": f"[{tlabel}·原名] {raw_orig}"})
         except Exception:
             pass
-        folder_name = _match_existing_lib_folder(subject_names[0] if subject_names else "", subject_names)
+        existing_map, folder_counts = _collect_existing_lib_index()
+        folder_name = _match_existing_lib_folder(
+            subject_names[0] if subject_names else "",
+            subject_names,
+            folder_counts=folder_counts,
+        )
         if folder_name and folder_name not in seen_opt_folders:
             subject_options.insert(0, {"folder_name": folder_name, "label": f"[已有系列] {folder_name}"})
         imgs = (c.get("images") or {}) if isinstance(c, dict) else {}
@@ -2936,8 +3155,9 @@ def bgm_inspect(payload: dict) -> dict:
         if img_url and img_url not in album:
             album.insert(0, img_url)
         cname = (c.get("name") or "").strip()
-        existing_map = _collect_existing_bgm_ids()
-        in_folder = existing_map.get(f"id:{c.get('id')}") or existing_map.get(f"key:{_lib_char_key(cname)}") or ""
+        ex = existing_map.get(f"id:{c.get('id')}") or existing_map.get(f"key:{_lib_char_key(cname)}")
+        in_folder = ex["folder_name"] if ex else ""
+        in_scattered = bool(ex and ex["is_scattered"] and in_folder != folder_name)
         return {
             "ok": True,
             "mode": "character",
@@ -2951,7 +3171,18 @@ def bgm_inspect(payload: dict) -> dict:
                 "image_url": img_url or (album[0] if album else ""),
                 "album_urls": album,
                 "already_in_folder": in_folder,
+                "already_char_key": ex["char_key"] if ex else "",
+                "already_in_scattered": in_scattered,
+                "already_folder_count": ex["folder_count"] if ex else 0,
             }],
+            "scattered_candidates": ([{
+                "char_id": c.get("id"),
+                "char_key": ex["char_key"],
+                "char_name": ex["char_name"] or cname,
+                "from_folder": in_folder,
+                "from_folder_count": ex["folder_count"],
+                "image_url": img_url or (album[0] if album else ""),
+            }] if (in_scattered and ex) else []),
         }
 
     try:
@@ -2996,7 +3227,7 @@ def _import_single_bgm_item(fdir: Path, it: dict, auto_matting: bool, normalize_
     if (cdir / "meta.json").is_file():
         return True
 
-    # 2. 如果之前单人采集过（存在于其他分类文件夹且 bangumi_id 或 ckey 相同），直接归类移动过来并跳过下载
+    # 2. 若已在其他分类存在相同 bangumi_id 或 ckey，不再暗箱移动抢人，直接跳过重复下载（改由用户显式整理）
     if PORTRAIT_LIB_DIR.is_dir():
         for other_f in PORTRAIT_LIB_DIR.iterdir():
             if not other_f.is_dir() or other_f == fdir:
@@ -3010,7 +3241,6 @@ def _import_single_bgm_item(fdir: Path, it: dict, auto_matting: bool, normalize_
                     same_id = cid is not None and ometa.get("bangumi_id") is not None and str(ometa.get("bangumi_id")) == str(cid)
                     same_key = other_c.name == ckey
                     if same_id or same_key:
-                        shutil.move(str(other_c), str(cdir))
                         return True
                 except Exception:
                     continue
@@ -3095,8 +3325,29 @@ def bgm_import_start(payload: dict) -> dict:
             return {"ok": True, "already_running": True, "job": dict(_BGM_JOB)}
         folder = _safe_lib_folder(payload.get("folder_name") or "Bangumi采集")
         items = list(payload.get("items") or [])
+        scattered_in = list(payload.get("scattered_candidates") or [])
         auto_matting = bool(payload.get("auto_matting", True))
         normalize_3_4 = bool(payload.get("normalize_3_4", True))
+        if scattered_in:
+            existing_hints = _load_folder_scattered_hints(folder)
+            seen_keys = {f"{h.get('from_folder')}/{h.get('char_key')}" for h in existing_hints}
+            for sc in scattered_in:
+                if not isinstance(sc, dict):
+                    continue
+                ff = _safe_lib_folder(str(sc.get("from_folder") or ""))
+                ck = str(sc.get("char_key") or "").strip()
+                if not ff or not ck or ff == folder:
+                    continue
+                k = f"{ff}/{ck}"
+                if k not in seen_keys:
+                    seen_keys.add(k)
+                    existing_hints.append({
+                        "char_key": ck,
+                        "char_name": str(sc.get("char_name") or ck),
+                        "from_folder": ff,
+                        "image_url": str(sc.get("image_url") or ""),
+                    })
+            _save_folder_scattered_hints(folder, existing_hints)
         _BGM_JOB.update({
             "running": True,
             "cancelled": False,
@@ -3152,6 +3403,77 @@ def bgm_import_cancel() -> dict:
         return {"ok": True, "job": dict(_BGM_JOB)}
 
 
+@app.get("/library/bangumi/scattered")
+def bgm_list_scattered(folder: str = "") -> dict:
+    fname = _safe_lib_folder(folder)
+    return {"ok": True, "folder_name": fname, "items": _load_folder_scattered_hints(fname)}
+
+
+@app.post("/library/bangumi/consolidate")
+def bgm_consolidate_scattered(payload: dict) -> dict:
+    target_folder = _safe_lib_folder(payload.get("target_folder") or "")
+    req_items = payload.get("items") or []
+    if not target_folder or not isinstance(req_items, list):
+        raise HTTPException(status_code=400, detail="缺少目标分类或待整理角色列表")
+
+    _, folder_counts = _collect_existing_lib_index()
+    target_dir = PORTRAIT_LIB_DIR / target_folder
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    moved = 0
+    touched_sources: set[str] = set()
+    for it in req_items:
+        if not isinstance(it, dict):
+            continue
+        from_folder = _safe_lib_folder(str(it.get("from_folder") or ""))
+        ckey = str(it.get("char_key") or "").strip()
+        if not from_folder or not ckey or from_folder == target_folder:
+            continue
+        if "/" in ckey or "\\" in ckey or ".." in ckey:
+            continue
+        # 严格限制：仅允许从零散分类（临时盒或 1~2 人孤儿夹）归拢，禁止从 3 人及以上正式系列互抢
+        if not _is_folder_scattered(from_folder, folder_counts):
+            continue
+        src_dir = PORTRAIT_LIB_DIR / from_folder / ckey
+        dst_dir = target_dir / ckey
+        if not (src_dir / "meta.json").is_file() or (dst_dir / "meta.json").is_file():
+            continue
+        try:
+            shutil.move(str(src_dir), str(dst_dir))
+            moved += 1
+            touched_sources.add(from_folder)
+        except Exception:
+            continue
+
+    cleaned_folders: list[str] = []
+    for src_name in touched_sources:
+        if src_name in _SCATTERED_TEMP_FOLDERS:
+            continue
+        sdir = PORTRAIT_LIB_DIR / src_name
+        if not sdir.is_dir():
+            continue
+        has_chars = any((sub / "meta.json").is_file() for sub in sdir.iterdir() if sub.is_dir())
+        if not has_chars:
+            shutil.rmtree(sdir, ignore_errors=True)
+            cleaned_folders.append(src_name)
+
+    remaining = _load_folder_scattered_hints(target_folder)
+    return {
+        "ok": True,
+        "target_folder": target_folder,
+        "moved": moved,
+        "cleaned_folders": cleaned_folders,
+        "remaining": remaining,
+    }
+
+
+@app.post("/library/bangumi/dismiss_scattered")
+def bgm_dismiss_scattered(payload: dict) -> dict:
+    folder = _safe_lib_folder(payload.get("folder_name") or "")
+    _save_folder_scattered_hints(folder, [])
+    return {"ok": True, "folder_name": folder}
+
+
 @app.post("/library/bangumi/import")
 def bgm_import(payload: dict) -> dict:
     folder = _safe_lib_folder(payload.get("folder_name") or "Bangumi采集")
@@ -3192,7 +3514,12 @@ def list_library_folders() -> dict:
                             has_bgm = True
                     except Exception:
                         pass
-        folders.append({"name": d.name, "count": cnt, "source": "bangumi" if has_bgm else "personal"})
+        folders.append({
+            "name": d.name,
+            "count": cnt,
+            "source": "bangumi" if has_bgm else "personal",
+            "scattered_count": len(_load_folder_scattered_hints(d.name)),
+        })
     return {"ok": True, "folders": folders}
 
 
@@ -3241,13 +3568,37 @@ def list_library_items(folder: str = "") -> dict:
                     })
             active_sid = meta.get("active_stand") or (stands[0]["stand_id"] if stands else "")
             promo_file = cdir / "promo.png"
-            albums = []
+            album_ids_ordered: list[str] = []
+            seen_aids: set[str] = set()
             for aid in (meta.get("albums") or []):
-                if (cdir / f"{aid}.png").is_file():
-                    albums.append({
-                        "album_id": aid,
-                        "url": f"/library/image/{quote(fname)}/{quote(ckey)}/{quote(aid + '.png')}",
-                    })
+                aid_s = str(aid or "").strip()
+                if aid_s and aid_s not in seen_aids and (cdir / f"{aid_s}.png").is_file():
+                    seen_aids.add(aid_s)
+                    album_ids_ordered.append(aid_s)
+            # 自愈扫描：若磁盘存在 album_*.png 但 meta.json 遗漏了索引，自动补回并静默修复
+            disk_album_ids: list[str] = []
+            for p in cdir.iterdir():
+                if p.is_file() and p.suffix.lower() == ".png" and p.stem.startswith("album_"):
+                    if p.stem not in seen_aids:
+                        disk_album_ids.append(p.stem)
+            if disk_album_ids:
+                def _alb_sort_key(s: str) -> tuple[int, str]:
+                    m_num = re.search(r"(\d+)$", s)
+                    return (int(m_num.group(1)) if m_num else 999999, s)
+                disk_album_ids.sort(key=_alb_sort_key)
+                album_ids_ordered.extend(disk_album_ids)
+                try:
+                    meta["albums"] = album_ids_ordered
+                    mf.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+                except Exception:
+                    pass
+            albums = [
+                {
+                    "album_id": aid,
+                    "url": f"/library/image/{quote(fname)}/{quote(ckey)}/{quote(aid + '.png')}",
+                }
+                for aid in album_ids_ordered
+            ]
             items.append({
                 "char_key": ckey,
                 "char_name": meta.get("char_name", ckey),
@@ -3318,15 +3669,19 @@ def save_library_item(payload: dict) -> dict:
             pass
 
     mf = cdir / "meta.json"
-    meta = {"char_name": cname, "active_stand": stand_id, "stands": [stand_id], "updated_at": int(time.time())}
+    meta: dict = {}
     if mf.is_file():
         try:
             old = json.loads(mf.read_text(encoding="utf-8"))
-            old_stands = old.get("stands") if isinstance(old.get("stands"), list) else []
-            meta["bangumi_id"] = old.get("bangumi_id")
-            meta["stands"] = [stand_id] + [s for s in old_stands if s != stand_id]
+            if isinstance(old, dict):
+                meta = dict(old)
         except Exception:
-            pass
+            meta = {}
+    old_stands = meta.get("stands") if isinstance(meta.get("stands"), list) else []
+    meta["char_name"] = cname
+    meta["active_stand"] = stand_id
+    meta["stands"] = [stand_id] + [s for s in old_stands if s != stand_id]
+    meta["updated_at"] = int(time.time())
     mf.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     return {"ok": True, "folder_name": folder, "char_key": ckey, "stand_id": stand_id}
 
