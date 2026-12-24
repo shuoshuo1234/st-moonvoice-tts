@@ -500,19 +500,107 @@ async function _togglePreviewVoice(voiceId, btnEl) {
     }
 }
 
+let _sidecarConnected = null; // null=未探测, true=已连接, false=未连接
+
+function _isPluginMasterEnabled() {
+    return _ctx?.getSettings?.()?.pluginEnabled !== false;
+}
+
+function _syncConnectionHeaderAndNav() {
+    const overlay = document.getElementById(OVERLAY_ID);
+    if (!overlay) return;
+    const pluginOn = _isPluginMasterEnabled();
+    const disconnected = pluginOn && _sidecarConnected === false;
+    overlay.classList.toggle('is-plugin-disabled', !pluginOn);
+    overlay.classList.toggle('is-sidecar-disconnected', disconnected);
+    const connBtn = overlay.querySelector('#mv-header-connect-btn');
+    if (connBtn) {
+        connBtn.style.display = disconnected ? 'inline-flex' : 'none';
+    }
+}
+
+export function setSidecarConnected(connected) {
+    _sidecarConnected = Boolean(connected);
+    _syncConnectionHeaderAndNav();
+    if (_sidecarConnected) {
+        const guide = document.getElementById('mv-connect-guide-banner');
+        if (guide) guide.style.display = 'none';
+    }
+}
+
+export async function probeSidecarConnection() {
+    if (!_ctx || !_isPluginMasterEnabled()) {
+        _syncConnectionHeaderAndNav();
+        return false;
+    }
+    const settings = _ctx.getSettings();
+    const url = `${getSidecarOrigin(settings)}/health`;
+    try {
+        const resp = await fetch(url, { mode: 'cors', signal: AbortSignal.timeout(3000) });
+        const ok = Boolean(resp && resp.ok);
+        setSidecarConnected(ok);
+        return ok;
+    } catch {
+        setSidecarConnected(false);
+        return false;
+    }
+}
+
+function _openSettingsSubTab(subTab, opts = {}) {
+    switchStudioMainTab('settings');
+    if (typeof _ctx?.openSettingsSubTab === 'function') {
+        _ctx.openSettingsSubTab(subTab, opts);
+        return;
+    }
+    const overlay = document.getElementById(OVERLAY_ID);
+    const btn = overlay?.querySelector(`.breezetts2-tab-btn[data-tab="${subTab}"]`);
+    if (btn) btn.click();
+}
+
+function _renderPluginDisabledState(root) {
+    if (!root) return;
+    root.innerHTML = `
+        <div class="mv-empty-stage mv-plugin-disabled-stage">
+            <div class="mv-empty-orb mv-disabled-orb">${mvIcon('bolt')}</div>
+            <h3 class="mv-empty-title">插件已关闭</h3>
+            <p class="mv-empty-desc">插件已关闭，请到 设置-总控中打开。</p>
+            <div class="mv-empty-actions">
+                <button type="button" class="mv-pill-btn mv-pill-primary" id="mv-goto-master-toggle">${mvIcon('gear')} 前往 设置 - 总控</button>
+            </div>
+        </div>
+    `;
+    root.querySelector('#mv-goto-master-toggle')?.addEventListener('click', () => {
+        _openSettingsSubTab('play', { highlightMaster: true });
+    });
+}
+
+export function refreshStudioPowerState() {
+    _syncConnectionHeaderAndNav();
+    _syncFloatWorkbenchBtn();
+    const overlay = document.getElementById(OVERLAY_ID);
+    if (!overlay) return;
+    if (_activeMainTab === 'cast') renderCastTab();
+    else if (_activeMainTab === 'studio') renderStudioTab();
+    else if (_activeMainTab === 'image') renderImageTab();
+}
+
 export async function refreshStudioVoices(force = true) {
     if (!_ctx) return [];
+    if (!_isPluginMasterEnabled()) return _voicesCache;
     const settings = _ctx.getSettings();
     const url = `${getSidecarOrigin(settings)}/voices`;
     try {
         const resp = await _ctx.fetchWithTimeout(url, { mode: 'cors' });
+        if (!resp || !resp.ok) throw new Error(`HTTP ${resp?.status || 0}`);
         const data = await resp.json();
         const list = Array.isArray(data) ? data : (data.voices || []);
         _voicesCache = list.filter(v => v && typeof v === 'object');
+        setSidecarConnected(true);
         if (force && typeof _ctx.onVoiceListChanged === 'function') {
             _ctx.onVoiceListChanged(_voicesCache);
         }
     } catch (e) {
+        setSidecarConnected(false);
         console.warn('[MoonVoice Studio] 获取音色列表失败:', e);
     }
     return _voicesCache;
@@ -862,6 +950,11 @@ function _autoFrameCastCutout(img) {
 export function renderCastTab() {
     const root = document.getElementById('mv-studio-tab-cast');
     if (!root || !_ctx) return;
+
+    if (!_isPluginMasterEnabled()) {
+        _renderPluginDisabledState(root);
+        return;
+    }
 
     if (_portraitViewChar) {
         _renderPortraitEditorView(root, _portraitViewChar);
@@ -2491,6 +2584,11 @@ export function renderStudioTab() {
     const root = document.getElementById('mv-studio-tab-studio');
     if (!root || !_ctx) return;
 
+    if (!_isPluginMasterEnabled()) {
+        _renderPluginDisabledState(root);
+        return;
+    }
+
     if (_wizardOpen) {
         root.innerHTML = _renderWizardHtml();
         _bindStudioInfoTooltips(root);
@@ -2625,6 +2723,12 @@ let _imgLabViewMode = 'library'; // 'library' | 'workbench'
 export function renderImageTab() {
     const root = document.getElementById('mv-studio-tab-image');
     if (!root || !_ctx) return;
+
+    if (!_isPluginMasterEnabled()) {
+        _syncFloatWorkbenchBtn();
+        _renderPluginDisabledState(root);
+        return;
+    }
 
     _syncFloatWorkbenchBtn();
     if (_imgLabViewMode === 'library') {
@@ -3310,7 +3414,7 @@ const _libItemsCache = new Map();
 function _syncFloatWorkbenchBtn() {
     const btn = document.getElementById('mv-il-enter-workbench');
     if (!btn) return;
-    btn.style.display = (_activeMainTab === 'image' && _imgLabViewMode === 'library') ? 'flex' : 'none';
+    btn.style.display = (_isPluginMasterEnabled() && _activeMainTab === 'image' && _imgLabViewMode === 'library') ? 'flex' : 'none';
 }
 
 async function _renderPortraitLibraryView(root) {
@@ -4935,11 +5039,14 @@ export async function openStudioModal(tab = 'cast') {
         return;
     }
     _applyAppearance(overlay);
+    _syncConnectionHeaderAndNav();
     overlay.classList.add('is-open');
     overlay.setAttribute('aria-hidden', 'false');
     switchStudioMainTab(tab);
     syncAllRangeFills(overlay);
-    await Promise.all([refreshStudioVoices(false), _refreshPortraitsCache(false)]);
+    if (_isPluginMasterEnabled()) {
+        await Promise.all([probeSidecarConnection(), refreshStudioVoices(false), _refreshPortraitsCache(false)]);
+    }
     if (_activeMainTab === 'cast') renderCastTab();
     else if (_activeMainTab === 'image') {
         renderImageTab();
@@ -5111,6 +5218,10 @@ export function mountStudioModal(ctx, settingsHostHtml) {
             </div>
             <div class="mv-studio-header">
                 <div class="mv-studio-header-left">
+                    <button type="button" class="mv-header-connect-pill" id="mv-header-connect-btn" style="display:none;" title="未连接到电脑版月坞，点击前往填写月坞 IP">
+                        <span class="mv-header-connect-dot"></span>
+                        <span>点击连接</span>
+                    </button>
                     <nav class="mv-studio-nav mv-nav-desktop" aria-label="主导航">
                         <button type="button" class="mv-nav-btn active" data-main-tab="cast"><span>绑定</span></button>
                         <button type="button" class="mv-nav-btn" data-main-tab="studio"><span>声坊</span></button>
@@ -5317,6 +5428,9 @@ export function mountStudioModal(ctx, settingsHostHtml) {
     });
 
     overlay.querySelector('#mv-studio-close-btn')?.addEventListener('click', closeStudioModal);
+    overlay.querySelector('#mv-header-connect-btn')?.addEventListener('click', () => {
+        _openSettingsSubTab('advanced', { guideConnect: true });
+    });
     overlay.querySelectorAll('.mv-nav-btn').forEach(btn => {
         btn.addEventListener('click', () => switchStudioMainTab(btn.dataset.mainTab));
     });

@@ -9651,3 +9651,150 @@ body[data-breezetts2-inline-theme="original"] .mv-voice-edit-badge::after {
 .mv-confirm-danger-btn:hover {
     filter: brightness(1.08);
 }
+
+/* ===== 全局总开关关闭态 & 未连接月坞状态提示 ===== */
+.mv-studio-header-left {
+    gap: 8px;
+}
+
+.mv-header-connect-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(248, 113, 113, 0.55);
+    background: rgba(127, 29, 29, 0.65);
+    color: #fecaca;
+    font-size: 0.78em;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
+    animation: mv-connect-pill-breathe 2.2s ease-in-out infinite;
+}
+
+.mv-header-connect-pill:hover {
+    background: rgba(153, 27, 27, 0.85);
+    border-color: rgba(252, 165, 165, 0.8);
+    color: #ffffff;
+}
+
+.mv-header-connect-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f87171;
+    box-shadow: 0 0 8px rgba(248, 113, 113, 0.9);
+    flex-shrink: 0;
+}
+
+@keyframes mv-connect-pill-breathe {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35); }
+    50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
+}
+
+.mv-studio-overlay.is-sidecar-disconnected .mv-nav-btn[data-main-tab="cast"],
+.mv-studio-overlay.is-sidecar-disconnected .mv-nav-btn[data-main-tab="studio"],
+.mv-studio-overlay.is-sidecar-disconnected .mv-nav-btn[data-main-tab="image"] {
+    background: rgba(127, 29, 29, 0.56);
+    border: 1px solid rgba(239, 68, 68, 0.34);
+    color: #fecaca;
+    opacity: 0.92;
+}
+
+.mv-studio-overlay.is-sidecar-disconnected .mv-nav-btn[data-main-tab="cast"]:hover,
+.mv-studio-overlay.is-sidecar-disconnected .mv-nav-btn[data-main-tab="studio"]:hover,
+.mv-studio-overlay.is-sidecar-disconnected .mv-nav-btn[data-main-tab="image"]:hover {
+    background: rgba(153, 27, 27, 0.72);
+    opacity: 1;
+}
+
+.mv-studio-overlay.is-sidecar-disconnected .mv-nav-btn[data-main-tab="cast"].active,
+.mv-studio-overlay.is-sidecar-disconnected .mv-nav-btn[data-main-tab="studio"].active,
+.mv-studio-overlay.is-sidecar-disconnected .mv-nav-btn[data-main-tab="image"].active {
+    background: rgba(153, 27, 27, 0.86);
+    border: 1px solid rgba(248, 113, 113, 0.65);
+    color: #ffffff;
+    opacity: 1;
+}
+
+.mv-plugin-disabled-stage .mv-disabled-orb {
+    opacity: 0.65;
+    filter: grayscale(0.6);
+}
+
+.mv-master-power-card {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.045);
+}
+
+.mv-master-power-card.is-off {
+    border-color: rgba(248, 113, 113, 0.38);
+    background: rgba(127, 29, 29, 0.22);
+}
+
+.mv-master-power-badge {
+    font-size: 0.76em;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-weight: 600;
+    background: rgba(16, 185, 129, 0.18);
+    color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.mv-master-power-card.is-off .mv-master-power-badge {
+    background: rgba(239, 68, 68, 0.2);
+    color: #fca5a5;
+    border-color: rgba(248, 113, 113, 0.42);
+}
+
+.mv-connect-guide-banner {
+    margin: 0 0 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(96, 165, 250, 0.42);
+    background: rgba(30, 58, 138, 0.28);
+    color: rgba(241, 245, 249, 0.94);
+    font-size: 0.82em;
+    line-height: 1.55;
+    animation: mv-guide-fade-in 0.24s ease-out;
+}
+
+.mv-connect-guide-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: 600;
+    color: #93c5fd;
+    margin-bottom: 4px;
+}
+
+.mv-connect-guide-steps {
+    margin: 0;
+    padding-left: 16px;
+}
+
+.mv-connect-guide-steps li {
+    margin: 2px 0;
+}
+
+@keyframes mv-guide-fade-in {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.mv-guide-highlight {
+    border-color: #60a5fa !important;
+    box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.38) !important;
+    animation: mv-guide-pulse 1.1s ease-in-out 3;
+}
+
+@keyframes mv-guide-pulse {
+    0%, 100% { box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.22); }
+    50% { box-shadow: 0 0 0 5px rgba(96, 165, 250, 0.52); }
+}

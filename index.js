@@ -18,7 +18,7 @@ import {
     routeMediaElement,
     createAudioForUrl,
 } from './audio-router.js';
-import { mountStudioModal, injectMagicWandMenu, openStudioModal, triggerVfxPreviewPeek, syncAllRangeFills, syncRangeFill } from './studio-ui.js';
+import { mountStudioModal, injectMagicWandMenu, openStudioModal, triggerVfxPreviewPeek, syncAllRangeFills, syncRangeFill, setSidecarConnected, probeSidecarConnection, refreshStudioPowerState } from './studio-ui.js';
 import {
     COMFY_SIZE_PRESETS,
     alignDim16,
@@ -138,6 +138,7 @@ export function onUpdate() {
 
     // ==================== 默认设置 ====================
     const defaultSettings = {
+        pluginEnabled: true,
         apiUrl: 'http://127.0.0.1:7881/tts',
         cloningUrl: 'http://127.0.0.1:7881/api/v1/breezetts2_cloning',
         voiceListUrl: 'http://127.0.0.1:7881/voices',
@@ -562,15 +563,21 @@ export function onUpdate() {
      * 只增删改 id 为 BRACKET_TAG_HIDE_ID 的那一条，**绝不碰用户自己的正则**。
      * @returns {'ok'|'removed'|'disabled-ext'|'bad-pattern'|'no-context'}
      */
+    function isPluginEnabled(s = null) {
+        const cur = s || getSettings();
+        return cur?.pluginEnabled !== false;
+    }
+
     function syncChatTagHiding() {
         const ctx = getContext();
         if (!ctx || !ctx.extensionSettings) return 'no-context';
         const store = ctx.extensionSettings;
-        const cfg = pickTagHidingConfig(getSettings());   // 兼容旧的 sceneTagHiding 键
+        const settings = getSettings();
+        const cfg = pickTagHidingConfig(settings);   // 兼容旧的 sceneTagHiding 键
         const list = Array.isArray(store.regex) ? store.regex : [];
         const existing = findScript(list);
 
-        if (!cfg.enabled) {
+        if (!isPluginEnabled(settings) || !cfg.enabled) {
             // 关掉时把托管的那条删掉，不留垃圾规则
             if (existing) {
                 store.regex = removeScript(list);
@@ -4851,6 +4858,7 @@ export function onUpdate() {
 
     // ==================== M消息界面注入 ====================
     function injectMessageButtons(msg) {
+        if (!isPluginEnabled()) return;
         if (msg.querySelector('.breezetts2-msg-btns')) return;
         const btns = msg.querySelector('.mes_buttons');
         if (!btns) return;
@@ -5347,6 +5355,7 @@ export function onUpdate() {
     }
 
     function injectInlineButtons(msg, force = false) {
+        if (!isPluginEnabled()) return;
         if (msg.querySelector('.edit_textarea')) return;
         const mesText = msg.querySelector('.mes_text');
         if (!mesText) return;
@@ -6829,7 +6838,11 @@ export function onUpdate() {
     }
 
     function refreshAllMessages() {
+        const enabled = isPluginEnabled();
         document.querySelectorAll('.mes[is_user="false"]').forEach(msg => {
+            if (!enabled) {
+                msg.querySelectorAll('.breezetts2-msg-btns').forEach(el => el.remove());
+            }
             const mesText = msg.querySelector('.mes_text');
             if (mesText) {
                 mesText.querySelectorAll('.breezetts2-voice-icon, .breezetts2-char-badge, .breezetts2-kaomoji-stage, .mv-para-illus-btn').forEach(el => el.remove());
@@ -6837,7 +6850,9 @@ export function onUpdate() {
                     if (el.classList.contains('breezetts2-dialogue') || el.classList.contains('breezetts2-dialogue-viewport') || el.classList.contains('breezetts2-dialogue-inner')) { el.replaceWith(...el.childNodes); } else { el.remove(); }
                 });
                 delete mesText.dataset.breezetts2Injected;
+                delete mesText.dataset.mvParaInjected;
             }
+            if (!enabled) return;
             injectMessageButtons(msg);
             injectInlineButtons(msg, true);
         });
@@ -7134,6 +7149,16 @@ export function onUpdate() {
 
                         <!-- Tab 2: 总控（语音与生图双总闸 + 播放控制） -->
                         <div class="breezetts2-tab-pane" data-tab-pane="play">
+                            <div class="breezetts2-setting-module mv-master-power-card${settings.pluginEnabled === false ? ' is-off' : ''}" id="breezetts2-plugin-master-card">
+                                <div class="breezetts2-module-header breezetts2-vfx-header-bar" style="margin-bottom:4px;">
+                                    <span class="breezetts2-vfx-header-title">${mvIcon('bolt')} 月声插件总开关 <span class="mv-master-power-badge" id="breezetts2-plugin-master-badge">${settings.pluginEnabled === false ? '已关闭' : '已开启'}</span></span>
+                                    <div class="breezetts2-vfx-header-actions">
+                                        <input type="checkbox" id="breezetts2-plugin-master-enabled"${settings.pluginEnabled !== false ? ' checked' : ''} title="关闭后插件彻底静默，不影响原版预设与正常聊天">
+                                    </div>
+                                </div>
+                                <div style="font-size:0.78em;opacity:0.74;line-height:1.45;">关闭后插件进入彻底静默状态：不注入任何提示词、不修改聊天气泡、不干扰原有预设；绑定 / 声坊 / 图坊将暂停使用，直到再次手动打开。</div>
+                            </div>
+
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header">${mvIcon('bolt')} 功能总控</div>
                                 <div class="breezetts2-vfx-switch-grid">
@@ -7552,10 +7577,21 @@ export function onUpdate() {
                         <div class="breezetts2-tab-pane" data-tab-pane="advanced">
                             <div class="breezetts2-setting-module">
                                 <div class="breezetts2-module-header">${mvIcon('plug')} 后端快捷连接</div>
+                                <div id="mv-connect-guide-banner" class="mv-connect-guide-banner" style="display:none;">
+                                    <div class="mv-connect-guide-head">
+                                        <span>如何查看并填写「月坞 IP」？</span>
+                                        <button type="button" class="mv-bare-text-btn" id="mv-connect-guide-close" style="font-size:0.95em;opacity:0.75;">知道了</button>
+                                    </div>
+                                    <ol class="mv-connect-guide-steps">
+                                        <li>打开电脑版 <b>MoonDock（月坞）</b>，进入左侧 <b>「总览」</b> 页面并启动服务。</li>
+                                        <li>在总览页的 <b>「局域网连接 / 手机扫码配对」</b> 卡片中查看电脑的局域网 IP（例如 <code>192.168.1.x</code>）。</li>
+                                        <li>将 IP 填入下方 <b>「月坞 IP」</b>（与月坞在同一台电脑则填 <code>127.0.0.1</code>），点击 <b>「应用」</b> 再点 <b>「检测」</b> 即可。</li>
+                                    </ol>
+                                </div>
                                 <div class="breezetts2-quick-connect" style="margin-bottom:6px;">
                                     <div class="breezetts2-quick-field" style="flex:1.6;">
-                                        <span class="breezetts2-quick-label">月声后端 IP / 主机</span>
-                                        <input type="text" id="breezetts2-quick-host" class="text_pole" value="${parsedHost}" placeholder="127.0.0.1 或局域网IP">
+                                        <span class="breezetts2-quick-label">月坞 IP</span>
+                                        <input type="text" id="breezetts2-quick-host" class="text_pole" value="${parsedHost}" placeholder="电脑版月坞总览里的局域网IP（本机 127.0.0.1）">
                                     </div>
                                     <div class="breezetts2-quick-field" style="flex:0.8;">
                                         <span class="breezetts2-quick-label">端口</span>
@@ -7566,7 +7602,7 @@ export function onUpdate() {
                                 <div class="breezetts2-quick-connect" style="margin-bottom:6px;">
                                     <div class="breezetts2-quick-field" style="flex:1.6;">
                                         <span class="breezetts2-quick-label">ComfyUI 生图 IP</span>
-                                        <input type="text" id="breezetts2-comfy-host" class="text_pole" value="${parsedComfyHost}" placeholder="默认同月声后端 IP">
+                                        <input type="text" id="breezetts2-comfy-host" class="text_pole" value="${parsedComfyHost}" placeholder="默认同月坞 IP">
                                     </div>
                                     <div class="breezetts2-quick-field" style="flex:0.8;">
                                         <span class="breezetts2-quick-label">端口</span>
@@ -7709,8 +7745,44 @@ export function onUpdate() {
                 if (refreshBtn) refreshBtn.click();
             },
             onCharacterVoiceChanged,
+            openSettingsSubTab: (subTab, opts = {}) => {
+                const host = document.getElementById('breezetts2-settings-host');
+                if (!host) return;
+                const tabBtn = host.querySelector(`.breezetts2-tab-btn[data-tab="${subTab}"]`);
+                if (tabBtn) tabBtn.click();
+                const scrollEl = host.querySelector('#mv-settings-scroll');
+                if (scrollEl) scrollEl.scrollTop = 0;
+                if (opts?.guideConnect) {
+                    const guide = host.querySelector('#mv-connect-guide-banner');
+                    if (guide) guide.style.display = '';
+                    const hostInp = host.querySelector('#breezetts2-quick-host');
+                    if (hostInp) {
+                        hostInp.classList.remove('mv-guide-highlight');
+                        void hostInp.offsetWidth;
+                        hostInp.classList.add('mv-guide-highlight');
+                        setTimeout(() => {
+                            try { hostInp.focus(); hostInp.select(); } catch {}
+                        }, 120);
+                        setTimeout(() => hostInp.classList.remove('mv-guide-highlight'), 3600);
+                    }
+                }
+                if (opts?.highlightMaster) {
+                    const masterCard = host.querySelector('#breezetts2-plugin-master-card');
+                    if (masterCard) {
+                        masterCard.classList.remove('mv-guide-highlight');
+                        void masterCard.offsetWidth;
+                        masterCard.classList.add('mv-guide-highlight');
+                        setTimeout(() => masterCard.classList.remove('mv-guide-highlight'), 3600);
+                    }
+                }
+            },
         }, html);
         if (!panel) return;
+
+        panel.querySelector('#mv-connect-guide-close')?.addEventListener('click', () => {
+            const g = panel.querySelector('#mv-connect-guide-banner');
+            if (g) g.style.display = 'none';
+        });
 
         const settingsScrollEl = panel.querySelector('#mv-settings-scroll');
         panel.querySelectorAll('.breezetts2-tab-btn').forEach(tabBtn => {
@@ -7777,9 +7849,17 @@ export function onUpdate() {
             if (!silent && window.toastr) window.toastr.success(`已同步：月声 ${rawHost}:${portNum} · ComfyUI ${cHost}:${cPort}`);
             return true;
         };
-        if (quickApplyBtn) quickApplyBtn.onclick = () => applyQuickHostPort(false);
+        if (quickApplyBtn) quickApplyBtn.onclick = () => {
+            if (applyQuickHostPort(false)) {
+                probeSidecarConnection();
+            }
+        };
         [quickHostEl, quickPortEl, comfyHostEl, comfyPortEl].forEach(el => {
-            if (el) el.onkeydown = (e) => { if (e.key === 'Enter') applyQuickHostPort(false); };
+            if (el) el.onkeydown = (e) => {
+                if (e.key === 'Enter' && applyQuickHostPort(false)) {
+                    probeSidecarConnection();
+                }
+            };
         });
         if (quickTestBtn) {
             quickTestBtn.onclick = async () => {
@@ -7843,6 +7923,11 @@ export function onUpdate() {
                             }
                         };
                     }
+                }
+                setSidecarConnected(sidecarOk);
+                if (sidecarOk) {
+                    const guide = panel.querySelector('#mv-connect-guide-banner');
+                    if (guide) guide.style.display = 'none';
                 }
                 quickTestBtn.disabled = false;
             };
@@ -8189,13 +8274,44 @@ export function onUpdate() {
         const bindCheckbox = (id, field, needRefresh = false) => { const el = panel.querySelector(id); if (el) { el.onchange = (e) => { const s = getSettings(); s[field] = e.target.checked; saveSettings(); if (needRefresh) refreshAllMessages(); }; } };
         const applyMasterSwitchesToUI = () => {
             const s = getSettings();
-            const ttsOn = s.ttsEnabled !== false;
-            const comfyOn = s.comfyui?.enabled !== false;
-            document.querySelectorAll('.mv-nav-btn[data-main-tab="image"]').forEach(b => { b.style.display = comfyOn ? '' : 'none'; });
+            const pluginOn = s.pluginEnabled !== false;
+            const ttsOn = pluginOn && s.ttsEnabled !== false;
+            const comfyOn = pluginOn && s.comfyui?.enabled !== false;
+            const masterCard = panel.querySelector('#breezetts2-plugin-master-card');
+            const masterBadge = panel.querySelector('#breezetts2-plugin-master-badge');
+            if (masterCard) masterCard.classList.toggle('is-off', !pluginOn);
+            if (masterBadge) masterBadge.textContent = pluginOn ? '已开启' : '已关闭';
+            document.querySelectorAll('.mv-nav-btn[data-main-tab="image"]').forEach(b => {
+                b.style.display = (!pluginOn || s.comfyui?.enabled !== false) ? '' : 'none';
+            });
             document.querySelectorAll('.breezetts2-play, .breezetts2-infer').forEach(b => { b.style.display = ttsOn ? '' : 'none'; });
             document.querySelectorAll('.breezetts2-illustrate').forEach(b => { b.style.display = comfyOn ? '' : 'none'; });
             const cToggle = panel.querySelector('#mv-comfy-enabled');
-            if (cToggle) cToggle.checked = comfyOn;
+            if (cToggle) cToggle.checked = s.comfyui?.enabled !== false;
+        };
+        const mPluginMaster = panel.querySelector('#breezetts2-plugin-master-enabled');
+        if (mPluginMaster) mPluginMaster.onchange = (e) => {
+            const s = getSettings();
+            const nextOn = Boolean(e.target.checked);
+            s.pluginEnabled = nextOn;
+            saveSettings();
+            if (!nextOn) {
+                try { AmbientPlayer.stop(); } catch {}
+                try { TTSPlayerWindow.hide(); } catch {}
+                try { attachBottomProgress(null); } catch {}
+                try { cancelInferenceTasks({ abortRunning: true }); } catch {}
+            }
+            syncChatTagHiding();
+            syncSceneVfxFromSettings();
+            applyMasterSwitchesToUI();
+            refreshAllMessages();
+            refreshStudioPowerState();
+            if (nextOn) {
+                probeSidecarConnection();
+                if (window.toastr) window.toastr.success('月声插件已开启');
+            } else {
+                if (window.toastr) window.toastr.info('月声插件已彻底关闭（不干扰原版预设与聊天）');
+            }
         };
         const mTts = panel.querySelector('#breezetts2-master-tts');
         const mComfy = panel.querySelector('#breezetts2-master-comfy');
@@ -10439,6 +10555,7 @@ export function onUpdate() {
             };
 
             const scheduleAutoTTS = (mesId, options = {}) => {
+                if (!isPluginEnabled()) return;
                 const { forceRefresh = false, allowWhileGenerating = false, delay = 350 } = options;
                 const key = (mesId !== undefined && mesId !== null && mesId !== '') ? String(mesId) : '__last__';
                 if (autoTriggerTimers.has(key)) {
@@ -10509,6 +10626,7 @@ export function onUpdate() {
 
             if (event_types.MESSAGE_EDITED) {
                 eventSource.on(event_types.MESSAGE_EDITED, (mesId) => {
+                    if (!isPluginEnabled()) return;
                     resetMessageState(mesId);
                     reconcileMessageCharacters(mesId);
                     const msgEl = document.querySelector(`.mes[mesid="${mesId}"]`);
@@ -10517,6 +10635,7 @@ export function onUpdate() {
             }
             if (event_types.MESSAGE_SWIPED) {
                 eventSource.on(event_types.MESSAGE_SWIPED, (mesId) => {
+                    if (!isPluginEnabled()) return;
                     resetMessageState(mesId);
                     reconcileMessageCharacters(mesId);
                     scheduleAutoTTS(mesId, { forceRefresh: true, delay: 250 });
@@ -10524,6 +10643,7 @@ export function onUpdate() {
             }
             if (event_types.MESSAGE_UPDATED) {
                 eventSource.on(event_types.MESSAGE_UPDATED, (mesId) => {
+                    if (!isPluginEnabled()) return;
                     resetMessageState(mesId);
                     reconcileMessageCharacters(mesId);
                     const msgEl = document.querySelector(`.mes[mesid="${mesId}"]`);
@@ -10533,6 +10653,7 @@ export function onUpdate() {
             }
             if (event_types.CHARACTER_MESSAGE_RENDERED) {
                 eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, (mesId) => {
+                    if (!isPluginEnabled()) return;
                     reconcileMessageCharacters(mesId);
                     setTimeout(() => polling(), 100);
                     scheduleAutoTTS(mesId, { forceRefresh: true, delay: 350 });
@@ -10540,16 +10661,19 @@ export function onUpdate() {
             }
             if (event_types.MESSAGE_DELETED) {
                 eventSource.on(event_types.MESSAGE_DELETED, () => {
+                    if (!isPluginEnabled()) return;
                     archiveDeletedFloorCharacters();
                 });
             }
             if (event_types.MESSAGE_RECEIVED) {
                 eventSource.on(event_types.MESSAGE_RECEIVED, (mesId) => {
+                    if (!isPluginEnabled()) return;
                     scheduleAutoTTS(mesId, { forceRefresh: true, delay: 450 });
                 });
             }
             if (event_types.GENERATION_ENDED) {
                 eventSource.on(event_types.GENERATION_ENDED, () => {
+                    if (!isPluginEnabled()) return;
                     const all = document.querySelectorAll('.mes[is_user="false"]');
                     const lastMsg = all.length ? all[all.length - 1] : null;
                     const lastId = lastMsg ? getMessageId(lastMsg) : null;
@@ -10567,6 +10691,7 @@ export function onUpdate() {
             if (event_types.CHAT_COMPLETION_PROMPT_READY) {
                 eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, (eventData) => {
                     const settings = getSettings();
+                    if (!isPluginEnabled(settings)) return;
 
                     // ---- 1. 先处理历史消息里的语音标签（已排除 [画面|...] 插画标签，且必须原地修改）----
                     try {
@@ -10697,6 +10822,7 @@ export function onUpdate() {
         try {
             injectSettingsPanel();
             injectMagicWandMenu();
+            if (!isPluginEnabled()) return;
             const now = Date.now();
             if (now - lastScrollObserveAt > 1200) {
                 lastScrollObserveAt = now;
@@ -10781,19 +10907,20 @@ export function onUpdate() {
 
     function syncSceneVfxFromSettings() {
         const s = getSettings();
+        const masterOn = isPluginEnabled(s);
         SceneVfx.configure({
-            enabled: s.sceneVfxEnabled !== false,
-            shakeEnabled: s.sceneVfxShake !== false,
-            autoSniffNarrator: s.sceneVfxAutoSniff !== false,
-            webglEnabled: s.sceneVfxWebGL !== false,
-            intimateEnabled: s.sceneVfxIntimateEnabled === true,
+            enabled: masterOn && s.sceneVfxEnabled !== false,
+            shakeEnabled: masterOn && s.sceneVfxShake !== false,
+            autoSniffNarrator: masterOn && s.sceneVfxAutoSniff !== false,
+            webglEnabled: masterOn && s.sceneVfxWebGL !== false,
+            intimateEnabled: masterOn && s.sceneVfxIntimateEnabled === true,
             intimateIntensity: s.sceneVfxIntimateIntensity || 'standard',
             customCategories: Array.isArray(s.sceneVfxCustomCategories) ? s.sceneVfxCustomCategories : [],
             overrides: s.sceneVfxOverrides || {},
             customEffects: Array.isArray(s.sceneVfxCustomEffects) ? s.sceneVfxCustomEffects : []
         });
         TextVfx.configure({
-            enabled: s.textVfxEnabled === true,
+            enabled: masterOn && s.textVfxEnabled === true,
             rules: Array.isArray(s.textVfxRules) ? s.textVfxRules : DEFAULT_TEXT_RULES,
             customStyles: Array.isArray(s.textVfxCustomStyles) ? s.textVfxCustomStyles : []
         });
